@@ -754,41 +754,55 @@ export const staticBackend = {
   }): Promise<{ ok: boolean; token: string; user: VolunteerUser }> {
     const store = loadStore();
     const { phone, resetCode, newPassword } = input;
+    const identifier = typeof phone === 'string' ? phone.trim() : '';
+    const isEmailLookup = identifier.includes('@');
+    const phoneKey = isEmailLookup ? '' : phoneLookupKey(identifier);
+
     if (
-      typeof phone !== 'string' ||
-      phoneLookupKey(phone).length < 7 ||
+      (!isEmailLookup && phoneKey.length < 7) ||
       typeof resetCode !== 'string' ||
       resetCode.trim().length < 4 ||
       typeof newPassword !== 'string' ||
       newPassword.length < 4
     ) {
       throw new StaticApiError(
-        'Registered phone number, team reset code, and a new password (min 4 characters) are required.',
+        'Registered phone number (or email), access/reset code, and a new password (min 4 characters) are required.',
       );
     }
 
-    if (!store.claimedResetCodeHash) {
-      throw new StaticApiError(
-        'Team password reset code has not been configured yet. Please ask Mailo or configure it below.',
-      );
-    }
+    const user = isEmailLookup
+      ? store.users.find((u) => u.email?.toLowerCase() === identifier.toLowerCase())
+      : store.users.find((u) => phoneLookupKey(u.phone) === phoneKey);
 
-    if (!(await verifySecret(resetCode.trim(), store.claimedResetCodeHash))) {
-      throw new StaticApiError(
-        'Incorrect reset code. Please check with Mailo or your Volunteer Lead and try again.',
-      );
-    }
+    if (user && isLeadOrAdminRole(user.preferredRole)) {
+      if (!store.claimedLeadCodeHash) {
+        throw new StaticApiError(
+          'No Coordinator / Admin Access Code was set in this browser.',
+        );
+      }
+      if (!(await verifySecret(resetCode.trim(), store.claimedLeadCodeHash))) {
+        throw new StaticApiError(
+          'Admin and Volunteer Lead accounts must be reset using your private Coordinator / Admin Access Code (not the shared volunteer reset code).',
+        );
+      }
+    } else {
+      if (!store.claimedResetCodeHash) {
+        throw new StaticApiError(
+          'Team password reset code has not been configured yet. Please ask Mailo or configure it below.',
+        );
+      }
 
-    const pKey = phoneLookupKey(phone);
-    const user = store.users.find((u) => phoneLookupKey(u.phone) === pKey);
-    if (!user) {
-      throw new StaticApiError('No volunteer account found with this phone number.');
-    }
+      if (!(await verifySecret(resetCode.trim(), store.claimedResetCodeHash))) {
+        throw new StaticApiError(
+          'Incorrect reset code. Please check with Mailo or your Volunteer Lead and try again.',
+        );
+      }
 
-    if (isLeadOrAdminRole(user.preferredRole)) {
-      throw new StaticApiError(
-        'Admin and Volunteer Lead accounts cannot be reset using the shared volunteer code. Please contact Mailo.',
-      );
+      if (!user) {
+        throw new StaticApiError(
+          'No volunteer account found with this phone number or email.',
+        );
+      }
     }
 
     user.passwordHash = await hashSecret(newPassword);
@@ -796,6 +810,15 @@ export const staticBackend = {
     saveStore(store);
     const token = saveStaticSessionToken(user.id) || `static:${user.id}`;
     return { ok: true, token, user: sanitizeUser(user) };
+  },
+
+  resetStaticBrowserAuth(): void {
+    const store = loadStore();
+    store.users = [];
+    store.claimedLeadCodeHash = null;
+    store.claimedResetCodeHash = null;
+    saveStore(store);
+    saveStaticSessionToken(null);
   },
 
   async changePassword(

@@ -32,7 +32,7 @@ import {
   VolunteerRole,
   VolunteerUser,
 } from '../types/volunteer.ts';
-import { apiService } from '../services/apiService.ts';
+import { apiService, isStaticHostMode } from '../services/apiService.ts';
 import {
   googleWorkspaceSignIn,
   isWorkspaceAuthEnabled,
@@ -141,12 +141,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     useState<ParticipationMode>('onsite');
   const [leadAccessCode, setLeadAccessCode] = useState('');
 
-  // Forgot password via shared team Reset Code state
+  // Forgot password via Team Reset Code (Volunteer) or Coordinator Access Code (Admin/Lead)
+  const [resetRoleMode, setResetRoleMode] = useState<'volunteer' | 'lead'>('volunteer');
   const [resetCodeInput, setResetCodeInput] = useState('');
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
   const [setupResetCodeValue, setSetupResetCodeValue] = useState('');
   const [setupResetLeadCode, setSetupResetLeadCode] = useState('');
+  const [confirmStaticAuthResetOpen, setConfirmStaticAuthResetOpen] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -1083,7 +1085,42 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 </button>
               </div>
 
-              {!resetCodeConfigured ? (
+              <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetRoleMode('volunteer');
+                    setResetCodeInput('');
+                    setErrorMsg(null);
+                    setSuccessMsg(null);
+                  }}
+                  className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    resetRoleMode === 'volunteer'
+                      ? 'bg-white text-[#0F2942] shadow-xs'
+                      : 'text-slate-600 hover:text-[#0F2942]'
+                  }`}
+                >
+                  Volunteer (Team Code)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetRoleMode('lead');
+                    setResetCodeInput('');
+                    setErrorMsg(null);
+                    setSuccessMsg(null);
+                  }}
+                  className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    resetRoleMode === 'lead'
+                      ? 'bg-white text-[#0F2942] shadow-xs'
+                      : 'text-slate-600 hover:text-[#0F2942]'
+                  }`}
+                >
+                  Admin / Volunteer Lead
+                </button>
+              </div>
+
+              {resetRoleMode === 'volunteer' && !resetCodeConfigured ? (
                 <form
                   onSubmit={handleSetupResetCode}
                   className="rounded-xl border border-orange-200 bg-orange-50/70 p-4 space-y-3"
@@ -1093,7 +1130,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       First-Run Setup: Configure Team Password Reset Code
                     </p>
                     <p className="mt-0.5 text-xs text-slate-600">
-                      Set the shared team reset code once on the server so volunteers who forget their password can reset it below.
+                      Set the shared team reset code once so volunteers who forget their password can reset it below.
                     </p>
                   </div>
                   <div>
@@ -1142,92 +1179,121 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   </button>
                 </form>
               ) : (
-                <form onSubmit={handleVerifyAndResetPassword} className="space-y-4">
-                  <div>
-                    <label
-                      htmlFor="reset-phone"
-                      className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                    >
-                      {copy.account.phoneLabel}
-                    </label>
-                    <input
-                      id="reset-phone"
-                      type="tel"
-                      required
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="020 xxxx xxxx"
-                      className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="reset-code"
-                      className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                    >
-                      Team Password Reset Code
-                    </label>
-                    <input
-                      id="reset-code"
-                      type="text"
-                      required
-                      minLength={4}
-                      value={resetCodeInput}
-                      onChange={(e) => setResetCodeInput(e.target.value)}
-                      placeholder="Enter team reset code from Mailo / Lead"
-                      className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm font-mono-tabular text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                    />
-                    <p className="mt-1 text-xs text-slate-500">
-                      Need the team reset code? Ask Mailo or your Volunteer Lead in the WhatsApp group.
-                    </p>
-                  </div>
-
-                  <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-4">
+                  <form onSubmit={handleVerifyAndResetPassword} className="space-y-4">
                     <div>
                       <label
-                        htmlFor="reset-new-pw"
+                        htmlFor="reset-phone"
                         className="block text-xs font-semibold text-[#0F2942] mb-1.5"
                       >
-                        New Password (min 4 chars)
+                        {copy.account.phoneLabel} / Email
                       </label>
                       <input
-                        id="reset-new-pw"
-                        type="password"
+                        id="reset-phone"
+                        type="text"
                         required
-                        minLength={4}
-                        value={resetNewPassword}
-                        onChange={(e) => setResetNewPassword(e.target.value)}
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        placeholder="020 xxxx xxxx or mailokhamsay@gmail.com"
                         className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
                       />
                     </div>
+
                     <div>
                       <label
-                        htmlFor="reset-confirm-pw"
+                        htmlFor="reset-code"
                         className="block text-xs font-semibold text-[#0F2942] mb-1.5"
                       >
-                        Confirm New Password
+                        {resetRoleMode === 'lead'
+                          ? 'Coordinator / Admin Access Code'
+                          : 'Team Password Reset Code'}
                       </label>
                       <input
-                        id="reset-confirm-pw"
-                        type="password"
+                        id="reset-code"
+                        type={resetRoleMode === 'lead' ? 'password' : 'text'}
                         required
                         minLength={4}
-                        value={resetConfirmPassword}
-                        onChange={(e) => setResetConfirmPassword(e.target.value)}
-                        className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
+                        value={resetCodeInput}
+                        onChange={(e) => setResetCodeInput(e.target.value)}
+                        placeholder={
+                          resetRoleMode === 'lead'
+                            ? 'Enter your private Coordinator / Admin Access Code'
+                            : 'Enter team reset code from Mailo / Lead'
+                        }
+                        className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm font-mono-tabular text-[#0F2942] focus:border-orange-600 focus:outline-none"
                       />
+                      <p className="mt-1 text-xs text-slate-500">
+                        {resetRoleMode === 'lead'
+                          ? 'Use the private Coordinator / Admin Access Code created during setup (not the shared volunteer reset code).'
+                          : 'Need the team reset code? Ask Mailo or your Volunteer Lead in the WhatsApp group.'}
+                      </p>
                     </div>
-                  </div>
 
-                  <button
-                    type="submit"
-                    disabled={busy || resetCodeInput.trim().length < 4}
-                    className="min-h-[46px] w-full rounded-xl bg-orange-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-800 disabled:opacity-60"
-                  >
-                    {busy ? 'Updating password...' : copy.account.verifyResetBtn}
-                  </button>
-                </form>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="reset-new-pw"
+                          className="block text-xs font-semibold text-[#0F2942] mb-1.5"
+                        >
+                          New Password (min 4 chars)
+                        </label>
+                        <input
+                          id="reset-new-pw"
+                          type="password"
+                          required
+                          minLength={4}
+                          value={resetNewPassword}
+                          onChange={(e) => setResetNewPassword(e.target.value)}
+                          className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="reset-confirm-pw"
+                          className="block text-xs font-semibold text-[#0F2942] mb-1.5"
+                        >
+                          Confirm New Password
+                        </label>
+                        <input
+                          id="reset-confirm-pw"
+                          type="password"
+                          required
+                          minLength={4}
+                          value={resetConfirmPassword}
+                          onChange={(e) => setResetConfirmPassword(e.target.value)}
+                          className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={busy || resetCodeInput.trim().length < 4}
+                      className="min-h-[46px] w-full rounded-xl bg-orange-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-800 disabled:opacity-60"
+                    >
+                      {busy
+                        ? 'Updating password...'
+                        : resetRoleMode === 'lead'
+                          ? 'Verify Coordinator Code & Reset Password'
+                          : copy.account.verifyResetBtn}
+                    </button>
+                  </form>
+
+                  {resetRoleMode === 'lead' && isStaticHostMode() && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs text-slate-600">
+                        Forgot both your Admin password and Coordinator Access Code on this browser?
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmStaticAuthResetOpen(true)}
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2942] hover:bg-slate-100"
+                      >
+                        Reset Browser Accounts & Setup
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           ) : authMode === 'login' ? (
@@ -1568,6 +1634,29 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             </ul>
           </aside>
         </div>
+
+        <ConfirmDialog
+          open={confirmStaticAuthResetOpen}
+          title="Reset Browser Accounts & Setup?"
+          description="This clears local accounts and Coordinator / Team Reset codes stored in this browser so you can register a fresh Admin profile and create a new Coordinator Access Code. Your shift schedule will stay intact."
+          confirmLabel="Reset Browser Setup"
+          onConfirm={() => {
+            apiService.resetStaticBrowserAuth();
+            setLeadCodeConfigured(false);
+            setResetCodeConfigured(false);
+            setResetCodeInput('');
+            setLeadAccessCode('');
+            setPassword('');
+            setConfirmStaticAuthResetOpen(false);
+            setErrorMsg(null);
+            setAuthMode('register');
+            setPreferredRole('Admin');
+            setSuccessMsg(
+              'Browser setup reset. You can now create your Admin account and new Coordinator Access Code below.',
+            );
+          }}
+          onCancel={() => setConfirmStaticAuthResetOpen(false)}
+        />
       </div>
     );
   }

@@ -3,22 +3,49 @@
   <head>
     <script>
       (function () {
-        function isExtErr(src, stack, msg) {
-          var s = (src || '') + ' ' + (stack || '');
+        function isNoise(src, stack, msg) {
+          var s = (src || '') + ' ' + (stack || '') + ' ' + (msg || '');
           if (
             s.indexOf('chrome-extension://') !== -1 ||
             s.indexOf('moz-extension://') !== -1 ||
-            s.indexOf('safari-extension://') !== -1
+            s.indexOf('safari-extension://') !== -1 ||
+            s.indexOf('Failed to connect to MetaMask') !== -1 ||
+            s.indexOf('Error restoring session') !== -1
           ) {
             return true;
           }
-          return typeof msg === 'string' && msg.indexOf('Failed to connect to MetaMask') !== -1;
+          if (
+            s.indexOf('WebSocket closed without opened') !== -1 ||
+            s.indexOf('[vite] failed to connect to websocket') !== -1
+          ) {
+            return true;
+          }
+          return false;
         }
+        function argsText(args) {
+          var out = '';
+          for (var i = 0; i < args.length; i++) {
+            var a = args[i];
+            if (typeof a === 'string') out += ' ' + a;
+            else if (a && typeof a.message === 'string') out += ' ' + a.message + ' ' + (a.stack || '');
+          }
+          return out;
+        }
+        var origWarn = console.warn;
+        var origError = console.error;
+        console.warn = function () {
+          if (isNoise('', '', argsText(arguments))) return;
+          return origWarn.apply(console, arguments);
+        };
+        console.error = function () {
+          if (isNoise('', '', argsText(arguments))) return;
+          return origError.apply(console, arguments);
+        };
         window.addEventListener(
           'error',
           function (e) {
             var stack = e.error && e.error.stack ? e.error.stack : '';
-            if (isExtErr(e.filename, stack, e.message)) {
+            if (isNoise(e.filename, stack, e.message)) {
               e.preventDefault();
               e.stopImmediatePropagation();
             }
@@ -31,7 +58,7 @@
             var r = e.reason;
             var stack = r && r.stack ? r.stack : '';
             var msg = r && r.message ? r.message : typeof r === 'string' ? r : '';
-            if (isExtErr('', stack, msg)) {
+            if (isNoise('', stack, msg)) {
               e.preventDefault();
               e.stopImmediatePropagation();
             }

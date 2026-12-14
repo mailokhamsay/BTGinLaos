@@ -54,17 +54,18 @@ class RootErrorBoundary extends React.Component<
 }
 
 // Prevent unrelated browser-extension injection errors (e.g. MetaMask inpage.js in iframe)
-// from bubbling into the application error overlay while preserving all app errors.
+// and disabled Vite HMR WebSocket noise from bubbling into the application error overlay.
 const isExtensionError = (source?: string, stack?: string, message?: string): boolean => {
-  const haystack = `${source || ''} ${stack || ''}`;
-  if (
+  const haystack = `${source || ''} ${stack || ''} ${message || ''}`;
+  return (
     haystack.includes('chrome-extension://') ||
     haystack.includes('moz-extension://') ||
-    haystack.includes('safari-extension://')
-  ) {
-    return true;
-  }
-  return typeof message === 'string' && message.includes('Failed to connect to MetaMask');
+    haystack.includes('safari-extension://') ||
+    haystack.includes('Failed to connect to MetaMask') ||
+    haystack.includes('Error restoring session') ||
+    haystack.includes('WebSocket closed without opened') ||
+    haystack.includes('[vite] failed to connect to websocket')
+  );
 };
 
 window.addEventListener(

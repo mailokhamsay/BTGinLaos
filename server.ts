@@ -1066,7 +1066,9 @@ async function createServer() {
     res.json({ ok: true, resetCodeConfigured: true });
   });
 
-  // Reset forgotten volunteer password using configured team Reset Code
+  // Reset forgotten password:
+  // - Regular volunteers use VOLUNTEER_RESET_CODE / claimedResetCodeHash
+  // - Admin & Volunteer Lead accounts use LEAD_ACCESS_CODE / claimedLeadCodeHash
   app.post('/api/auth/forgot-password/reset', (req: Request, res: Response) => {
     const { phone, resetCode, newPassword } = req.body as {
       phone?: string;
@@ -1074,9 +1076,12 @@ async function createServer() {
       newPassword?: string;
     };
 
+    const identifier = typeof phone === 'string' ? phone.trim() : '';
+    const isEmailLookup = identifier.includes('@');
+    const phoneKey = isEmailLookup ? '' : phoneLookupKey(identifier);
+
     if (
-      typeof phone !== 'string' ||
-      phoneLookupKey(phone).length < 7 ||
+      (!isEmailLookup && phoneKey.length < 7) ||
       typeof resetCode !== 'string' ||
       resetCode.trim().length < 4 ||
       typeof newPassword !== 'string' ||
@@ -1084,22 +1089,14 @@ async function createServer() {
     ) {
       res.status(400).json({
         error:
-          'Registered phone number, team reset code, and a new password (min 4 characters) are required.',
+          'Registered phone number (or email), access/reset code, and a new password (min 4 characters) are required.',
       });
       return;
     }
 
-    if (!isVolunteerResetCodeConfigured()) {
-      res.status(503).json({
-        error:
-          'Team password reset code has not been configured yet. Please ask Mailo or configure it below.',
-      });
-      return;
-    }
-
-    const key = phoneLookupKey(phone);
+    const rateKey = isEmailLookup ? identifier.toLowerCase() : phoneKey;
     const now = Date.now();
-    const tracker = resetAttemptTracker.get(key);
+    const tracker = resetAttemptTracker.get(rateKey);
     if (tracker && tracker.blockedUntil > now) {
       const minsLeft = Math.ceil((tracker.blockedUntil - now) / 60000);
       res.status(429).json({
@@ -1108,36 +1105,63 @@ async function createServer() {
       return;
     }
 
-    if (!verifyVolunteerResetCode(resetCode)) {
-      const nextCount = (tracker?.count || 0) + 1;
-      resetAttemptTracker.set(key, {
-        count: nextCount,
-        blockedUntil: nextCount >= RESET_MAX_ATTEMPTS ? now + RESET_BLOCK_MS : 0,
-      });
-      res.status(401).json({
-        error:
-          'Incorrect reset code. Please check with Mailo or your Volunteer Lead and try again.',
-      });
-      return;
+    const user: StoredUser | undefined = isEmailLookup
+      ? Array.from(usersById.values()).find(
+          (u) => u.email?.toLowerCase() === identifier.toLowerCase(),
+        )
+      : usersByPhone.get(phoneKey);
+
+    if (user && isLeadOrAdminRole(user.preferredRole)) {
+      if (!isLeadAccessConfigured()) {
+        res.status(503).json({
+          error:
+            'No Coordinator / Admin Access Code is configured on this server. Sign in with Google or contact the system host.',
+        });
+        return;
+      }
+      if (!verifyLeadAccessCode(resetCode)) {
+        const nextCount = (tracker?.count || 0) + 1;
+        resetAttemptTracker.set(rateKey, {
+          count: nextCount,
+          blockedUntil: nextCount >= RESET_MAX_ATTEMPTS ? now + RESET_BLOCK_MS : 0,
+        });
+        res.status(401).json({
+          error:
+            'Admin and Volunteer Lead accounts must be reset using your private Coordinator / Admin Access Code (not the shared volunteer reset code).',
+        });
+        return;
+      }
+    } else {
+      if (!isVolunteerResetCodeConfigured()) {
+        res.status(503).json({
+          error:
+            'Team password reset code has not been configured yet. Please ask Mailo or configure it below.',
+        });
+        return;
+      }
+
+      if (!verifyVolunteerResetCode(resetCode)) {
+        const nextCount = (tracker?.count || 0) + 1;
+        resetAttemptTracker.set(rateKey, {
+          count: nextCount,
+          blockedUntil: nextCount >= RESET_MAX_ATTEMPTS ? now + RESET_BLOCK_MS : 0,
+        });
+        res.status(401).json({
+          error:
+            'Incorrect reset code. Please check with Mailo or your Volunteer Lead and try again.',
+        });
+        return;
+      }
+
+      if (!user) {
+        res.status(404).json({
+          error: 'No volunteer account found with this phone number or email.',
+        });
+        return;
+      }
     }
 
-    resetAttemptTracker.delete(key);
-
-    const user = usersByPhone.get(key);
-    if (!user) {
-      res.status(404).json({
-        error: 'No volunteer account found with this phone number.',
-      });
-      return;
-    }
-
-    if (isLeadOrAdminRole(user.preferredRole)) {
-      res.status(403).json({
-        error:
-          'Admin and Volunteer Lead accounts cannot be reset using the shared volunteer code. Please sign in with Google or contact Mailo.',
-      });
-      return;
-    }
+    resetAttemptTracker.delete(rateKey);
 
     user.passwordHash = hashSecret(newPassword);
     user.lastLoginAt = new Date().toISOString();

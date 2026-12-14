@@ -530,6 +530,11 @@ export const apiService = {
     return data;
   },
 
+  resetStaticBrowserAuth(): void {
+    setMemorySessionToken(null);
+    staticBackend.resetStaticBrowserAuth();
+  },
+
   async changePassword(input: {
     currentPassword?: string;
     newPassword: string;
