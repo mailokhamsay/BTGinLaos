@@ -518,7 +518,7 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
 
             <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-[#FAF9F6]">
               <img
-                src="/src/assets/images/mahosot_floorplan_diagram_1796637980722.jpg"
+                src="./src/assets/images/mahosot_floorplan_diagram_1796637980722.jpg"
                 alt="Mahosot Hospital 4th Floor Zone A Floor Plan"
                 referrerPolicy="no-referrer"
                 className="w-full object-contain max-h-[460px]"

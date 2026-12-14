@@ -430,7 +430,7 @@ export default function App() {
             aria-label="Bridge the Gap Volunteer Team Home"
           >
             <img
-              src="/assets/aistudio/WhatsApp_Image_2026-11-27_at_17.37.42_a76e6123.jpeg"
+              src="./assets/aistudio/WhatsApp_Image_2026-11-27_at_17.37.42_a76e6123.jpeg"
               alt="Bridge the Gap Volunteer Team"
               className="h-14 sm:h-16 w-auto object-contain"
             />

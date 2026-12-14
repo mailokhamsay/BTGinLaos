@@ -49,27 +49,27 @@ interface OverviewTabProps {
 
 const HERO_PHOTOS = [
   {
-    src: '/assets/aistudio/DSC06318_8d707207.jpg',
+    src: './assets/aistudio/DSC06318_8d707207.jpg',
     alt: 'Bridge the Gap volunteers and families coloring together on Registration Day at Mahosot Hospital',
     positionClass: 'object-[50%_58%]',
   },
   {
-    src: '/assets/aistudio/Btg26-11_4477c8df.jpg',
+    src: './assets/aistudio/Btg26-11_4477c8df.jpg',
     alt: 'Volunteer and child coloring together on the play mat at Mahosot Hospital Zone A',
     positionClass: 'object-[50%_45%]',
   },
   {
-    src: '/assets/aistudio/WhatsApp_Image_2025-01-20_at_14.48.47_2f0690d2.jpeg',
+    src: './assets/aistudio/WhatsApp_Image_2025-01-20_at_14.48.47_2f0690d2.jpeg',
     alt: 'Smiling Bridge the Gap volunteers and children doing origami together in the Mahosot Hospital ward',
     positionClass: 'object-[50%_30%]',
   },
   {
-    src: '/assets/aistudio/Btg26-5_d5fdad95.jpg',
+    src: './assets/aistudio/Btg26-5_d5fdad95.jpg',
     alt: 'Child coloring happily on the woven play mat at Mahosot Hospital Zone A',
     positionClass: 'object-[50%_42%]',
   },
   {
-    src: '/assets/aistudio/Btg26-8_068e6a6f.jpg',
+    src: './assets/aistudio/Btg26-8_068e6a6f.jpg',
     alt: 'Bridge the Gap volunteers playing building blocks and reading with pediatric patients at Mahosot Hospital',
     positionClass: 'object-[50%_40%]',
   },

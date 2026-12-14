@@ -50,7 +50,7 @@ interface CertificateModalProps {
   onClose: () => void;
 }
 
-const COVER_TEMPLATE_SRC = '/assets/aistudio/1_3b30d4b1.png';
+const COVER_TEMPLATE_SRC = './assets/aistudio/1_3b30d4b1.png';
 
 type PreviewPageMode = 'both' | 'page1' | 'page2';
 

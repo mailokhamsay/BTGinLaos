@@ -295,7 +295,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
             className="mt-5 flex flex-col sm:flex-row items-start sm:items-center gap-3.5 rounded-xl border border-slate-200 bg-[#FAF9F6] p-3 hover:border-blue-300 hover:bg-blue-50/40 transition-colors max-w-xl"
           >
             <img
-              src="/assets/aistudio/image_27c63ab0.png"
+              src="./assets/aistudio/image_27c63ab0.png"
               alt="Bridge the Gap in Laos Official Facebook Page"
               className="h-20 w-full sm:w-36 rounded-lg object-cover border border-slate-200 shrink-0"
             />

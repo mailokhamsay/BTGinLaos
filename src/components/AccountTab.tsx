@@ -921,7 +921,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
             <div className="flex items-center gap-3">
               <img
-                src="/assets/aistudio/WhatsApp_Image_2026-11-27_at_17.37.42_a76e6123.jpeg"
+                src="./assets/aistudio/WhatsApp_Image_2026-11-27_at_17.37.42_a76e6123.jpeg"
                 alt="Bridge the Gap Volunteer Team"
                 className="h-10 w-auto object-contain"
               />

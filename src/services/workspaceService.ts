@@ -14,8 +14,13 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/drive.readonly',
 ];
 
-const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
-const auth = getAuth(app);
+let auth: ReturnType<typeof getAuth> | null = null;
+try {
+  const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
+  auth = getAuth(app);
+} catch (err) {
+  console.warn('Firebase workspace auth disabled on this host:', err);
+}
 
 const provider = new GoogleAuthProvider();
 SCOPES.forEach((scope) => provider.addScope(scope));
@@ -28,6 +33,10 @@ export const initWorkspaceAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void,
 ) => {
+  if (!auth) {
+    onAuthFailure?.();
+    return () => {};
+  }
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
       if (cachedAccessToken) {
@@ -47,6 +56,9 @@ export const googleWorkspaceSignIn = async (): Promise<{
   user: User;
   accessToken: string;
 } | null> => {
+  if (!auth) {
+    throw new Error('Google Sign-In is unavailable on this host.');
+  }
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, provider);
@@ -64,7 +76,9 @@ export const googleWorkspaceSignIn = async (): Promise<{
 export const getWorkspaceAccessToken = (): string | null => cachedAccessToken;
 
 export const googleWorkspaceSignOut = async (): Promise<void> => {
-  await auth.signOut();
+  if (auth) {
+    await auth.signOut().catch(() => undefined);
+  }
   cachedAccessToken = null;
 };
 

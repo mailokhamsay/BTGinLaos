@@ -15,7 +15,13 @@ import {
   VolunteerRole,
   VolunteerUser,
 } from '../types/volunteer.ts';
-import type { GuidelineSection } from '../data/guidelinesData.ts';
+import { GUIDELINE_SECTIONS, type GuidelineSection } from '../data/guidelinesData.ts';
+import {
+  buildInitialSchedule,
+  HOSPITAL_CONTACT,
+  LEADER_DIRECTORY,
+  WHATSAPP_GROUP_INVITE_URL,
+} from '../data/initialSchedule.ts';
 
 /**
  * ============================================================================
@@ -242,24 +248,61 @@ export const apiService = {
     appsScriptConnected?: boolean;
     appsScriptRowCount?: number;
   }> {
-    const res = await fetch('/api/schedule', { headers: authHeaders() });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to load schedule');
+    let data: {
+      shifts?: ShiftSlot[];
+      directory?: SupportDirectoryState;
+      guidelines?: GuidelineSection[];
+      certificateRecords?: CertificateVerificationRecord[];
+      error?: string;
+    } | null = null;
+
+    try {
+      const res = await fetch('/api/schedule', { headers: authHeaders() });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        data = await res.json();
+      } else if (!res.ok && contentType.includes('application/json')) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || 'Failed to load schedule');
+      }
+    } catch (err) {
+      // Static hosts (like GitHub Pages) have no /api/schedule server; fall back cleanly below.
+      if (err instanceof Error && err.message === 'Failed to load schedule') {
+        throw err;
+      }
+    }
+
+    if (!data || !Array.isArray(data.shifts)) {
+      data = {
+        shifts: buildInitialSchedule(),
+        directory: {
+          leaders: LEADER_DIRECTORY,
+          hospitalContact: HOSPITAL_CONTACT,
+          whatsappInviteUrl: WHATSAPP_GROUP_INVITE_URL,
+        },
+        guidelines: GUIDELINE_SECTIONS,
+        certificateRecords: [],
+      };
+    }
 
     let appsScriptConnected = false;
     let appsScriptRowCount = 0;
     if (appsScriptUrl && appsScriptUrl.startsWith('https://')) {
-      const url = new URL(appsScriptUrl);
-      url.searchParams.set('action', 'getSchedule');
-      const gsRes = await fetch(url.toString());
-      if (gsRes.ok) {
-        const gsData = (await gsRes.json()) as {
-          scheduleRows?: unknown[][];
-          registrationRows?: unknown[][];
-        };
-        appsScriptConnected = true;
-        appsScriptRowCount =
-          (gsData.scheduleRows?.length || 0) + (gsData.registrationRows?.length || 0);
+      try {
+        const url = new URL(appsScriptUrl);
+        url.searchParams.set('action', 'getSchedule');
+        const gsRes = await fetch(url.toString());
+        if (gsRes.ok) {
+          const gsData = (await gsRes.json()) as {
+            scheduleRows?: unknown[][];
+            registrationRows?: unknown[][];
+          };
+          appsScriptConnected = true;
+          appsScriptRowCount =
+            (gsData.scheduleRows?.length || 0) + (gsData.registrationRows?.length || 0);
+        }
+      } catch {
+        // Ignore Apps Script CORS/network errors during initial load
       }
     }
 
@@ -943,6 +986,12 @@ export const apiService = {
       credentials: 'include',
       body: JSON.stringify(payload),
     });
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error(
+        'AI Support Assistant requires the live backend server (unavailable on static GitHub Pages). Please use the WhatsApp group or leader contacts above.',
+      );
+    }
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error || 'Failed to get support assistant reply');
