@@ -1,4 +1,4 @@
-import { initializeApp, getApps } from 'firebase/app';
+import { initializeApp, getApps, type FirebaseOptions } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -6,7 +6,6 @@ import {
   signInWithPopup,
   User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
 import { DriveFileItem, ShiftSlot } from '../types/volunteer.ts';
 
 export const SCOPES = [
@@ -14,10 +13,34 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/drive.readonly',
 ];
 
+const configModules = import.meta.glob<{ default?: FirebaseOptions }>(
+  '/firebase-applet-config.json',
+  { eager: true },
+);
+const fileConfig =
+  configModules['/firebase-applet-config.json']?.default || null;
+
+const envConfig: FirebaseOptions | null =
+  import.meta.env.VITE_FIREBASE_API_KEY &&
+  import.meta.env.VITE_FIREBASE_PROJECT_ID
+    ? {
+        apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+        authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+        projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+        appId: import.meta.env.VITE_FIREBASE_APP_ID,
+        storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+        messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+      }
+    : null;
+
+const firebaseConfig = fileConfig || envConfig;
+
 let auth: ReturnType<typeof getAuth> | null = null;
 try {
-  const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
-  auth = getAuth(app);
+  if (firebaseConfig && firebaseConfig.apiKey && firebaseConfig.projectId) {
+    const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
+    auth = getAuth(app);
+  }
 } catch (err) {
   console.warn('Firebase workspace auth disabled on this host:', err);
 }
