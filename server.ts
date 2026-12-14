@@ -1,0 +1,3362 @@
+import express, { type NextFunction, type Request, type Response } from 'express';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import {
+  buildInitialSchedule,
+  HOSPITAL_CONTACT,
+  LEADER_DIRECTORY,
+  normalizeLeaderName,
+  WHATSAPP_GROUP_INVITE_URL,
+} from './src/data/initialSchedule.ts';
+import {
+  GUIDELINE_SECTIONS,
+  REGISTRATION_TASK_BRIEFS,
+  type GuidelineSection,
+} from './src/data/guidelinesData.ts';
+import type {
+  CertificateType,
+  CertificateVerificationRecord,
+  LeaderContact,
+  ParticipationMode,
+  RegistrationDeskType,
+  ShiftCategory,
+  ShiftNotification,
+  ShiftNotificationAction,
+  ShiftParticipant,
+  ShiftSlot,
+  ShiftStatus,
+  SpokenLanguages,
+  TimePeriod,
+  VolunteerRole,
+  VolunteerUser,
+} from './src/types/volunteer.ts';
+import {
+  getParticipantApprovalStatus,
+  getShiftCapacityState,
+  isExemptFromShiftLimit,
+  isLeadOrAdminRole,
+  isShiftWithin72Hours,
+  isShiftWithinOneWeek,
+  maskPhoneNumber,
+  MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+} from './src/utils/shiftHelpers.ts';
+
+dotenv.config();
+
+const geminiApiKey = process.env.GEMINI_API_KEY?.trim() || '';
+const geminiClient = geminiApiKey
+  ? new GoogleGenAI({
+      apiKey: geminiApiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    })
+  : null;
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const DATA_DIR = path.resolve(__dirname, '.btg-data');
+const DATA_FILE = path.join(DATA_DIR, 'store.json');
+const SESSION_COOKIE_NAME = 'btg_session';
+const ADMIN_EMAIL = (
+  process.env.ADMIN_EMAIL || 'mailokhamsay@gmail.com'
+).toLowerCase();
+
+interface StoredUser extends VolunteerUser {
+  passwordHash: string;
+}
+
+interface SessionPayload {
+  userId: string;
+  role: VolunteerRole;
+  exp: number;
+}
+
+interface SupportDirectoryState {
+  leaders: LeaderContact[];
+  hospitalContact: {
+    nameEn: string;
+    nameLo: string;
+    phone: string;
+  };
+  whatsappInviteUrl: string;
+}
+
+interface PersistedStore {
+  sessionSecret?: string;
+  users: StoredUser[];
+  schedule: ShiftSlot[];
+  guidelines: GuidelineSection[];
+  directory: SupportDirectoryState;
+  certificateApprovals: CertificateVerificationRecord[];
+  notifications?: ShiftNotification[];
+  claimedLeadCodeHash: string | null;
+  claimedResetCodeHash: string | null;
+}
+
+let SESSION_SECRET = process.env.SESSION_SECRET || '';
+const usersByPhone = new Map<string, StoredUser>();
+const usersById = new Map<string, StoredUser>();
+let scheduleStore: ShiftSlot[] = buildInitialSchedule();
+let guidelinesStore: GuidelineSection[] = structuredClone(GUIDELINE_SECTIONS);
+let directoryStore: SupportDirectoryState = {
+  leaders: structuredClone(LEADER_DIRECTORY),
+  hospitalContact: { ...HOSPITAL_CONTACT },
+  whatsappInviteUrl: WHATSAPP_GROUP_INVITE_URL,
+};
+let claimedLeadCodeHash: string | null = null;
+let claimedResetCodeHash: string | null = null;
+const certificateApprovalsStore = new Map<string, CertificateVerificationRecord>();
+let notificationsStore: ShiftNotification[] = [];
+
+const resetAttemptTracker = new Map<
+  string,
+  { count: number; blockedUntil: number }
+>();
+const RESET_MAX_ATTEMPTS = 5;
+const RESET_BLOCK_MS = 15 * 60 * 1000;
+
+function normalizePhone(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim();
+}
+
+function phoneLookupKey(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('856') && digits.length >= 10) {
+    return `0${digits.slice(3)}`;
+  }
+  if (
+    (digits.startsWith('20') || digits.startsWith('30')) &&
+    digits.length >= 9 &&
+    digits.length <= 10
+  ) {
+    return `0${digits}`;
+  }
+  return digits;
+}
+
+function saveStoreToDisk(): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const payload: PersistedStore = {
+      sessionSecret: process.env.SESSION_SECRET ? undefined : SESSION_SECRET,
+      users: Array.from(usersById.values()),
+      schedule: scheduleStore,
+      guidelines: guidelinesStore,
+      directory: directoryStore,
+      certificateApprovals: Array.from(certificateApprovalsStore.values()),
+      notifications: notificationsStore,
+      claimedLeadCodeHash,
+      claimedResetCodeHash,
+    };
+    const tmpPath = `${DATA_FILE}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmpPath, DATA_FILE);
+  } catch (err) {
+    console.error('Failed to persist store to disk:', err);
+  }
+}
+
+function loadStoreFromDisk(): void {
+  try {
+    if (fs.existsSync(DATA_FILE)) {
+      const raw = fs.readFileSync(DATA_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PersistedStore>;
+      if (!SESSION_SECRET && typeof parsed.sessionSecret === 'string' && parsed.sessionSecret) {
+        SESSION_SECRET = parsed.sessionSecret;
+      }
+      if (Array.isArray(parsed.users)) {
+        for (const u of parsed.users) {
+          if (u && u.id) {
+            usersById.set(u.id, u);
+            const pKey = phoneLookupKey(u.phone || '');
+            if (pKey.length >= 7) {
+              usersByPhone.set(pKey, u);
+            }
+          }
+        }
+      }
+      if (Array.isArray(parsed.schedule) && parsed.schedule.length > 0) {
+        scheduleStore = parsed.schedule;
+      }
+      if (Array.isArray(parsed.guidelines) && parsed.guidelines.length > 0) {
+        guidelinesStore = parsed.guidelines;
+      }
+      if (parsed.directory && typeof parsed.directory === 'object') {
+        directoryStore = parsed.directory;
+      }
+      if (Array.isArray(parsed.certificateApprovals)) {
+        for (const rec of parsed.certificateApprovals) {
+          if (rec && rec.key) {
+            certificateApprovalsStore.set(rec.key.toLowerCase(), rec);
+          }
+        }
+      }
+      if (Array.isArray(parsed.notifications)) {
+        notificationsStore = parsed.notifications.slice(0, 300);
+      }
+      if (typeof parsed.claimedLeadCodeHash === 'string' || parsed.claimedLeadCodeHash === null) {
+        claimedLeadCodeHash = parsed.claimedLeadCodeHash ?? null;
+      }
+      if (typeof parsed.claimedResetCodeHash === 'string' || parsed.claimedResetCodeHash === null) {
+        claimedResetCodeHash = parsed.claimedResetCodeHash ?? null;
+      }
+    }
+  } catch (err) {
+    console.error('Failed to load store from disk:', err);
+  }
+  if (!SESSION_SECRET) {
+    SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+    saveStoreToDisk();
+  }
+}
+
+loadStoreFromDisk();
+
+function parseCookieHeader(cookieHeader?: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        result[key] = decodeURIComponent(val);
+      } catch {
+        result[key] = val;
+      }
+    }
+  }
+  return result;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    path: '/',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
+  });
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    path: '/',
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
+  });
+}
+
+function hashSecret(secret: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(secret, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifySecret(secret: string, stored: string): boolean {
+  const parts = stored.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  const derived = crypto.scryptSync(secret, salt, 64);
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+function signToken(payload: SessionPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyToken(token: string): SessionPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) return null;
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8'),
+    ) as SessionPayload;
+    if (!parsed.userId || !parsed.exp || Date.now() > parsed.exp) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+interface AuthedRequest extends Request {
+  authUser?: StoredUser;
+}
+
+function attachOptionalAuth(
+  req: AuthedRequest,
+  _res: Response,
+  next: NextFunction,
+): void {
+  const header = req.headers.authorization;
+  let token = '';
+  if (header && header.startsWith('Bearer ')) {
+    token = header.slice('Bearer '.length).trim();
+  } else {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    if (cookies[SESSION_COOKIE_NAME]) {
+      token = cookies[SESSION_COOKIE_NAME];
+    }
+  }
+  if (token) {
+    const payload = verifyToken(token);
+    if (payload) {
+      const user = usersById.get(payload.userId);
+      if (user) {
+        req.authUser = user;
+      }
+    }
+  }
+  next();
+}
+
+function requireAuth(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  next();
+}
+
+function requireLeadOrAdmin(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  if (!isLeadOrAdminRole(req.authUser.preferredRole)) {
+    res.status(403).json({
+      error: 'Admin or Volunteer Lead permissions required for this action.',
+    });
+    return;
+  }
+  next();
+}
+
+function requireAdmin(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  if (req.authUser.preferredRole !== 'Admin') {
+    res.status(403).json({
+      error: 'Admin permissions required for this action.',
+    });
+    return;
+  }
+  next();
+}
+
+function sanitizeUser(user: StoredUser): VolunteerUser {
+  const { passwordHash: _ignored, ...safe } = user;
+  return safe;
+}
+
+function sanitizeScheduleForViewer(
+  shifts: ShiftSlot[],
+  viewer?: StoredUser,
+): ShiftSlot[] {
+  const isLead = isLeadOrAdminRole(viewer?.preferredRole);
+  const viewerPhoneKey = viewer ? phoneLookupKey(viewer.phone) : '';
+
+  return shifts.map((shift) => ({
+    ...shift,
+    participants: shift.participants.map((p) => {
+      const isSelf = viewer && phoneLookupKey(p.phone) === viewerPhoneKey;
+      const revealFull = Boolean(isLead || isSelf);
+      return {
+        ...p,
+        phone: maskPhoneNumber(p.phone, revealFull),
+        email: revealFull ? p.email : undefined,
+      };
+    }),
+  }));
+}
+
+function collectParticipantTargets(participants: ShiftParticipant[]): {
+  targetUserIds: string[];
+  targetUserPhones: string[];
+  targetUserNames: string[];
+} {
+  const userIds = new Set<string>();
+  const userPhones = new Set<string>();
+  const userNames = new Set<string>();
+
+  for (const p of participants) {
+    if (p.volunteerId) userIds.add(p.volunteerId);
+    const pKey = phoneLookupKey(p.phone);
+    if (pKey.length >= 7) {
+      userPhones.add(pKey);
+      const matchedByPhone = usersByPhone.get(pKey);
+      if (matchedByPhone) userIds.add(matchedByPhone.id);
+    }
+    const cleanLower = p.name.trim().toLowerCase();
+    if (cleanLower) {
+      userNames.add(cleanLower);
+      for (const u of usersById.values()) {
+        if (u.fullName.trim().toLowerCase() === cleanLower) {
+          userIds.add(u.id);
+        }
+      }
+    }
+  }
+
+  return {
+    targetUserIds: Array.from(userIds),
+    targetUserPhones: Array.from(userPhones),
+    targetUserNames: Array.from(userNames),
+  };
+}
+
+function collectTargetsByNameOrPhone(
+  fullName?: string,
+  phone?: string,
+  userId?: string,
+): {
+  targetUserIds: string[];
+  targetUserPhones: string[];
+  targetUserNames: string[];
+} {
+  const userIds = new Set<string>();
+  const userPhones = new Set<string>();
+  const userNames = new Set<string>();
+
+  if (userId) userIds.add(userId);
+  const pKey = phone ? phoneLookupKey(phone) : '';
+  if (pKey.length >= 7) {
+    userPhones.add(pKey);
+    const matched = usersByPhone.get(pKey);
+    if (matched) userIds.add(matched.id);
+  }
+  const cleanLower = fullName?.trim().toLowerCase();
+  if (cleanLower) {
+    userNames.add(cleanLower);
+    for (const u of usersById.values()) {
+      if (u.fullName.trim().toLowerCase() === cleanLower) {
+        userIds.add(u.id);
+      }
+    }
+  }
+
+  return {
+    targetUserIds: Array.from(userIds),
+    targetUserPhones: Array.from(userPhones),
+    targetUserNames: Array.from(userNames),
+  };
+}
+
+function recordShiftNotification(
+  action: ShiftNotificationAction,
+  shift: ShiftSlot,
+  participant: ShiftParticipant,
+  pendingAdminApproval = false,
+  options?: {
+    summary?: string;
+    actor?: StoredUser;
+    targetParticipants?: ShiftParticipant[];
+    targetTab?: 'schedule' | 'account';
+    markReadForActor?: boolean;
+  },
+): ShiftNotification {
+  const targets = collectParticipantTargets(
+    options?.targetParticipants ?? [participant],
+  );
+  const readByUserIds =
+    options?.markReadForActor && options.actor ? [options.actor.id] : [];
+
+  const notif: ShiftNotification = {
+    id: `notif-${crypto.randomUUID().slice(0, 10)}`,
+    action,
+    shiftId: shift.id,
+    shiftDate: shift.date,
+    shiftTimeRange: shift.timeRange,
+    shiftActivities: [...shift.activities],
+    shiftLeaders: shift.leaders.map((l) => normalizeLeaderName(l)).filter(Boolean),
+    volunteerName: participant.name,
+    volunteerPhone: participant.phone,
+    volunteerRole: participant.role,
+    participationMode: participant.participationMode,
+    pendingAdminApproval: action === 'joined' ? pendingAdminApproval : undefined,
+    summary: options?.summary,
+    actorName: options?.actor?.fullName,
+    actorRole: options?.actor?.preferredRole,
+    targetUserIds: targets.targetUserIds,
+    targetUserPhones: targets.targetUserPhones,
+    targetUserNames: targets.targetUserNames,
+    targetTab: options?.targetTab,
+    readByUserIds,
+    createdAt: new Date().toISOString(),
+  };
+  notificationsStore = [notif, ...notificationsStore].slice(0, 300);
+  return notif;
+}
+
+function recordCustomNotification(params: {
+  action: ShiftNotificationAction;
+  shift?: Pick<
+    ShiftSlot,
+    'id' | 'date' | 'timeRange' | 'activities' | 'leaders' | 'participants'
+  >;
+  volunteerName: string;
+  volunteerPhone?: string;
+  volunteerRole?: VolunteerRole;
+  summary: string;
+  actor?: StoredUser;
+  targetParticipants?: ShiftParticipant[];
+  targetUserId?: string;
+  targetTab?: 'schedule' | 'account';
+  markReadForActor?: boolean;
+}): ShiftNotification {
+  const targets = params.targetParticipants
+    ? collectParticipantTargets(params.targetParticipants)
+    : collectTargetsByNameOrPhone(
+        params.volunteerName,
+        params.volunteerPhone,
+        params.targetUserId,
+      );
+
+  const readByUserIds =
+    params.markReadForActor && params.actor ? [params.actor.id] : [];
+
+  const notif: ShiftNotification = {
+    id: `notif-${crypto.randomUUID().slice(0, 10)}`,
+    action: params.action,
+    shiftId: params.shift?.id || 'general',
+    shiftDate: params.shift?.date || new Date().toISOString().slice(0, 10),
+    shiftTimeRange: params.shift?.timeRange || 'Project Certificate',
+    shiftActivities: params.shift?.activities
+      ? [...params.shift.activities]
+      : ['Certificate & Volunteer Record'],
+    shiftLeaders: params.shift?.leaders
+      ? params.shift.leaders.map((l) => normalizeLeaderName(l)).filter(Boolean)
+      : ['Mailo'],
+    volunteerName: params.volunteerName,
+    volunteerPhone: params.volunteerPhone || '—',
+    volunteerRole: params.volunteerRole || 'Volunteer',
+    summary: params.summary,
+    actorName: params.actor?.fullName,
+    actorRole: params.actor?.preferredRole,
+    targetUserIds: targets.targetUserIds,
+    targetUserPhones: targets.targetUserPhones,
+    targetUserNames: targets.targetUserNames,
+    targetTab: params.targetTab,
+    readByUserIds,
+    createdAt: new Date().toISOString(),
+  };
+  notificationsStore = [notif, ...notificationsStore].slice(0, 300);
+  return notif;
+}
+
+function isLeadAssignedToNotification(
+  user: StoredUser,
+  notif: ShiftNotification,
+): boolean {
+  if (user.preferredRole === 'Admin') return true;
+  if (user.preferredRole !== 'Volunteer Lead') return false;
+  const userNorm = normalizeLeaderName(user.fullName).toLowerCase();
+  const userFirst = user.fullName.trim().split(/\s+/)[0]?.toLowerCase() || '';
+  const userPhoneKey = phoneLookupKey(user.phone);
+
+  return notif.shiftLeaders.some((leaderName) => {
+    const leadLower = normalizeLeaderName(leaderName).toLowerCase();
+    if (leadLower === userNorm || (userFirst && leadLower === userFirst)) {
+      return true;
+    }
+    const dir = directoryStore.leaders.find(
+      (l) => l.name.toLowerCase() === leadLower,
+    );
+    return Boolean(
+      dir && userPhoneKey.length >= 7 && phoneLookupKey(dir.phone) === userPhoneKey,
+    );
+  });
+}
+
+function isDirectUserTarget(user: StoredUser, notif: ShiftNotification): boolean {
+  if (notif.targetUserIds?.includes(user.id)) return true;
+  const userPhoneKey = phoneLookupKey(user.phone);
+  if (userPhoneKey.length >= 7 && notif.targetUserPhones?.includes(userPhoneKey)) {
+    return true;
+  }
+  const userNameLower = user.fullName.trim().toLowerCase();
+  if (userNameLower && notif.targetUserNames?.includes(userNameLower)) {
+    return true;
+  }
+  // Backward-compatible fallback for older notifications
+  if (
+    userPhoneKey.length >= 7 &&
+    phoneLookupKey(notif.volunteerPhone) === userPhoneKey
+  ) {
+    return true;
+  }
+  if (
+    userNameLower &&
+    notif.volunteerName.trim().toLowerCase() === userNameLower
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isUserTargetedByNotification(
+  user: StoredUser,
+  notif: ShiftNotification,
+): boolean {
+  if (user.preferredRole === 'Admin') return true;
+  if (user.preferredRole === 'Volunteer Lead') {
+    return (
+      isLeadAssignedToNotification(user, notif) || isDirectUserTarget(user, notif)
+    );
+  }
+  return isDirectUserTarget(user, notif);
+}
+
+function getNotificationsForViewer(user: StoredUser): {
+  notifications: ShiftNotification[];
+  unreadCount: number;
+} {
+  const visible = notificationsStore.filter((n) =>
+    isUserTargetedByNotification(user, n),
+  );
+  const unreadCount = visible.filter(
+    (n) => !n.readByUserIds.includes(user.id),
+  ).length;
+  return { notifications: visible, unreadCount };
+}
+
+function isLeadAccessConfigured(): boolean {
+  return Boolean(process.env.LEAD_ACCESS_CODE?.trim() || claimedLeadCodeHash);
+}
+
+function verifyLeadAccessCode(inputCode?: string): boolean {
+  const envCode = process.env.LEAD_ACCESS_CODE?.trim();
+  if (envCode) {
+    if (!inputCode) return false;
+    const a = Buffer.from(inputCode.trim());
+    const b = Buffer.from(envCode);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+  if (claimedLeadCodeHash) {
+    if (!inputCode) return false;
+    return verifySecret(inputCode.trim(), claimedLeadCodeHash);
+  }
+  return false;
+}
+
+function isVolunteerResetCodeConfigured(): boolean {
+  return Boolean(process.env.VOLUNTEER_RESET_CODE?.trim() || claimedResetCodeHash);
+}
+
+function verifyVolunteerResetCode(inputCode?: string): boolean {
+  const envCode = process.env.VOLUNTEER_RESET_CODE?.trim();
+  if (envCode) {
+    if (!inputCode) return false;
+    const a = Buffer.from(inputCode.trim());
+    const b = Buffer.from(envCode);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+  if (claimedResetCodeHash) {
+    if (!inputCode) return false;
+    return verifySecret(inputCode.trim(), claimedResetCodeHash);
+  }
+  return false;
+}
+
+async function createServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '1mb' }));
+  app.use(attachOptionalAuth);
+
+  // Health check
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  // Coordinator lead code status
+  app.get('/api/auth/lead-status', (_req, res) => {
+    res.json({
+      leadCodeConfigured: isLeadAccessConfigured(),
+      hasEnvLeadCode: Boolean(process.env.LEAD_ACCESS_CODE?.trim()),
+      adminEmail: ADMIN_EMAIL,
+    });
+  });
+
+  // Volunteer reset code status
+  app.get('/api/auth/reset-code-status', (_req, res) => {
+    res.json({
+      resetCodeConfigured: isVolunteerResetCodeConfigured(),
+      hasEnvResetCode: Boolean(process.env.VOLUNTEER_RESET_CODE?.trim()),
+    });
+  });
+
+  // Google Sign-In session exchange (automatically grants Admin role to ADMIN_EMAIL)
+  app.post('/api/auth/google-session', async (req: Request, res: Response) => {
+    const { googleAccessToken } = req.body as { googleAccessToken?: string };
+    if (typeof googleAccessToken !== 'string' || !googleAccessToken.trim()) {
+      res.status(400).json({ error: 'Google access token is required.' });
+      return;
+    }
+
+    try {
+      const userInfoRes = await fetch(
+        'https://www.googleapis.com/oauth2/v3/userinfo',
+        {
+          headers: { Authorization: `Bearer ${googleAccessToken.trim()}` },
+        },
+      );
+      if (!userInfoRes.ok) {
+        res.status(401).json({ error: 'Unable to verify Google sign-in token.' });
+        return;
+      }
+
+      const info = (await userInfoRes.json()) as {
+        email?: string;
+        email_verified?: boolean;
+        name?: string;
+        sub?: string;
+      };
+
+      const verifiedEmail =
+        info.email_verified && typeof info.email === 'string'
+          ? info.email.toLowerCase()
+          : '';
+
+      if (!verifiedEmail) {
+        res.status(401).json({ error: 'Verified Google email is required.' });
+        return;
+      }
+
+      const isAdminEmail = verifiedEmail === ADMIN_EMAIL;
+      const defaultPhone = isAdminEmail ? '02098007890' : `google-${info.sub || crypto.randomUUID().slice(0, 8)}`;
+      const lookupKey = phoneLookupKey(defaultPhone) || verifiedEmail;
+
+      let existing = Array.from(usersById.values()).find(
+        (u) => u.email?.toLowerCase() === verifiedEmail,
+      );
+
+      if (!existing && isAdminEmail) {
+        existing = usersByPhone.get(phoneLookupKey('02098007890'));
+      }
+
+      if (!existing) {
+        const assignedRole: VolunteerRole = isAdminEmail ? 'Admin' : 'Volunteer';
+        const nowIso = new Date().toISOString();
+        const created: StoredUser = {
+          id: isAdminEmail ? 'admin-mailo' : `vol-g-${crypto.randomUUID()}`,
+          fullName: isAdminEmail
+            ? 'Mailo (Admin)'
+            : (info.name || verifiedEmail.split('@')[0]).slice(0, 100),
+          phone: defaultPhone,
+          email: verifiedEmail,
+          languages: 'LA+EN',
+          preferredRole: assignedRole,
+          participationMode: 'onsite',
+          createdAt: nowIso,
+          lastLoginAt: nowIso,
+          passwordHash: '', // Google OAuth verified
+        };
+        usersById.set(created.id, created);
+        if (phoneLookupKey(created.phone).length >= 7) {
+          usersByPhone.set(lookupKey, created);
+        }
+        existing = created;
+      } else {
+        if (isAdminEmail && existing.preferredRole !== 'Admin') {
+          existing.preferredRole = 'Admin';
+        }
+        existing.email = verifiedEmail;
+        existing.lastLoginAt = new Date().toISOString();
+      }
+
+      saveStoreToDisk();
+      const token = signToken({
+        userId: existing.id,
+        role: existing.preferredRole,
+        exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+      });
+      setSessionCookie(req, res, token);
+
+      res.json({
+        token,
+        user: sanitizeUser(existing),
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to verify Google account.' });
+    }
+  });
+
+  // Claim / bootstrap first-run coordinator access code if not set in env
+  app.post('/api/auth/claim-lead-code', (req: AuthedRequest, res: Response) => {
+    if (isLeadAccessConfigured()) {
+      res.status(409).json({
+        error: 'Coordinator access code is already configured.',
+      });
+      return;
+    }
+    const { accessCode } = req.body as { accessCode?: string };
+    if (typeof accessCode !== 'string' || accessCode.trim().length < 4) {
+      res.status(400).json({
+        error: 'Access code must be at least 4 characters.',
+      });
+      return;
+    }
+    claimedLeadCodeHash = hashSecret(accessCode.trim());
+    if (req.authUser) {
+      req.authUser.preferredRole = 'Admin';
+      saveStoreToDisk();
+      res.json({
+        ok: true,
+        user: sanitizeUser(req.authUser),
+      });
+      return;
+    }
+    saveStoreToDisk();
+    res.json({ ok: true });
+  });
+
+  // Register new volunteer
+  app.post('/api/auth/register', (req: Request, res: Response) => {
+    const {
+      fullName,
+      phone,
+      password,
+      email,
+      languages,
+      preferredRole,
+      participationMode,
+      leadAccessCode,
+    } = req.body as {
+      fullName?: string;
+      phone?: string;
+      password?: string;
+      email?: string;
+      languages?: SpokenLanguages;
+      preferredRole?: VolunteerRole;
+      participationMode?: ParticipationMode;
+      leadAccessCode?: string;
+    };
+
+    if (
+      typeof fullName !== 'string' ||
+      fullName.trim().length < 2 ||
+      typeof phone !== 'string' ||
+      phoneLookupKey(phone).length < 7 ||
+      typeof password !== 'string' ||
+      password.length < 4
+    ) {
+      res.status(400).json({
+        error:
+          'Full name, valid Lao phone/WhatsApp number, and password (min 4 characters) are required.',
+      });
+      return;
+    }
+
+    const key = phoneLookupKey(phone);
+    if (usersByPhone.has(key)) {
+      res.status(409).json({
+        error: 'An account with this phone number already exists. Please sign in.',
+      });
+      return;
+    }
+
+    let assignedRole: VolunteerRole =
+      preferredRole === 'Registration/Translation' ||
+      preferredRole === 'Donation' ||
+      preferredRole === 'Fundraising'
+        ? preferredRole
+        : 'Volunteer';
+
+    if (preferredRole === 'Volunteer Lead' || preferredRole === 'Admin') {
+      if (!isLeadAccessConfigured()) {
+        if (typeof leadAccessCode === 'string' && leadAccessCode.trim().length >= 4) {
+          claimedLeadCodeHash = hashSecret(leadAccessCode.trim());
+          assignedRole = preferredRole;
+        } else {
+          res.status(403).json({
+            error:
+              'Please set a Coordinator/Admin Access Code (min 4 characters) to claim the first Lead/Admin account.',
+            needsLeadSetup: true,
+          });
+          return;
+        }
+      } else if (verifyLeadAccessCode(leadAccessCode)) {
+        assignedRole = preferredRole;
+      } else {
+        res.status(403).json({
+          error:
+            'Invalid Coordinator Access Code. Register as Volunteer or enter the valid Admin/Lead code.',
+        });
+        return;
+      }
+    }
+
+    const validLang: SpokenLanguages =
+      languages === 'LA+EN' || languages === 'EN' ? languages : 'LA';
+    const validMode: ParticipationMode =
+      participationMode === 'online' || participationMode === 'core_team'
+        ? participationMode
+        : 'onsite';
+    const nowIso = new Date().toISOString();
+    const user: StoredUser = {
+      id: `vol-${crypto.randomUUID()}`,
+      fullName: fullName.trim().slice(0, 100),
+      phone: normalizePhone(phone),
+      email:
+        typeof email === 'string' && email.trim()
+          ? email.trim().slice(0, 120)
+          : undefined,
+      languages: validLang,
+      preferredRole: assignedRole,
+      participationMode: validMode,
+      createdAt: nowIso,
+      lastLoginAt: nowIso,
+      passwordHash: hashSecret(password),
+    };
+
+    usersByPhone.set(key, user);
+    usersById.set(user.id, user);
+    saveStoreToDisk();
+
+    const token = signToken({
+      userId: user.id,
+      role: user.preferredRole,
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    });
+    setSessionCookie(req, res, token);
+
+    res.status(201).json({
+      token,
+      user: sanitizeUser(user),
+    });
+  });
+
+  // Login with Phone Number (or Email) + Password
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    const { phone, password } = req.body as {
+      phone?: string;
+      password?: string;
+    };
+
+    if (typeof phone !== 'string' || typeof password !== 'string') {
+      res.status(400).json({ error: 'Phone number (or email) and password are required.' });
+      return;
+    }
+
+    const identifier = phone.trim();
+    let user: StoredUser | undefined;
+    if (identifier.includes('@')) {
+      const targetEmail = identifier.toLowerCase();
+      user = Array.from(usersById.values()).find(
+        (u) => u.email?.toLowerCase() === targetEmail,
+      );
+    } else {
+      user = usersByPhone.get(phoneLookupKey(identifier));
+    }
+
+    if (!user || !user.passwordHash || !verifySecret(password, user.passwordHash)) {
+      res.status(401).json({ error: 'Invalid phone number or password.' });
+      return;
+    }
+
+    user.lastLoginAt = new Date().toISOString();
+    saveStoreToDisk();
+
+    const token = signToken({
+      userId: user.id,
+      role: user.preferredRole,
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    });
+    setSessionCookie(req, res, token);
+
+    res.json({
+      token,
+      user: sanitizeUser(user),
+    });
+  });
+
+  // Sign out and clear session cookie
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  // Configure or update shared Volunteer Password Reset Code
+  app.post('/api/auth/setup-reset-code', (req: AuthedRequest, res: Response) => {
+    const { resetCode, leadAccessCode } = req.body as {
+      resetCode?: string;
+      leadAccessCode?: string;
+    };
+
+    if (process.env.VOLUNTEER_RESET_CODE?.trim()) {
+      res.status(409).json({
+        error:
+          'VOLUNTEER_RESET_CODE is already configured via server environment Secrets.',
+      });
+      return;
+    }
+
+    if (typeof resetCode !== 'string' || resetCode.trim().length < 4) {
+      res.status(400).json({
+        error: 'Reset code must be at least 4 characters.',
+      });
+      return;
+    }
+
+    const isAdminOrLead =
+      Boolean(req.authUser) && isLeadOrAdminRole(req.authUser!.preferredRole);
+
+    if (isVolunteerResetCodeConfigured() && !isAdminOrLead) {
+      res.status(403).json({
+        error:
+          'Volunteer reset code is already configured. Only an Admin or Volunteer Lead can update it.',
+      });
+      return;
+    }
+
+    if (!isAdminOrLead && isLeadAccessConfigured() && !verifyLeadAccessCode(leadAccessCode)) {
+      res.status(403).json({
+        error:
+          'Coordinator / Admin Access Code is required to configure the volunteer reset code.',
+      });
+      return;
+    }
+
+    claimedResetCodeHash = hashSecret(resetCode.trim());
+    saveStoreToDisk();
+    res.json({ ok: true, resetCodeConfigured: true });
+  });
+
+  // Reset forgotten volunteer password using configured team Reset Code
+  app.post('/api/auth/forgot-password/reset', (req: Request, res: Response) => {
+    const { phone, resetCode, newPassword } = req.body as {
+      phone?: string;
+      resetCode?: string;
+      newPassword?: string;
+    };
+
+    if (
+      typeof phone !== 'string' ||
+      phoneLookupKey(phone).length < 7 ||
+      typeof resetCode !== 'string' ||
+      resetCode.trim().length < 4 ||
+      typeof newPassword !== 'string' ||
+      newPassword.length < 4
+    ) {
+      res.status(400).json({
+        error:
+          'Registered phone number, team reset code, and a new password (min 4 characters) are required.',
+      });
+      return;
+    }
+
+    if (!isVolunteerResetCodeConfigured()) {
+      res.status(503).json({
+        error:
+          'Team password reset code has not been configured yet. Please ask Mailo or configure it below.',
+      });
+      return;
+    }
+
+    const key = phoneLookupKey(phone);
+    const now = Date.now();
+    const tracker = resetAttemptTracker.get(key);
+    if (tracker && tracker.blockedUntil > now) {
+      const minsLeft = Math.ceil((tracker.blockedUntil - now) / 60000);
+      res.status(429).json({
+        error: `Too many invalid reset attempts. Please try again in ~${minsLeft} minute(s).`,
+      });
+      return;
+    }
+
+    if (!verifyVolunteerResetCode(resetCode)) {
+      const nextCount = (tracker?.count || 0) + 1;
+      resetAttemptTracker.set(key, {
+        count: nextCount,
+        blockedUntil: nextCount >= RESET_MAX_ATTEMPTS ? now + RESET_BLOCK_MS : 0,
+      });
+      res.status(401).json({
+        error:
+          'Incorrect reset code. Please check with Mailo or your Volunteer Lead and try again.',
+      });
+      return;
+    }
+
+    resetAttemptTracker.delete(key);
+
+    const user = usersByPhone.get(key);
+    if (!user) {
+      res.status(404).json({
+        error: 'No volunteer account found with this phone number.',
+      });
+      return;
+    }
+
+    if (isLeadOrAdminRole(user.preferredRole)) {
+      res.status(403).json({
+        error:
+          'Admin and Volunteer Lead accounts cannot be reset using the shared volunteer code. Please sign in with Google or contact Mailo.',
+      });
+      return;
+    }
+
+    user.passwordHash = hashSecret(newPassword);
+    user.lastLoginAt = new Date().toISOString();
+    saveStoreToDisk();
+
+    const token = signToken({
+      userId: user.id,
+      role: user.preferredRole,
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    });
+    setSessionCookie(req, res, token);
+
+    res.json({
+      ok: true,
+      token,
+      user: sanitizeUser(user),
+    });
+  });
+
+  // Change password for signed-in user
+  app.post('/api/auth/change-password', requireAuth, (req: AuthedRequest, res: Response) => {
+    const user = req.authUser!;
+    const { currentPassword, newPassword } = req.body as {
+      currentPassword?: string;
+      newPassword?: string;
+    };
+
+    if (typeof newPassword !== 'string' || newPassword.length < 4) {
+      res.status(400).json({
+        error: 'New password must be at least 4 characters.',
+      });
+      return;
+    }
+
+    if (user.passwordHash) {
+      if (
+        typeof currentPassword !== 'string' ||
+        !verifySecret(currentPassword, user.passwordHash)
+      ) {
+        res.status(401).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+    }
+
+    user.passwordHash = hashSecret(newPassword);
+    saveStoreToDisk();
+    res.json({ ok: true });
+  });
+
+  // Get current authenticated profile
+  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res: Response) => {
+    res.json({ user: sanitizeUser(req.authUser!) });
+  });
+
+  // Update profile
+  app.patch('/api/auth/profile', requireAuth, (req: AuthedRequest, res: Response) => {
+    const user = req.authUser!;
+    const {
+      fullName,
+      phone,
+      email,
+      languages,
+      preferredRole,
+      participationMode,
+      leadAccessCode,
+    } = req.body as {
+      fullName?: string;
+      phone?: string;
+      email?: string;
+      languages?: SpokenLanguages;
+      preferredRole?: VolunteerRole;
+      participationMode?: ParticipationMode;
+      leadAccessCode?: string;
+    };
+
+    if (typeof fullName === 'string' && fullName.trim().length >= 2) {
+      user.fullName = fullName.trim().slice(0, 100);
+    }
+    if (typeof phone === 'string' && phoneLookupKey(phone).length >= 7) {
+      user.phone = normalizePhone(phone);
+      usersByPhone.set(phoneLookupKey(user.phone), user);
+    }
+    if (typeof email === 'string') {
+      user.email = email.trim() ? email.trim().slice(0, 120) : undefined;
+    }
+    if (languages === 'LA' || languages === 'EN' || languages === 'LA+EN') {
+      user.languages = languages;
+    }
+    if (
+      participationMode === 'onsite' ||
+      participationMode === 'online' ||
+      participationMode === 'core_team'
+    ) {
+      user.participationMode = participationMode;
+    }
+    if (
+      preferredRole === 'Volunteer' ||
+      preferredRole === 'Registration/Translation' ||
+      preferredRole === 'Donation' ||
+      preferredRole === 'Fundraising'
+    ) {
+      user.preferredRole = preferredRole;
+    } else if (preferredRole === 'Volunteer Lead' || preferredRole === 'Admin') {
+      if (user.email?.toLowerCase() === ADMIN_EMAIL && preferredRole === 'Admin') {
+        user.preferredRole = 'Admin';
+      } else if (verifyLeadAccessCode(leadAccessCode)) {
+        user.preferredRole = preferredRole;
+      } else if (
+        !isLeadAccessConfigured() &&
+        typeof leadAccessCode === 'string' &&
+        leadAccessCode.trim().length >= 4
+      ) {
+        claimedLeadCodeHash = hashSecret(leadAccessCode.trim());
+        user.preferredRole = preferredRole;
+      } else {
+        res.status(403).json({
+          error: 'Valid Coordinator Access Code required for Lead/Admin role.',
+        });
+        return;
+      }
+    }
+
+    const userKey = phoneLookupKey(user.phone);
+    scheduleStore = scheduleStore.map((shift) => ({
+      ...shift,
+      participants: shift.participants.map((p) =>
+        p.volunteerId === user.id || phoneLookupKey(p.phone) === userKey
+          ? {
+              ...p,
+              name: user.fullName,
+              email: user.email,
+              languages: user.languages,
+            }
+          : p,
+      ),
+    }));
+
+    saveStoreToDisk();
+    res.json({ user: sanitizeUser(user) });
+  });
+
+  // Get schedule, directory, guidelines, and verified certificate records
+  app.get('/api/schedule', (req: AuthedRequest, res: Response) => {
+    res.json({
+      shifts: sanitizeScheduleForViewer(scheduleStore, req.authUser),
+      directory: directoryStore,
+      guidelines: guidelinesStore,
+      certificateRecords: Array.from(certificateApprovalsStore.values()),
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  // Replace/merge schedule after pulling from Google Sheets (Admin/Lead only)
+  app.post('/api/schedule/sync', requireLeadOrAdmin, (req: AuthedRequest, res: Response) => {
+    const { shifts } = req.body as { shifts?: ShiftSlot[] };
+    if (!Array.isArray(shifts)) {
+      res.status(400).json({ error: 'Invalid shifts payload.' });
+      return;
+    }
+    scheduleStore = shifts;
+    saveStoreToDisk();
+    res.json({
+      shifts: sanitizeScheduleForViewer(scheduleStore, req.authUser),
+    });
+  });
+
+  // --- ADMIN MANUAL EDITING ROUTES ---
+
+  // Create a new shift manually (Admin / Lead)
+  app.post('/api/admin/shifts', requireLeadOrAdmin, (req: AuthedRequest, res: Response) => {
+    const {
+      date,
+      timeRange,
+      startTime,
+      period,
+      category,
+      deskType,
+      activities,
+      activitiesLo,
+      leaders,
+      minVolunteers,
+      maxVolunteers,
+      status,
+      notes,
+      isPrepWindow,
+    } = req.body as {
+      date?: string;
+      timeRange?: string;
+      startTime?: string;
+      period?: TimePeriod;
+      category?: ShiftCategory;
+      deskType?: RegistrationDeskType;
+      activities?: string[];
+      activitiesLo?: string;
+      leaders?: string[];
+      minVolunteers?: number;
+      maxVolunteers?: number;
+      status?: ShiftStatus;
+      notes?: string;
+      isPrepWindow?: boolean;
+    };
+
+    if (
+      typeof date !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      typeof timeRange !== 'string' ||
+      !timeRange.trim() ||
+      !Array.isArray(activities) ||
+      activities.length === 0
+    ) {
+      res.status(400).json({
+        error: 'Valid date (YYYY-MM-DD), time range, and at least one activity are required.',
+      });
+      return;
+    }
+
+    const normalizedLeaders = Array.isArray(leaders)
+      ? leaders.map((l) => normalizeLeaderName(String(l))).filter(Boolean)
+      : [];
+
+    const newShiftId = `shift-${date}-${crypto.randomUUID().slice(0, 6)}`;
+    const leaderParticipants: ShiftParticipant[] = normalizedLeaders.map((name, idx) => {
+      const dir = directoryStore.leaders.find(
+        (l) => l.name.toLowerCase() === name.toLowerCase(),
+      );
+      return {
+        id: `${newShiftId}-lead-${idx + 1}`,
+        name,
+        phone: dir?.phone || '02098007890',
+        email: `${name.toLowerCase()}@btglaos.org`,
+        languages: dir?.languages || 'LA+EN',
+        role: 'Volunteer Lead',
+        participationMode: category === 'online' ? 'online' : 'onsite',
+        status: status || 'Pending',
+        joinedAt: new Date().toISOString(),
+      };
+    });
+
+    const validCategory: ShiftCategory =
+      category === 'registration'
+        ? 'registration'
+        : category === 'online'
+          ? 'online'
+          : 'activity';
+
+    const created: ShiftSlot = {
+      id: newShiftId,
+      date,
+      timeRange: timeRange.trim(),
+      startTime:
+        typeof startTime === 'string' && /^\d{2}:\d{2}$/.test(startTime)
+          ? startTime
+          : timeRange.trim().slice(0, 5),
+      period:
+        period === 'Afternoon' || period === 'Evening' ? period : 'Morning',
+      category: validCategory,
+      deskType: validCategory === 'registration' ? deskType : undefined,
+      activities: activities.map((a) => String(a).trim()).filter(Boolean),
+      activitiesLo: typeof activitiesLo === 'string' ? activitiesLo.trim() : '',
+      leaders: normalizedLeaders,
+      minVolunteers: Math.max(1, Number(minVolunteers) || 2),
+      maxVolunteers: Math.max(
+        MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+        Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+      ),
+      participants: leaderParticipants,
+      activityIdeas: [],
+      status:
+        status === 'Complete' || status === 'Not show up' ? status : 'Pending',
+      notes: typeof notes === 'string' ? notes.trim() : undefined,
+      isPrepWindow:
+        validCategory === 'activity' && Boolean(isPrepWindow) ? true : undefined,
+    };
+
+    scheduleStore = [...scheduleStore, created].sort((a, b) =>
+      `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
+    );
+    saveStoreToDisk();
+
+    res.status(201).json({
+      shift: sanitizeScheduleForViewer([created], req.authUser)[0],
+    });
+  });
+
+  // Update an existing shift manually (Admin / Lead)
+  app.patch(
+    '/api/admin/shifts/:shiftId',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const { shiftId } = req.params;
+      const idx = scheduleStore.findIndex((s) => s.id === shiftId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Shift not found.' });
+        return;
+      }
+
+      const existing = scheduleStore[idx];
+      const body = req.body as Partial<ShiftSlot>;
+
+      const nextLeaders = Array.isArray(body.leaders)
+        ? body.leaders.map((l) => normalizeLeaderName(String(l))).filter(Boolean)
+        : existing.leaders;
+
+      const updated: ShiftSlot = {
+        ...existing,
+        date:
+          typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+            ? body.date
+            : existing.date,
+        timeRange:
+          typeof body.timeRange === 'string' && body.timeRange.trim()
+            ? body.timeRange.trim()
+            : existing.timeRange,
+        startTime:
+          typeof body.startTime === 'string' && /^\d{2}:\d{2}$/.test(body.startTime)
+            ? body.startTime
+            : existing.startTime,
+        period:
+          body.period === 'Morning' ||
+          body.period === 'Afternoon' ||
+          body.period === 'Evening'
+            ? body.period
+            : existing.period,
+        category:
+          body.category === 'activity' ||
+          body.category === 'registration' ||
+          body.category === 'online'
+            ? body.category
+            : existing.category,
+        deskType: body.deskType ?? existing.deskType,
+        activities: Array.isArray(body.activities) && body.activities.length > 0
+          ? body.activities.map((a) => String(a).trim()).filter(Boolean)
+          : existing.activities,
+        activitiesLo:
+          typeof body.activitiesLo === 'string'
+            ? body.activitiesLo.trim()
+            : existing.activitiesLo,
+        leaders: nextLeaders,
+        minVolunteers:
+          typeof body.minVolunteers === 'number' && body.minVolunteers >= 1
+            ? body.minVolunteers
+            : existing.minVolunteers,
+        maxVolunteers:
+          typeof body.maxVolunteers === 'number' && body.maxVolunteers >= 1
+            ? Math.max(MIN_STANDARD_VOLUNTEERS_PER_SHIFT, body.maxVolunteers)
+            : Math.max(
+                MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+                existing.maxVolunteers,
+              ),
+        status:
+          body.status === 'Pending' ||
+          body.status === 'Complete' ||
+          body.status === 'Not show up'
+            ? body.status
+            : existing.status,
+        notes: typeof body.notes === 'string' ? body.notes.trim() : existing.notes,
+        isPrepWindow:
+          typeof body.isPrepWindow === 'boolean'
+            ? body.isPrepWindow
+              ? true
+              : undefined
+            : existing.isPrepWindow,
+      };
+
+      scheduleStore[idx] = updated;
+
+      const changeNotes: string[] = [];
+      if (updated.date !== existing.date) changeNotes.push(`date -> ${updated.date}`);
+      if (updated.timeRange !== existing.timeRange) changeNotes.push(`time -> ${updated.timeRange}`);
+      if (updated.status !== existing.status) changeNotes.push(`status -> ${updated.status}`);
+      if (updated.activities.join(', ') !== existing.activities.join(', ')) {
+        changeNotes.push(`activities updated`);
+      }
+      if ((updated.notes || '') !== (existing.notes || '')) {
+        changeNotes.push('notes updated');
+      }
+      if (updated.leaders.join(', ') !== existing.leaders.join(', ')) {
+        changeNotes.push(`lead(s) -> ${updated.leaders.join(', ') || 'None'}`);
+      }
+
+      if (changeNotes.length > 0 || updated.participants.length > 0) {
+        const actorLabel =
+          req.authUser!.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+        recordCustomNotification({
+          action:
+            updated.status !== existing.status && changeNotes.length === 1
+              ? 'shift_status_changed'
+              : 'shift_updated',
+          shift: updated,
+          volunteerName: req.authUser!.fullName,
+          volunteerPhone: req.authUser!.phone,
+          volunteerRole: req.authUser!.preferredRole,
+          summary: `${actorLabel} (${req.authUser!.fullName}) updated shift${
+            changeNotes.length > 0 ? `: ${changeNotes.join(', ')}` : ''
+          }`,
+          actor: req.authUser,
+          targetParticipants: updated.participants,
+          targetTab: 'schedule',
+          markReadForActor: true,
+        });
+      }
+
+      saveStoreToDisk();
+      res.json({
+        shift: sanitizeScheduleForViewer([updated], req.authUser)[0],
+      });
+    },
+  );
+
+  // Delete a shift manually (Admin / Lead)
+  app.delete(
+    '/api/admin/shifts/:shiftId',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const { shiftId } = req.params;
+      const targetShift = scheduleStore.find((s) => s.id === shiftId);
+      if (!targetShift) {
+        res.status(404).json({ error: 'Shift not found.' });
+        return;
+      }
+      scheduleStore = scheduleStore.filter((s) => s.id !== shiftId);
+
+      const actorLabel =
+        req.authUser!.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+      recordCustomNotification({
+        action: 'shift_deleted',
+        shift: targetShift,
+        volunteerName: req.authUser!.fullName,
+        volunteerPhone: req.authUser!.phone,
+        volunteerRole: req.authUser!.preferredRole,
+        summary: `${actorLabel} (${req.authUser!.fullName}) removed this shift from the schedule`,
+        actor: req.authUser,
+        targetParticipants: targetShift.participants,
+        targetTab: 'schedule',
+        markReadForActor: true,
+      });
+
+      saveStoreToDisk();
+      res.json({ ok: true, deletedShiftId: shiftId });
+    },
+  );
+
+  // Remove an entire date (all activity shifts on that date) from the Schedule Calendar (Admin ONLY)
+  app.delete(
+    '/api/admin/calendar-dates/:date',
+    requireAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const targetDate = req.params.date;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+        res.status(400).json({ error: 'Valid date (YYYY-MM-DD) is required.' });
+        return;
+      }
+      const scope =
+        req.query.scope === 'prep'
+          ? 'prep'
+          : req.query.scope === 'all'
+            ? 'all'
+            : 'project';
+
+      const removedShifts: ShiftSlot[] = [];
+      scheduleStore = scheduleStore.filter((s) => {
+        if (s.category !== 'activity' || s.date !== targetDate) return true;
+        if (scope === 'prep' && !s.isPrepWindow) return true;
+        if (scope === 'project' && Boolean(s.isPrepWindow)) return true;
+        removedShifts.push(s);
+        return false;
+      });
+
+      if (removedShifts.length === 0) {
+        res.status(404).json({ error: 'No calendar shifts found for this date.' });
+        return;
+      }
+
+      const affectedParticipants = removedShifts.flatMap((s) => s.participants);
+      const affectedLeaders = Array.from(
+        new Set(removedShifts.flatMap((s) => s.leaders)),
+      );
+      recordCustomNotification({
+        action: 'shift_deleted',
+        shift: {
+          id: removedShifts[0].id,
+          date: targetDate,
+          timeRange: `${removedShifts.length} shift(s) removed`,
+          activities: Array.from(
+            new Set(removedShifts.flatMap((s) => s.activities)),
+          ).slice(0, 4),
+          leaders: affectedLeaders,
+          participants: affectedParticipants,
+        },
+        volunteerName: req.authUser!.fullName,
+        volunteerPhone: req.authUser!.phone,
+        volunteerRole: req.authUser!.preferredRole,
+        summary: `Admin (${req.authUser!.fullName}) removed ${targetDate} (${removedShifts.length} shift(s)) from the Schedule Calendar`,
+        actor: req.authUser,
+        targetParticipants: affectedParticipants,
+        targetTab: 'schedule',
+        markReadForActor: true,
+      });
+
+      saveStoreToDisk();
+      res.json({
+        ok: true,
+        removedShiftIds: removedShifts.map((s) => s.id),
+        shifts: sanitizeScheduleForViewer(scheduleStore, req.authUser),
+      });
+    },
+  );
+
+  // Manually add a volunteer participant to a shift (Admin / Lead)
+  app.post(
+    '/api/admin/shifts/:shiftId/participants',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const { shiftId } = req.params;
+      const idx = scheduleStore.findIndex((s) => s.id === shiftId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Shift not found.' });
+        return;
+      }
+
+      const { name, phone, email, languages, role, status, participationMode } =
+        req.body as {
+          name?: string;
+          phone?: string;
+          email?: string;
+          languages?: SpokenLanguages;
+          role?: VolunteerRole;
+          status?: ShiftStatus;
+          participationMode?: ParticipationMode;
+        };
+
+      if (typeof name !== 'string' || name.trim().length < 2) {
+        res.status(400).json({ error: 'Volunteer name is required.' });
+        return;
+      }
+
+      const shift = scheduleStore[idx];
+      const effectiveMode: ParticipationMode =
+        participationMode === 'online' ||
+        participationMode === 'onsite' ||
+        participationMode === 'core_team'
+          ? participationMode
+          : shift.category === 'online'
+            ? 'online'
+            : 'onsite';
+      const effectiveRole: VolunteerRole =
+        role === 'Volunteer Lead' ||
+        role === 'Registration/Translation' ||
+        role === 'Donation' ||
+        role === 'Fundraising' ||
+        role === 'Admin'
+          ? role
+          : 'Volunteer';
+
+      const cap = getShiftCapacityState(shift);
+      const exempt = isExemptFromShiftLimit({
+        role: effectiveRole,
+        participationMode: effectiveMode,
+      });
+      const isAdminActor = req.authUser?.preferredRole === 'Admin';
+      const needsApproval = !exempt && cap.needsAdminApproval && !isAdminActor;
+
+      const newParticipant: ShiftParticipant = {
+        id: `${shift.id}-m-${crypto.randomUUID().slice(0, 6)}`,
+        name: name.trim().slice(0, 100),
+        phone: typeof phone === 'string' && phone.trim() ? normalizePhone(phone) : '020 00000000',
+        email: typeof email === 'string' && email.trim() ? email.trim() : undefined,
+        languages:
+          languages === 'LA+EN' || languages === 'EN' ? languages : 'LA',
+        role: effectiveRole,
+        participationMode: effectiveMode,
+        status:
+          status === 'Complete' || status === 'Not show up' ? status : 'Pending',
+        joinedAt: new Date().toISOString(),
+        approvalStatus: needsApproval ? 'pending_admin' : 'approved',
+        approvedBy:
+          !exempt && cap.needsAdminApproval && isAdminActor
+            ? req.authUser!.fullName
+            : undefined,
+        approvedAt:
+          !exempt && cap.needsAdminApproval && isAdminActor
+            ? new Date().toISOString()
+            : undefined,
+      };
+
+      const nextLeaders =
+        newParticipant.role === 'Volunteer Lead' &&
+        !shift.leaders.includes(newParticipant.name)
+          ? [...shift.leaders, newParticipant.name]
+          : shift.leaders;
+
+      scheduleStore[idx] = {
+        ...shift,
+        leaders: nextLeaders,
+        participants: [...shift.participants, newParticipant],
+      };
+
+      const actorLabel =
+        req.authUser!.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+      recordShiftNotification(
+        'participant_added',
+        scheduleStore[idx],
+        newParticipant,
+        needsApproval,
+        {
+          summary: `${actorLabel} (${req.authUser!.fullName}) added ${newParticipant.name} to this shift (${newParticipant.role})`,
+          actor: req.authUser,
+          targetParticipants: [newParticipant],
+          targetTab: 'schedule',
+          markReadForActor: true,
+        },
+      );
+
+      saveStoreToDisk();
+
+      res.status(201).json({
+        shift: sanitizeScheduleForViewer([scheduleStore[idx]], req.authUser)[0],
+      });
+    },
+  );
+
+  // Admin approval / decline for >5 volunteers on a shift (Admin ONLY)
+  app.post(
+    '/api/admin/shifts/:shiftId/participants/:participantId/approval',
+    requireAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const { shiftId, participantId } = req.params;
+      const { decision } = req.body as { decision?: 'approve' | 'decline' };
+      if (decision !== 'approve' && decision !== 'decline') {
+        res.status(400).json({ error: 'Decision must be "approve" or "decline".' });
+        return;
+      }
+
+      const idx = scheduleStore.findIndex((s) => s.id === shiftId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Shift not found.' });
+        return;
+      }
+
+      const shift = scheduleStore[idx];
+      const target = shift.participants.find((p) => p.id === participantId);
+      if (!target) {
+        res.status(404).json({ error: 'Participant not found.' });
+        return;
+      }
+
+      if (decision === 'decline') {
+        scheduleStore[idx] = {
+          ...shift,
+          participants: shift.participants.filter((p) => p.id !== participantId),
+        };
+      } else {
+        const nowIso = new Date().toISOString();
+        const nextLeaders =
+          target.role === 'Volunteer Lead' && !shift.leaders.includes(target.name)
+            ? [...shift.leaders, target.name]
+            : shift.leaders;
+        scheduleStore[idx] = {
+          ...shift,
+          leaders: nextLeaders,
+          participants: shift.participants.map((p) =>
+            p.id === participantId
+              ? {
+                  ...p,
+                  approvalStatus: 'approved',
+                  approvedBy: req.authUser!.fullName,
+                  approvedAt: nowIso,
+                }
+              : p,
+          ),
+        };
+      }
+
+      recordShiftNotification(
+        decision === 'approve' ? 'admin_approved' : 'admin_declined',
+        scheduleStore[idx],
+        target,
+        false,
+        {
+          summary:
+            decision === 'approve'
+              ? `Admin (${req.authUser!.fullName}) approved ${target.name}'s extra volunteer spot (6th+)`
+              : `Admin (${req.authUser!.fullName}) declined ${target.name}'s extra shift request — please choose another open shift`,
+          actor: req.authUser,
+          targetParticipants: [target],
+          targetTab: 'schedule',
+          markReadForActor: true,
+        },
+      );
+
+      saveStoreToDisk();
+      res.json({
+        decision,
+        shift: sanitizeScheduleForViewer([scheduleStore[idx]], req.authUser)[0],
+      });
+    },
+  );
+
+  // Admin or Volunteer Lead verification & approval for cancellation requests within 1 week
+  app.post(
+    '/api/admin/shifts/:shiftId/participants/:participantId/cancel-decision',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const { shiftId, participantId } = req.params;
+      const { decision, note } = (req.body || {}) as {
+        decision?: 'approve' | 'decline';
+        note?: string;
+      };
+      if (decision !== 'approve' && decision !== 'decline') {
+        res.status(400).json({ error: 'Decision must be "approve" or "decline".' });
+        return;
+      }
+
+      const idx = scheduleStore.findIndex((s) => s.id === shiftId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Shift not found.' });
+        return;
+      }
+
+      const shift = scheduleStore[idx];
+      const target = shift.participants.find((p) => p.id === participantId);
+      if (!target) {
+        res.status(404).json({ error: 'Participant not found.' });
+        return;
+      }
+
+      const cancelReq = target.cancelRequest;
+      if (!cancelReq || cancelReq.status !== 'pending_approval') {
+        res.status(409).json({
+          error: 'This volunteer does not have a pending cancellation request.',
+        });
+        return;
+      }
+
+      const cleanNote = typeof note === 'string' ? note.trim().slice(0, 200) : '';
+      const actorLabel =
+        req.authUser!.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+
+      if (decision === 'approve') {
+        scheduleStore[idx] = {
+          ...shift,
+          participants: shift.participants.filter((p) => p.id !== participantId),
+        };
+      } else {
+        scheduleStore[idx] = {
+          ...shift,
+          participants: shift.participants.map((p) => {
+            if (p.id !== participantId) return p;
+            const { cancelRequest: _cleared, ...rest } = p;
+            return rest;
+          }),
+        };
+      }
+
+      recordShiftNotification(
+        decision === 'approve' ? 'cancel_approved' : 'cancel_declined',
+        scheduleStore[idx],
+        target,
+        false,
+        {
+          summary:
+            decision === 'approve'
+              ? `${actorLabel} (${req.authUser!.fullName}) verified coverage (${cancelReq.coverVolunteer}) & approved ${target.name}'s shift cancellation${cleanNote ? ` — ${cleanNote}` : ''}`
+              : `${actorLabel} (${req.authUser!.fullName}) declined ${target.name}'s cancellation request — please attend or arrange verified coverage${cleanNote ? ` (${cleanNote})` : ''}`,
+          actor: req.authUser,
+          targetParticipants: [target],
+          targetTab: 'schedule',
+          markReadForActor: true,
+        },
+      );
+
+      saveStoreToDisk();
+      res.json({
+        decision,
+        shift: sanitizeScheduleForViewer([scheduleStore[idx]], req.authUser)[0],
+      });
+    },
+  );
+
+  // Update a specific participant on a shift (Admin / Lead)
+  app.patch(
+    '/api/admin/shifts/:shiftId/participants/:participantId',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const { shiftId, participantId } = req.params;
+      const idx = scheduleStore.findIndex((s) => s.id === shiftId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Shift not found.' });
+        return;
+      }
+
+      const body = req.body as Partial<ShiftParticipant>;
+      const shift = scheduleStore[idx];
+      const targetExists = shift.participants.some((p) => p.id === participantId);
+      if (!targetExists) {
+        res.status(404).json({ error: 'Participant not found.' });
+        return;
+      }
+      const isAdminActor = req.authUser?.preferredRole === 'Admin';
+
+      scheduleStore[idx] = {
+        ...shift,
+        participants: shift.participants.map((p) => {
+          if (p.id !== participantId) return p;
+          const nextApproval =
+            isAdminActor &&
+            (body.approvalStatus === 'approved' ||
+              body.approvalStatus === 'pending_admin')
+              ? body.approvalStatus
+              : getParticipantApprovalStatus(p);
+          return {
+            ...p,
+            name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : p.name,
+            phone: typeof body.phone === 'string' && body.phone.trim() ? normalizePhone(body.phone) : p.phone,
+            email: typeof body.email === 'string' ? body.email.trim() || undefined : p.email,
+            languages:
+              body.languages === 'LA' ||
+              body.languages === 'EN' ||
+              body.languages === 'LA+EN'
+                ? body.languages
+                : p.languages,
+            role:
+              body.role === 'Volunteer' ||
+              body.role === 'Volunteer Lead' ||
+              body.role === 'Registration/Translation' ||
+              body.role === 'Donation' ||
+              body.role === 'Fundraising' ||
+              body.role === 'Admin'
+                ? body.role
+                : p.role,
+            participationMode:
+              body.participationMode === 'onsite' ||
+              body.participationMode === 'online' ||
+              body.participationMode === 'core_team'
+                ? body.participationMode
+                : p.participationMode,
+            status:
+              body.status === 'Pending' ||
+              body.status === 'Complete' ||
+              body.status === 'Not show up'
+                ? body.status
+                : p.status,
+            approvalStatus: nextApproval,
+            approvedBy:
+              isAdminActor && body.approvalStatus === 'approved'
+                ? req.authUser!.fullName
+                : p.approvedBy,
+            approvedAt:
+              isAdminActor && body.approvalStatus === 'approved'
+                ? new Date().toISOString()
+                : p.approvedAt,
+          };
+        }),
+      };
+
+      const updatedParticipant = scheduleStore[idx].participants.find(
+        (p) => p.id === participantId,
+      );
+      if (updatedParticipant) {
+        const actorLabel =
+          req.authUser!.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+        const changeDetails: string[] = [];
+        if (typeof body.status === 'string') changeDetails.push(`status -> ${updatedParticipant.status}`);
+        if (typeof body.role === 'string') changeDetails.push(`role -> ${updatedParticipant.role}`);
+        if (typeof body.participationMode === 'string') {
+          changeDetails.push(`mode -> ${updatedParticipant.participationMode}`);
+        }
+        recordShiftNotification(
+          'participant_updated',
+          scheduleStore[idx],
+          updatedParticipant,
+          false,
+          {
+            summary: `${actorLabel} (${req.authUser!.fullName}) updated ${updatedParticipant.name}'s shift slot${
+              changeDetails.length > 0 ? ` (${changeDetails.join(', ')})` : ''
+            }`,
+            actor: req.authUser,
+            targetParticipants: [updatedParticipant],
+            targetTab: updatedParticipant.status === 'Complete' ? 'account' : 'schedule',
+            markReadForActor: true,
+          },
+        );
+      }
+
+      saveStoreToDisk();
+
+      res.json({
+        shift: sanitizeScheduleForViewer([scheduleStore[idx]], req.authUser)[0],
+      });
+    },
+  );
+
+  // Quick-record an Online Volunteer & mark Complete/Pending (Admin / Lead)
+  app.post(
+    '/api/admin/online-volunteer',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const { name, taskTitle, date, phone, email, languages, status } =
+        req.body as {
+          name?: string;
+          taskTitle?: string;
+          date?: string;
+          phone?: string;
+          email?: string;
+          languages?: SpokenLanguages;
+          status?: ShiftStatus;
+        };
+
+      if (typeof name !== 'string' || name.trim().length < 2) {
+        res.status(400).json({ error: 'Volunteer full name is required.' });
+        return;
+      }
+
+      const task =
+        typeof taskTitle === 'string' && taskTitle.trim().length >= 2
+          ? taskTitle.trim().slice(0, 140)
+          : 'Online Volunteer Support';
+      const shiftDate =
+        typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)
+          ? date
+          : new Date().toISOString().slice(0, 10);
+      const effectiveStatus: ShiftStatus =
+        status === 'Pending' || status === 'Not show up' ? status : 'Complete';
+
+      let targetIndex = scheduleStore.findIndex(
+        (s) =>
+          s.category === 'online' &&
+          s.date === shiftDate &&
+          s.activities.some((a) => a.toLowerCase() === task.toLowerCase()),
+      );
+
+      const newParticipant: ShiftParticipant = {
+        id: `online-vol-${crypto.randomUUID().slice(0, 8)}`,
+        name: name.trim().slice(0, 100),
+        phone:
+          typeof phone === 'string' && phone.trim()
+            ? normalizePhone(phone)
+            : '020 00000000',
+        email: typeof email === 'string' && email.trim() ? email.trim() : undefined,
+        languages:
+          languages === 'LA+EN' || languages === 'EN' ? languages : 'LA',
+        role: 'Volunteer',
+        participationMode: 'online',
+        status: effectiveStatus,
+        joinedAt: new Date().toISOString(),
+      };
+
+      if (targetIndex === -1) {
+        const shiftId = `online-${shiftDate}-${crypto.randomUUID().slice(0, 6)}`;
+        const createdShift: ShiftSlot = {
+          id: shiftId,
+          date: shiftDate,
+          timeRange: 'Flexible (Online)',
+          startTime: '09:00',
+          period: 'Morning',
+          category: 'online',
+          activities: [task.startsWith('Online:') ? task : `Online: ${task}`],
+          activitiesLo: `ອອນລາຍ: ${task}`,
+          leaders: [req.authUser?.fullName || 'Mailo'],
+          minVolunteers: 1,
+          maxVolunteers: 10,
+          participants: [newParticipant],
+          activityIdeas: [],
+          status: effectiveStatus,
+          notes: 'Recorded via Admin Online Volunteer Entry',
+        };
+        scheduleStore = [...scheduleStore, createdShift].sort((a, b) =>
+          `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
+        );
+        targetIndex = scheduleStore.findIndex((s) => s.id === shiftId);
+      } else {
+        const existing = scheduleStore[targetIndex];
+        scheduleStore[targetIndex] = {
+          ...existing,
+          maxVolunteers: Math.max(
+            existing.maxVolunteers,
+            existing.participants.length + 1,
+          ),
+          participants: [...existing.participants, newParticipant],
+        };
+      }
+      const actorLabel =
+        req.authUser!.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+      recordShiftNotification(
+        'participant_added',
+        scheduleStore[targetIndex],
+        newParticipant,
+        false,
+        {
+          summary: `${actorLabel} (${req.authUser!.fullName}) recorded Online Volunteer "${newParticipant.name}" (${effectiveStatus})`,
+          actor: req.authUser,
+          targetParticipants: [newParticipant],
+          targetTab: 'account',
+          markReadForActor: true,
+        },
+      );
+      saveStoreToDisk();
+
+      res.status(201).json({
+        shift: sanitizeScheduleForViewer([scheduleStore[targetIndex]], req.authUser)[0],
+      });
+    },
+  );
+
+  // Remove a specific participant (Admin / Lead — overrides 72h lock)
+  app.delete(
+    '/api/admin/shifts/:shiftId/participants/:participantId',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const { shiftId, participantId } = req.params;
+      const idx = scheduleStore.findIndex((s) => s.id === shiftId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Shift not found.' });
+        return;
+      }
+      const shift = scheduleStore[idx];
+      const removedParticipant = shift.participants.find(
+        (p) => p.id === participantId,
+      );
+      scheduleStore[idx] = {
+        ...shift,
+        participants: shift.participants.filter((p) => p.id !== participantId),
+      };
+      if (removedParticipant) {
+        const actorLabel =
+          req.authUser!.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+        recordShiftNotification(
+          'participant_removed',
+          scheduleStore[idx],
+          removedParticipant,
+          false,
+          {
+            summary: `${actorLabel} (${req.authUser!.fullName}) removed ${removedParticipant.name} from this shift`,
+            actor: req.authUser,
+            targetParticipants: [removedParticipant],
+            targetTab: 'schedule',
+            markReadForActor: true,
+          },
+        );
+      }
+      saveStoreToDisk();
+      res.json({
+        shift: sanitizeScheduleForViewer([scheduleStore[idx]], req.authUser)[0],
+      });
+    },
+  );
+
+  // Update Support Directory (leaders, hospital contact, WhatsApp invite)
+  app.patch(
+    '/api/admin/directory',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const { leaders, hospitalContact, whatsappInviteUrl } =
+        req.body as Partial<SupportDirectoryState>;
+
+      if (Array.isArray(leaders)) {
+        directoryStore.leaders = leaders.map((l) => ({
+          name: normalizeLeaderName(String(l.name || '')),
+          roleTitleEn: String(l.roleTitleEn || 'Volunteer Lead'),
+          roleTitleLo: String(l.roleTitleLo || 'ຜູ້ນຳອາສາສະໝັກ'),
+          phone: normalizePhone(String(l.phone || '020 00000000')),
+          languages: l.languages === 'LA' ? 'LA' : 'LA+EN',
+        }));
+      }
+      if (hospitalContact && typeof hospitalContact.phone === 'string') {
+        directoryStore.hospitalContact = {
+          nameEn: String(hospitalContact.nameEn || directoryStore.hospitalContact.nameEn),
+          nameLo: String(hospitalContact.nameLo || directoryStore.hospitalContact.nameLo),
+          phone: normalizePhone(hospitalContact.phone),
+        };
+      }
+      if (
+        typeof whatsappInviteUrl === 'string' &&
+        whatsappInviteUrl.trim().startsWith('https://')
+      ) {
+        directoryStore.whatsappInviteUrl = whatsappInviteUrl.trim();
+      }
+      saveStoreToDisk();
+
+      res.json({ directory: directoryStore });
+    },
+  );
+
+  // Update Guidelines Checklist Sections (Admin / Lead)
+  app.patch(
+    '/api/admin/guidelines',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const { guidelines } = req.body as { guidelines?: GuidelineSection[] };
+      if (!Array.isArray(guidelines)) {
+        res.status(400).json({ error: 'Invalid guidelines payload.' });
+        return;
+      }
+      guidelinesStore = guidelines;
+      saveStoreToDisk();
+      res.json({ guidelines: guidelinesStore });
+    },
+  );
+
+  // List registered & recently logged-in users (Admin / Lead ONLY)
+  app.get(
+    '/api/admin/registered-users',
+    requireLeadOrAdmin,
+    (_req: AuthedRequest, res: Response) => {
+      const users = Array.from(usersById.values())
+        .map(sanitizeUser)
+        .sort((a, b) =>
+          (b.lastLoginAt || b.createdAt).localeCompare(
+            a.lastLoginAt || a.createdAt,
+          ),
+        );
+      res.json({ users });
+    },
+  );
+
+  // Look up a volunteer's registered profile for verification recheck (Admin / Lead ONLY)
+  app.get(
+    '/api/admin/volunteer-profile',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const nameQuery =
+        typeof req.query.name === 'string'
+          ? req.query.name.trim().toLowerCase()
+          : '';
+      const phoneQuery =
+        typeof req.query.phone === 'string'
+          ? phoneLookupKey(req.query.phone)
+          : '';
+
+      if (!nameQuery && !phoneQuery) {
+        res.status(400).json({ error: 'Name or phone query is required.' });
+        return;
+      }
+
+      let matched: StoredUser | undefined;
+      if (phoneQuery.length >= 7) {
+        matched = usersByPhone.get(phoneQuery);
+      }
+      if (!matched && nameQuery) {
+        for (const u of usersById.values()) {
+          if (u.fullName.trim().toLowerCase() === nameQuery) {
+            matched = u;
+            break;
+          }
+        }
+      }
+
+      res.json({
+        profile: matched ? sanitizeUser(matched) : null,
+      });
+    },
+  );
+
+  const normalizeCertKey = (name: string): string =>
+    name.trim().replace(/\s+/g, ' ').toLowerCase();
+
+  const getServerProjectReleaseDate = (): {
+    projectEnded: boolean;
+    releaseDate: string;
+  } => {
+    const missionShifts = scheduleStore.filter(
+      (s) => !s.isPrepWindow && /^\d{4}-\d{2}-\d{2}$/.test(s.date),
+    );
+    let releaseDate = '2027-01-29';
+    let latestEndTime = '15:30';
+    if (missionShifts.length > 0) {
+      let maxDate = '';
+      for (const s of missionShifts) {
+        if (s.date > maxDate) maxDate = s.date;
+      }
+      if (maxDate) {
+        releaseDate = maxDate;
+        const lastDayShifts = missionShifts.filter((s) => s.date === maxDate);
+        let maxMinutes = 15 * 60 + 30;
+        let maxTimeStr = '15:30';
+        for (const s of lastDayShifts) {
+          const match = (s.timeRange || '').match(/(\d{1,2}):(\d{2})\s*$/);
+          if (match) {
+            const h = Math.min(23, Math.max(0, Number(match[1])));
+            const m = Math.min(59, Math.max(0, Number(match[2])));
+            const total = h * 60 + m;
+            if (total >= maxMinutes) {
+              maxMinutes = total;
+              maxTimeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+            }
+          }
+        }
+        latestEndTime = maxTimeStr;
+      }
+    }
+    const releaseTs = new Date(
+      `${releaseDate}T${latestEndTime}:00+07:00`,
+    ).getTime();
+    return {
+      projectEnded: Date.now() >= releaseTs,
+      releaseDate,
+    };
+  };
+
+  // Verify or update Certificate Type & Attendance Approval (Admin / Lead ONLY)
+  app.post(
+    '/api/admin/certificates/verify',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const {
+        fullName,
+        certificateType,
+        periodLabel,
+        verified,
+        note,
+        source,
+      } = req.body as {
+        fullName?: string;
+        certificateType?: CertificateType;
+        periodLabel?: string;
+        verified?: boolean;
+        note?: string;
+        source?: 'shift' | 'manual';
+      };
+
+      if (typeof fullName !== 'string' || fullName.trim().length < 2) {
+        res.status(400).json({ error: 'Recipient full name is required.' });
+        return;
+      }
+
+      const validTypes: CertificateType[] = [
+        'volunteer',
+        'volunteer_leader',
+        'fundraising',
+        'donation',
+      ];
+      const normalizedType: CertificateType = validTypes.includes(
+        certificateType as CertificateType,
+      )
+        ? (certificateType as CertificateType)
+        : 'volunteer';
+
+      const cleanName = fullName.trim().replace(/\s+/g, ' ').slice(0, 100);
+      const key = normalizeCertKey(cleanName);
+
+      // Find any existing record matching this normalized name key (even if legacy stored extra spaces)
+      let existing = certificateApprovalsStore.get(key);
+      const duplicateKeysToClean: string[] = [];
+      for (const [k, rec] of certificateApprovalsStore.entries()) {
+        if (
+          normalizeCertKey(rec.fullName || rec.key) === key ||
+          normalizeCertKey(k) === key
+        ) {
+          if (!existing) existing = rec;
+          if (k !== key) duplicateKeysToClean.push(k);
+        }
+      }
+
+      // Check if this person already has an approved shift record
+      let matchedShiftParticipantName: string | null = null;
+      for (const s of scheduleStore) {
+        for (const p of s.participants) {
+          if ((p.approvalStatus || 'approved') !== 'approved') continue;
+          if (normalizeCertKey(p.name) === key) {
+            matchedShiftParticipantName = p.name.trim().replace(/\s+/g, ' ');
+            break;
+          }
+        }
+        if (matchedShiftParticipantName) break;
+      }
+
+      // Strictly 1 certificate per person: block manual add if person already has a certificate record or shift roster entry
+      if (source === 'manual' && (existing || matchedShiftParticipantName)) {
+        const displayName =
+          existing?.fullName || matchedShiftParticipantName || cleanName;
+        res.status(409).json({
+          error: `Only one certificate per person is allowed. "${displayName}" already has a certificate entry in the roster — please update or verify their existing record instead.`,
+        });
+        return;
+      }
+
+      for (const oldKey of duplicateKeysToClean) {
+        certificateApprovalsStore.delete(oldKey);
+      }
+
+      const cleanPeriod =
+        typeof periodLabel === 'string' && periodLabel.trim().length >= 3
+          ? periodLabel.trim().slice(0, 50)
+          : existing?.periodLabel || 'January 2027';
+
+      const isVerified = typeof verified === 'boolean' ? verified : true;
+      const record: CertificateVerificationRecord = {
+        key,
+        fullName: existing?.fullName || cleanName,
+        certificateType: normalizedType,
+        periodLabel: cleanPeriod,
+        verified: isVerified,
+        verifiedBy: isVerified ? req.authUser!.fullName : undefined,
+        verifiedAt: isVerified ? new Date().toISOString() : undefined,
+        note:
+          typeof note === 'string' && note.trim()
+            ? note.trim().slice(0, 160)
+            : existing?.note,
+        source:
+          source === 'manual' || existing?.source === 'manual'
+            ? 'manual'
+            : 'shift',
+      };
+
+      certificateApprovalsStore.set(key, record);
+      const actorLabel =
+        req.authUser!.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+      const { projectEnded, releaseDate } = getServerProjectReleaseDate();
+      recordCustomNotification({
+        action: 'certificate_verified',
+        volunteerName: record.fullName,
+        summary: isVerified
+          ? projectEnded
+            ? `${actorLabel} (${req.authUser!.fullName}) verified ${record.fullName}'s certificate (${cleanPeriod}) — Print / PDF unlocked`
+            : `${actorLabel} (${req.authUser!.fullName}) pre-verified ${record.fullName}'s certificate (${cleanPeriod}) — releases at end of project (${releaseDate})`
+          : `${actorLabel} (${req.authUser!.fullName}) updated ${record.fullName}'s certificate status`,
+        actor: req.authUser,
+        targetTab: 'account',
+        markReadForActor: true,
+      });
+      saveStoreToDisk();
+      res.json({
+        record,
+        certificateRecords: Array.from(certificateApprovalsStore.values()),
+      });
+    },
+  );
+
+  // Remove manual certificate record or reset verification (Admin / Lead ONLY)
+  app.delete(
+    '/api/admin/certificates/:key',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const targetKey = normalizeCertKey(
+        decodeURIComponent(req.params.key || ''),
+      );
+      if (!targetKey) {
+        res.status(400).json({ error: 'Invalid certificate key.' });
+        return;
+      }
+      let existingRecord = certificateApprovalsStore.get(targetKey);
+      for (const [k, rec] of certificateApprovalsStore.entries()) {
+        if (
+          normalizeCertKey(k) === targetKey ||
+          normalizeCertKey(rec.fullName || rec.key) === targetKey
+        ) {
+          if (!existingRecord) existingRecord = rec;
+          certificateApprovalsStore.delete(k);
+        }
+      }
+      if (existingRecord) {
+        const actorLabel =
+          req.authUser!.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+        recordCustomNotification({
+          action: 'certificate_revoked',
+          volunteerName: existingRecord.fullName,
+          summary: `${actorLabel} (${req.authUser!.fullName}) reset certificate verification for ${existingRecord.fullName}`,
+          actor: req.authUser,
+          targetTab: 'account',
+          markReadForActor: true,
+        });
+      }
+      saveStoreToDisk();
+      res.json({
+        ok: true,
+        certificateRecords: Array.from(certificateApprovalsStore.values()),
+      });
+    },
+  );
+
+  // Book / Join a shift
+  app.post('/api/shifts/:shiftId/book', requireAuth, (req: AuthedRequest, res: Response) => {
+    const { shiftId } = req.params;
+    const user = req.authUser!;
+    const { roleOverride, desk, participationMode } = req.body as {
+      roleOverride?: VolunteerRole;
+      desk?: RegistrationDeskType;
+      participationMode?: ParticipationMode;
+    };
+
+    const idx = scheduleStore.findIndex((s) => s.id === shiftId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Shift not found.' });
+      return;
+    }
+
+    const shift = scheduleStore[idx];
+    const userPhoneKey = phoneLookupKey(user.phone);
+    const alreadyJoined = shift.participants.some(
+      (p) => p.volunteerId === user.id || phoneLookupKey(p.phone) === userPhoneKey,
+    );
+    if (alreadyJoined) {
+      res.status(409).json({
+        error:
+          'You are already signed up (or pending Admin approval) for this shift.',
+      });
+      return;
+    }
+
+    const effectiveRole: VolunteerRole =
+      roleOverride === 'Volunteer Lead' && isLeadOrAdminRole(user.preferredRole)
+        ? 'Volunteer Lead'
+        : roleOverride === 'Registration/Translation' ||
+            roleOverride === 'Donation' ||
+            roleOverride === 'Fundraising'
+          ? roleOverride
+          : user.preferredRole === 'Admin' || user.preferredRole === 'Volunteer Lead'
+            ? 'Volunteer Lead'
+            : user.preferredRole;
+
+    const effectiveMode: ParticipationMode =
+      participationMode === 'online' ||
+      participationMode === 'onsite' ||
+      participationMode === 'core_team'
+        ? participationMode
+        : user.participationMode === 'core_team'
+          ? 'core_team'
+          : shift.category === 'online'
+            ? 'online'
+            : user.participationMode || 'onsite';
+
+    const cap = getShiftCapacityState(shift);
+    const exempt =
+      user.preferredRole === 'Admin' ||
+      isExemptFromShiftLimit({
+        role: effectiveRole,
+        preferredRole: user.preferredRole,
+        participationMode: effectiveMode,
+      });
+    const pendingAdminApproval = !exempt && cap.needsAdminApproval;
+
+    const newParticipant: ShiftParticipant = {
+      id: `${shift.id}-p-${crypto.randomUUID().slice(0, 8)}`,
+      volunteerId: user.id,
+      name: user.fullName,
+      phone: user.phone,
+      email: user.email,
+      languages: user.languages,
+      role: effectiveRole,
+      participationMode: effectiveMode,
+      desk: desk || shift.deskType,
+      status: 'Pending',
+      joinedAt: new Date().toISOString(),
+      approvalStatus: pendingAdminApproval ? 'pending_admin' : 'approved',
+    };
+
+    const updatedLeaders =
+      !pendingAdminApproval &&
+      effectiveRole === 'Volunteer Lead' &&
+      !shift.leaders.includes(user.fullName)
+        ? [...shift.leaders, user.fullName]
+        : shift.leaders;
+
+    scheduleStore[idx] = {
+      ...shift,
+      leaders: updatedLeaders,
+      participants: [...shift.participants, newParticipant],
+    };
+    const notification = recordShiftNotification(
+      'joined',
+      scheduleStore[idx],
+      newParticipant,
+      pendingAdminApproval,
+      {
+        actor: user,
+        targetParticipants: [newParticipant],
+        targetTab: 'schedule',
+        markReadForActor: !isLeadOrAdminRole(user.preferredRole),
+      },
+    );
+    saveStoreToDisk();
+
+    res.json({
+      shift: sanitizeScheduleForViewer([scheduleStore[idx]], user)[0],
+      pendingAdminApproval,
+      notification,
+    });
+  });
+
+  // Cancel / Leave a shift (Requires Admin / Volunteer Lead approval within 1 week!)
+  app.post('/api/shifts/:shiftId/leave', requireAuth, (req: AuthedRequest, res: Response) => {
+    const { shiftId } = req.params;
+    const user = req.authUser!;
+    const { participantId, reason, coverVolunteer, withdrawCancelRequest } = (req.body || {}) as {
+      participantId?: string;
+      reason?: string;
+      coverVolunteer?: string;
+      withdrawCancelRequest?: boolean;
+    };
+
+    const idx = scheduleStore.findIndex((s) => s.id === shiftId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Shift not found.' });
+      return;
+    }
+
+    const shift = scheduleStore[idx];
+    const isLead = isLeadOrAdminRole(user.preferredRole);
+    const userPhoneKey = phoneLookupKey(user.phone);
+    const target = participantId
+      ? shift.participants.find((p) => p.id === participantId)
+      : shift.participants.find(
+          (p) => p.volunteerId === user.id || phoneLookupKey(p.phone) === userPhoneKey,
+        );
+
+    if (!target) {
+      res.status(404).json({ error: 'Volunteer slot not found on this shift.' });
+      return;
+    }
+
+    const isOwner =
+      target.volunteerId === user.id || phoneLookupKey(target.phone) === userPhoneKey;
+    if (!isOwner && !isLead) {
+      res.status(403).json({ error: 'You can only modify your own shift registration.' });
+      return;
+    }
+
+    if (withdrawCancelRequest) {
+      if (target.cancelRequest?.status === 'pending_approval') {
+        scheduleStore[idx] = {
+          ...shift,
+          participants: shift.participants.map((p) => {
+            if (p.id !== target.id) return p;
+            const { cancelRequest: _cleared, ...rest } = p;
+            return rest;
+          }),
+        };
+        const notification = recordShiftNotification(
+          'participant_updated',
+          scheduleStore[idx],
+          target,
+          false,
+          {
+            summary: `${target.name} withdrew their cancellation request and will keep this shift`,
+            actor: user,
+            targetParticipants: [target],
+            targetTab: 'schedule',
+            markReadForActor: !isLeadOrAdminRole(user.preferredRole),
+          },
+        );
+        saveStoreToDisk();
+        res.json({
+          shift: sanitizeScheduleForViewer([scheduleStore[idx]], user)[0],
+          pendingCancelApproval: false,
+          withdrewCancelRequest: true,
+          notification,
+        });
+        return;
+      }
+    }
+
+    const withinOneWeek = isShiftWithinOneWeek(shift);
+    const isPendingJoinRequest =
+      getParticipantApprovalStatus(target) === 'pending_admin';
+
+    // Within 1 week (7 days) of the shift date, regular volunteers must submit reason + cover for Admin or Volunteer Lead verification & approval
+    if (withinOneWeek && !isLead && isOwner && !isPendingJoinRequest) {
+      const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+      const cleanCover = typeof coverVolunteer === 'string' ? coverVolunteer.trim() : '';
+
+      if (cleanReason.length < 5 || cleanCover.length < 2) {
+        res.status(400).json({
+          error:
+            'Canceling within 1 week before the shift date requires a clear reason and who will cover your shift so Admin or your Volunteer Lead can verify and approve.',
+          code: 'CANCEL_APPROVAL_REQUIRED_7D',
+        });
+        return;
+      }
+
+      const cancelRequest = {
+        status: 'pending_approval' as const,
+        reason: cleanReason.slice(0, 300),
+        coverVolunteer: cleanCover.slice(0, 160),
+        requestedAt: new Date().toISOString(),
+      };
+
+      scheduleStore[idx] = {
+        ...shift,
+        participants: shift.participants.map((p) =>
+          p.id === target.id ? { ...p, cancelRequest } : p,
+        ),
+      };
+
+      const notification = recordShiftNotification(
+        'cancel_requested',
+        scheduleStore[idx],
+        { ...target, cancelRequest },
+        false,
+        {
+          summary: `${target.name} requested shift cancellation (< 7 days) — Reason: "${cancelRequest.reason}" · Cover: ${cancelRequest.coverVolunteer}`,
+          actor: user,
+          targetParticipants: [target],
+          targetTab: 'schedule',
+          markReadForActor: true,
+        },
+      );
+      saveStoreToDisk();
+
+      res.json({
+        shift: sanitizeScheduleForViewer([scheduleStore[idx]], user)[0],
+        pendingCancelApproval: true,
+        notification,
+      });
+      return;
+    }
+
+    scheduleStore[idx] = {
+      ...shift,
+      participants: shift.participants.filter((p) => p.id !== target.id),
+    };
+    const notification = recordShiftNotification(
+      isOwner ? 'canceled' : 'participant_removed',
+      scheduleStore[idx],
+      target,
+      false,
+      {
+        summary: isOwner
+          ? undefined
+          : `${user.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead'} (${user.fullName}) removed ${target.name} from this shift`,
+        actor: user,
+        targetParticipants: [target],
+        targetTab: 'schedule',
+        markReadForActor: !isOwner || !isLeadOrAdminRole(user.preferredRole),
+      },
+    );
+    saveStoreToDisk();
+
+    res.json({
+      shift: sanitizeScheduleForViewer([scheduleStore[idx]], user)[0],
+      pendingCancelApproval: false,
+      notification,
+    });
+  });
+
+  // Update / Reschedule own volunteer shift slot (Enforces 72-Hour Lock for non-leads)
+  app.patch('/api/shifts/:shiftId/my-slot', requireAuth, (req: AuthedRequest, res: Response) => {
+    const { shiftId } = req.params;
+    const user = req.authUser!;
+    const {
+      role,
+      participationMode,
+      languages,
+      desk,
+      targetShiftId,
+    } = req.body as {
+      role?: VolunteerRole;
+      participationMode?: ParticipationMode;
+      languages?: SpokenLanguages;
+      desk?: RegistrationDeskType;
+      targetShiftId?: string;
+    };
+
+    const sourceIdx = scheduleStore.findIndex((s) => s.id === shiftId);
+    if (sourceIdx === -1) {
+      res.status(404).json({ error: 'Shift not found.' });
+      return;
+    }
+
+    const sourceShift = scheduleStore[sourceIdx];
+    const isLead = isLeadOrAdminRole(user.preferredRole);
+    if (isShiftWithin72Hours(sourceShift) && !isLead) {
+      res.status(403).json({
+        error:
+          'Locked (< 3 days): Shifts within 72 hours cannot be edited online. Please contact your Volunteer Lead and post in the WhatsApp group.',
+        code: 'SHIFT_LOCKED_72H',
+      });
+      return;
+    }
+
+    const userPhoneKey = phoneLookupKey(user.phone);
+    const existingSlot = sourceShift.participants.find(
+      (p) => p.volunteerId === user.id || phoneLookupKey(p.phone) === userPhoneKey,
+    );
+    if (!existingSlot) {
+      res.status(404).json({ error: 'Your shift registration was not found on this shift.' });
+      return;
+    }
+
+    const nextRole: VolunteerRole =
+      role === 'Volunteer Lead' && isLead
+        ? 'Volunteer Lead'
+        : role === 'Volunteer' ||
+            role === 'Registration/Translation' ||
+            role === 'Donation' ||
+            role === 'Fundraising'
+          ? role
+          : existingSlot.role;
+
+    const nextMode: ParticipationMode =
+      participationMode === 'onsite' ||
+      participationMode === 'online' ||
+      participationMode === 'core_team'
+        ? participationMode
+        : existingSlot.participationMode || 'onsite';
+
+    const nextLanguages: SpokenLanguages =
+      languages === 'LA' || languages === 'EN' || languages === 'LA+EN'
+        ? languages
+        : existingSlot.languages;
+
+    const validDesks: RegistrationDeskType[] = [
+      'Registration Desk',
+      'Computer Desk',
+      'Discharge Desk',
+      'Nurses Desk Support',
+      'Exam Room Translation',
+    ];
+    const nextDesk: RegistrationDeskType | undefined = validDesks.includes(
+      desk as RegistrationDeskType,
+    )
+      ? desk
+      : existingSlot.desk;
+
+    const updatedSlot: ShiftParticipant = {
+      ...existingSlot,
+      role: nextRole,
+      participationMode: nextMode,
+      languages: nextLanguages,
+      desk: nextDesk,
+    };
+
+    // Optional reschedule to another open shift
+    if (
+      typeof targetShiftId === 'string' &&
+      targetShiftId.trim() &&
+      targetShiftId.trim() !== sourceShift.id
+    ) {
+      if (isShiftWithinOneWeek(sourceShift) && !isLead) {
+        res.status(403).json({
+          error:
+            'Shifts within 1 week cannot be moved directly. Please submit a cancellation request with a reason and covering volunteer for Admin / Volunteer Lead approval.',
+          code: 'CANCEL_APPROVAL_REQUIRED_7D',
+        });
+        return;
+      }
+      const targetIdx = scheduleStore.findIndex((s) => s.id === targetShiftId.trim());
+      if (targetIdx === -1) {
+        res.status(404).json({ error: 'Selected destination shift not found.' });
+        return;
+      }
+
+      const targetShift = scheduleStore[targetIdx];
+      if (isShiftWithin72Hours(targetShift) && !isLead) {
+        res.status(403).json({
+          error: 'Cannot move into a shift that starts within 72 hours.',
+          code: 'SHIFT_LOCKED_72H',
+        });
+        return;
+      }
+
+      const alreadyInTarget = targetShift.participants.some(
+        (p) => p.volunteerId === user.id || phoneLookupKey(p.phone) === userPhoneKey,
+      );
+      if (alreadyInTarget) {
+        res.status(409).json({ error: 'You are already signed up for the selected shift.' });
+        return;
+      }
+
+      const targetCap = getShiftCapacityState(targetShift);
+      const exemptOnTarget =
+        user.preferredRole === 'Admin' ||
+        isExemptFromShiftLimit({
+          role: nextRole,
+          preferredRole: user.preferredRole,
+          participationMode: nextMode,
+        });
+      const pendingOnTarget = !exemptOnTarget && targetCap.needsAdminApproval;
+
+      const movedSlot: ShiftParticipant = {
+        ...updatedSlot,
+        id: `${targetShift.id}-p-${crypto.randomUUID().slice(0, 8)}`,
+        desk:
+          targetShift.category === 'registration'
+            ? nextDesk || targetShift.deskType
+            : undefined,
+        status: 'Pending',
+        joinedAt: new Date().toISOString(),
+        approvalStatus: pendingOnTarget ? 'pending_admin' : 'approved',
+      };
+
+      const nextSourceShift: ShiftSlot = {
+        ...sourceShift,
+        participants: sourceShift.participants.filter((p) => p.id !== existingSlot.id),
+      };
+      const nextTargetShift: ShiftSlot = {
+        ...targetShift,
+        leaders:
+          !pendingOnTarget &&
+          nextRole === 'Volunteer Lead' &&
+          !targetShift.leaders.includes(user.fullName)
+            ? [...targetShift.leaders, user.fullName]
+            : targetShift.leaders,
+        participants: [...targetShift.participants, movedSlot],
+      };
+
+      scheduleStore[sourceIdx] = nextSourceShift;
+      scheduleStore[targetIdx] = nextTargetShift;
+      recordShiftNotification('canceled', nextSourceShift, existingSlot, false, {
+        actor: user,
+        targetParticipants: [existingSlot],
+        targetTab: 'schedule',
+        markReadForActor: !isLeadOrAdminRole(user.preferredRole),
+      });
+      recordShiftNotification(
+        'joined',
+        nextTargetShift,
+        movedSlot,
+        pendingOnTarget,
+        {
+          actor: user,
+          targetParticipants: [movedSlot],
+          targetTab: 'schedule',
+          markReadForActor: !isLeadOrAdminRole(user.preferredRole),
+        },
+      );
+      saveStoreToDisk();
+
+      res.json({
+        moved: true,
+        pendingAdminApproval: pendingOnTarget,
+        sourceShift: sanitizeScheduleForViewer([nextSourceShift], user)[0],
+        shift: sanitizeScheduleForViewer([nextTargetShift], user)[0],
+      });
+      return;
+    }
+
+    const updatedShift: ShiftSlot = {
+      ...sourceShift,
+      deskType: sourceShift.deskType,
+      participants: sourceShift.participants.map((p) =>
+        p.id === existingSlot.id ? updatedSlot : p,
+      ),
+    };
+    scheduleStore[sourceIdx] = updatedShift;
+    recordShiftNotification(
+      'participant_updated',
+      updatedShift,
+      updatedSlot,
+      false,
+      {
+        summary: `${user.fullName} updated their shift role/mode (${updatedSlot.role}, ${updatedSlot.participationMode || 'onsite'})`,
+        actor: user,
+        targetParticipants: [updatedSlot],
+        targetTab: 'schedule',
+        markReadForActor: !isLeadOrAdminRole(user.preferredRole),
+      },
+    );
+    saveStoreToDisk();
+
+    res.json({
+      moved: false,
+      pendingAdminApproval:
+        getParticipantApprovalStatus(updatedSlot) === 'pending_admin',
+      shift: sanitizeScheduleForViewer([updatedShift], user)[0],
+    });
+  });
+
+  // Update shift status (Pending / Complete / Not show up)
+  app.patch('/api/shifts/:shiftId/status', requireLeadOrAdmin, (req: AuthedRequest, res: Response) => {
+    const { shiftId } = req.params;
+    const user = req.authUser!;
+    const { status, participantId } = req.body as {
+      status?: ShiftStatus;
+      participantId?: string;
+    };
+
+    if (status !== 'Pending' && status !== 'Complete' && status !== 'Not show up') {
+      res.status(400).json({ error: 'Invalid status value.' });
+      return;
+    }
+
+    const idx = scheduleStore.findIndex((s) => s.id === shiftId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Shift not found.' });
+      return;
+    }
+
+    const shift = scheduleStore[idx];
+    if (participantId) {
+      scheduleStore[idx] = {
+        ...shift,
+        participants: shift.participants.map((p) =>
+          p.id === participantId ? { ...p, status } : p,
+        ),
+      };
+    } else {
+      scheduleStore[idx] = {
+        ...shift,
+        status,
+        participants: shift.participants.map((p) => ({ ...p, status })),
+      };
+    }
+
+    const affected = participantId
+      ? scheduleStore[idx].participants.filter((p) => p.id === participantId)
+      : scheduleStore[idx].participants;
+    const actorLabel =
+      user.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+    recordCustomNotification({
+      action: 'shift_status_changed',
+      shift: scheduleStore[idx],
+      volunteerName: affected[0]?.name || user.fullName,
+      volunteerPhone: affected[0]?.phone || user.phone,
+      volunteerRole: affected[0]?.role || user.preferredRole,
+      summary: `${actorLabel} (${user.fullName}) marked attendance status as "${status}"${
+        status === 'Complete' ? ' — check Certificate & Records' : ''
+      }`,
+      actor: user,
+      targetParticipants: affected,
+      targetTab: status === 'Complete' ? 'account' : 'schedule',
+      markReadForActor: true,
+    });
+
+    saveStoreToDisk();
+
+    res.json({
+      shift: sanitizeScheduleForViewer([scheduleStore[idx]], user)[0],
+    });
+  });
+
+  // Add an activity idea to a shift
+  app.post('/api/shifts/:shiftId/ideas', (req: AuthedRequest, res: Response) => {
+    const { shiftId } = req.params;
+    const { text, authorName } = req.body as {
+      text?: string;
+      authorName?: string;
+    };
+
+    if (typeof text !== 'string' || text.trim().length < 2) {
+      res.status(400).json({ error: 'Please enter a valid activity idea.' });
+      return;
+    }
+
+    const idx = scheduleStore.findIndex((s) => s.id === shiftId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Shift not found.' });
+      return;
+    }
+
+    const idea = {
+      id: `idea-${crypto.randomUUID().slice(0, 8)}`,
+      text: text.trim().slice(0, 240),
+      authorName:
+        req.authUser?.fullName ||
+        (typeof authorName === 'string' && authorName.trim()
+          ? authorName.trim().slice(0, 60)
+          : 'Volunteer'),
+      createdAt: new Date().toISOString(),
+    };
+
+    scheduleStore[idx] = {
+      ...scheduleStore[idx],
+      activityIdeas: [...scheduleStore[idx].activityIdeas, idea],
+    };
+
+    recordCustomNotification({
+      action: 'idea_added',
+      shift: scheduleStore[idx],
+      volunteerName: idea.authorName,
+      volunteerPhone: req.authUser?.phone,
+      volunteerRole: req.authUser?.preferredRole,
+      summary: `${idea.authorName} added an activity idea: "${idea.text}"`,
+      actor: req.authUser,
+      targetParticipants: scheduleStore[idx].participants,
+      targetTab: 'schedule',
+      markReadForActor: Boolean(req.authUser),
+    });
+
+    saveStoreToDisk();
+
+    res.status(201).json({
+      shift: sanitizeScheduleForViewer([scheduleStore[idx]], req.authUser)[0],
+    });
+  });
+
+  // Notifications for signed-in users (Admin, Volunteer Leads, and updates related to the logged-in user)
+  app.get(
+    '/api/notifications',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      res.json(getNotificationsForViewer(req.authUser!));
+    },
+  );
+
+  app.post(
+    '/api/notifications/read',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const user = req.authUser!;
+      const { notificationId } = (req.body || {}) as { notificationId?: string };
+
+      notificationsStore = notificationsStore.map((n) => {
+        if (!isUserTargetedByNotification(user, n)) return n;
+        if (notificationId && n.id !== notificationId) return n;
+        if (n.readByUserIds.includes(user.id)) return n;
+        return {
+          ...n,
+          readByUserIds: [...n.readByUserIds, user.id],
+        };
+      });
+      saveStoreToDisk();
+      res.json(getNotificationsForViewer(user));
+    },
+  );
+
+  function buildSupportSystemInstruction(
+    viewer?: StoredUser,
+    uiLang?: string,
+  ): string {
+    const laosNowDate = new Date(Date.now() + 7 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+
+    const upcomingShiftsSummary = [...scheduleStore]
+      .filter((s) => s.date >= laosNowDate)
+      .sort((a, b) =>
+        `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
+      )
+      .slice(0, 15)
+      .map((s) => {
+        const cap = getShiftCapacityState(s);
+        const remaining = Math.max(0, cap.standardLimit - cap.regularCount);
+        return `- ${s.date} (${s.timeRange}, ${s.category}): ${s.activities.join(', ')} | Leads: ${s.leaders.join(', ') || 'TBD'} | Spots: ${cap.regularCount}/${cap.standardLimit} (${cap.needsAdminApproval ? '5/5 filled; 6+ requires Admin approval' : `${remaining} open`})`;
+      })
+      .join('\n');
+
+    const guidelinesText = guidelinesStore
+      .map(
+        (sec) =>
+          `### ${sec.titleEn} / ${sec.titleLo}\n${sec.items
+            .map((it) => `- EN: ${it.en} | LO: ${it.lo}`)
+            .join('\n')}`,
+      )
+      .join('\n\n');
+
+    const briefsText = REGISTRATION_TASK_BRIEFS.map(
+      (b) =>
+        `- **${b.roleEn} (${b.roleLo})** [${b.languageNeed}]: ${b.summaryEn} (${b.summaryLo})\n  Responsibilities: ${b.responsibilitiesEn.join('; ')}`,
+    ).join('\n');
+
+    const leadersText = directoryStore.leaders
+      .map((l) => `- ${l.name} (${l.roleTitleEn}, ${l.languages}): ${l.phone}`)
+      .join('\n');
+
+    const whatsappGuidance = viewer
+      ? `The user IS signed in (${viewer.fullName}, role: ${viewer.preferredRole}). They can open the Volunteer WhatsApp Group link or scan the QR code right above in the Support tab (${directoryStore.whatsappInviteUrl}).`
+      : 'The user is NOT signed in yet. Remind them to sign in or register on the "Registration / Apply" tab so they can claim shifts, view the WhatsApp group invite button & QR code in Support, and track notifications and certificates.';
+
+    return [
+      'You are the helpful, warm bilingual Volunteer Help & Support Assistant for **Bridge the Gap (BtG) in Laos at Mahosot Hospital**.',
+      `Current Laos date (UTC+7): ${laosNowDate}. UI language setting: ${uiLang === 'lo' ? 'Lao (ລາວ)' : 'English'}.`,
+      '',
+      '## Project Overview',
+      '- Mission: Supporting Dutch volunteer medical teams and Lao patients (children with cleft lip and cleft palate) at Mahosot Hospital, Vientiane, Laos.',
+      '- Location: Mahosot Hospital, New Building, 4th Floor, Zone A — Department of Surgery (Room 9 / Room 10 toy & mat storage near nurse reception).',
+      '- Main Surgical Mission Window: January 9–29, 2027 (plus pre-mission prep and online/donation support).',
+      '- Official Facebook Page: https://www.facebook.com/bridgethegapinlaos',
+      '- Arrival Rule: Volunteers MUST arrive at least 15 minutes before their shift starts.',
+      '',
+      '## Volunteering & Scheduling Rules',
+      '- Shift capacity: At least 5 regular volunteer spots per shift. Requesting a 6th+ spot requires Admin approval from Mailo. Volunteer Leads and BTG Core Team have unlimited spots.',
+      '- Cancellation & 1-Week Approval Policy: Within 1 week (7 days) of a shift date (and especially within 72 hours), volunteers cannot self-cancel directly — they must submit a cancellation request with a valid reason AND who will cover their shift so Admin or their Volunteer Leader can verify coverage and approve it, ensuring the children’s activity always runs.',
+      '- Participation modes: On-Site (Mahosot Hospital) and Online Volunteer (remote support, social media, fundraising, translation/coordination).',
+      '- End-of-Project Certificates: 2-page official English certificate unlocked after completing at least 1 shift/contribution AND verification by Admin or Team Lead.',
+      '- Notifications: Signed-in volunteers see a notification bell next to their name for updates from Admin, Volunteer Leads, and changes related to their shifts/certificates.',
+      '',
+      '## Volunteer Guidelines & Checklists',
+      guidelinesText,
+      '',
+      '## Registration Day Task Briefs (also in Volunteer Guidelines)',
+      briefsText,
+      '',
+      '## Support Directory & Hospital Contact',
+      `- Hospital Desk (${directoryStore.hospitalContact.nameEn} / ${directoryStore.hospitalContact.nameLo}): ${directoryStore.hospitalContact.phone}`,
+      leadersText,
+      '',
+      '## Upcoming Shifts Snapshot',
+      upcomingShiftsSummary || '- No upcoming shifts currently scheduled.',
+      '',
+      '## User Auth Context',
+      whatsappGuidance,
+      '',
+      '## Response Instructions',
+      '- Answer clearly, accurately, and concisely using bullet points when helpful.',
+      '- Reply in Lao (ພາສາລາວ) if the user writes in Lao, or if they ask in neutral short phrasing while UI language is Lao; reply in English if the user writes in English.',
+      '- Stay strictly grounded in the Bridge the Gap Laos project, volunteering, schedule rules, guidelines, Registration Day tasks, certificates, and support contacts above. Never invent medical advice, fake phone numbers, or unverified dates.',
+      '- If someone asks about an emergency shift cancellation within 72 hours, medical issue, or special approval, advise them to contact Mailo (02098007890) or their assigned Shift Lead directly.',
+    ].join('\n');
+  }
+
+  // Help & Support Chatbot endpoint powered by Gemini
+  app.post('/api/support/chat', async (req: AuthedRequest, res: Response) => {
+    const { message, history, lang } = (req.body || {}) as {
+      message?: string;
+      history?: Array<{ role?: string; text?: string }>;
+      lang?: string;
+    };
+
+    const cleanMessage = typeof message === 'string' ? message.trim() : '';
+    if (!cleanMessage) {
+      res.status(400).json({ error: 'Please enter a question for the support assistant.' });
+      return;
+    }
+    if (cleanMessage.length > 1500) {
+      res.status(400).json({ error: 'Message is too long (maximum 1,500 characters).' });
+      return;
+    }
+
+    const activeKey = process.env.GEMINI_API_KEY?.trim() || '';
+    const client =
+      geminiClient ||
+      (activeKey
+        ? new GoogleGenAI({
+            apiKey: activeKey,
+            httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+          })
+        : null);
+
+    if (!client) {
+      res.status(503).json({
+        error:
+          'Support chatbot is not configured yet. Please add GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const sanitizedHistory = Array.isArray(history)
+      ? history
+          .filter(
+            (item) =>
+              item &&
+              (item.role === 'user' || item.role === 'model') &&
+              typeof item.text === 'string' &&
+              item.text.trim().length > 0,
+          )
+          .slice(-12)
+          .map((item) => ({
+            role: item.role as 'user' | 'model',
+            parts: [{ text: item.text!.trim().slice(0, 2000) }],
+          }))
+      : [];
+
+    try {
+      const chat = client.chats.create({
+        model: 'gemini-4-hydrogen',
+        config: {
+          systemInstruction: buildSupportSystemInstruction(req.authUser, lang),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+        history: sanitizedHistory,
+      });
+
+      const response = await chat.sendMessage({ message: cleanMessage });
+      const reply = response.text?.trim() || '';
+      if (!reply) {
+        res.status(502).json({
+          error: 'The support assistant returned an empty reply. Please try asking again.',
+        });
+        return;
+      }
+
+      res.json({ reply });
+    } catch (err: unknown) {
+      const status =
+        typeof err === 'object' &&
+        err !== null &&
+        'status' in err &&
+        typeof (err as { status?: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 500;
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      console.error('Support chatbot error:', rawMsg);
+      if (status === 401 || status === 403 || rawMsg.toLowerCase().includes('api key')) {
+        res.status(502).json({
+          error:
+            'Gemini API key is invalid or restricted. Please verify GEMINI_API_KEY in Settings > Secrets.',
+        });
+        return;
+      }
+      if (status === 429) {
+        res.status(429).json({
+          error:
+            'Support chatbot is busy right now (rate limit reached). Please wait a moment and try again.',
+        });
+        return;
+      }
+      res.status(500).json({
+        error: 'Unable to reach the support assistant right now. Please try again in a moment.',
+      });
+    }
+  });
+
+  // Vite middleware in development, static dist in production
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      const indexHtml = path.join(distPath, 'index.html');
+      if (fs.existsSync(indexHtml)) {
+        res.sendFile(indexHtml);
+      } else {
+        res.status(404).send('Build output not found.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server listening on http://localhost:${PORT}`);
+  });
+}
+
+createServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

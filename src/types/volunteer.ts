@@ -1,0 +1,199 @@
+export type UILanguage = 'en' | 'lo';
+
+export type SpokenLanguages = 'LA' | 'EN' | 'LA+EN';
+
+export type VolunteerRole =
+  | 'Volunteer Lead'
+  | 'Volunteer'
+  | 'Registration/Translation'
+  | 'Donation'
+  | 'Fundraising'
+  | 'Admin';
+
+export type ShiftStatus = 'Pending' | 'Complete' | 'Not show up';
+
+export type ParticipationMode = 'onsite' | 'online' | 'core_team';
+
+export type ShiftCategory = 'activity' | 'registration' | 'online';
+
+export type TimePeriod = 'Morning' | 'Afternoon' | 'Evening';
+
+export type RegistrationDeskType =
+  | 'Registration Desk'
+  | 'Computer Desk'
+  | 'Discharge Desk'
+  | 'Nurses Desk Support'
+  | 'Exam Room Translation';
+
+export interface VolunteerUser {
+  id: string;
+  fullName: string;
+  phone: string; // e.g., 020 22054619
+  email?: string;
+  languages: SpokenLanguages;
+  preferredRole: VolunteerRole;
+  participationMode?: ParticipationMode;
+  createdAt: string;
+  lastLoginAt?: string;
+}
+
+export type ParticipantApprovalStatus = 'approved' | 'pending_admin' | 'rejected';
+
+export interface CancelRequestInfo {
+  status: 'pending_approval';
+  reason: string;
+  coverVolunteer: string;
+  requestedAt: string;
+}
+
+export interface ShiftParticipant {
+  id: string;
+  volunteerId?: string;
+  name: string;
+  phone: string;
+  email?: string;
+  languages: SpokenLanguages;
+  role: VolunteerRole;
+  participationMode?: ParticipationMode;
+  status: ShiftStatus;
+  desk?: RegistrationDeskType;
+  joinedAt: string;
+  approvalStatus?: ParticipantApprovalStatus;
+  approvedBy?: string;
+  approvedAt?: string;
+  cancelRequest?: CancelRequestInfo;
+}
+
+export interface ActivityIdea {
+  id: string;
+  text: string;
+  authorName: string;
+  createdAt: string;
+}
+
+export interface ShiftSlot {
+  id: string;
+  date: string; // YYYY-MM-DD
+  timeRange: string; // e.g., "09:30 - 11:30"
+  startTime: string; // HH:mm
+  period: TimePeriod;
+  category: ShiftCategory;
+  activities: string[];
+  activitiesLo: string;
+  leaders: string[]; // Normalized leader names
+  minVolunteers: number;
+  maxVolunteers: number;
+  participants: ShiftParticipant[];
+  activityIdeas: ActivityIdea[];
+  status: ShiftStatus;
+  notes?: string;
+  deskType?: RegistrationDeskType;
+  isPrepWindow?: boolean;
+}
+
+export type CertificateType =
+  | 'volunteer'
+  | 'volunteer_leader'
+  | 'fundraising'
+  | 'donation';
+
+export interface CertificateVerificationRecord {
+  key: string; // normalized lowercase fullName
+  fullName: string;
+  certificateType: CertificateType;
+  periodLabel: string; // e.g., "January 2027", "January 2025"
+  verified: boolean;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  note?: string;
+  source?: 'shift' | 'manual';
+}
+
+export interface VolunteerCertificateSummary {
+  key: string;
+  fullName: string;
+  completedCount: number;
+  onsiteCompletedCount: number;
+  onlineCompletedCount: number;
+  totalJoinedCount: number;
+  participationTypes: ParticipationMode[];
+  roles: VolunteerRole[];
+  languages: SpokenLanguages;
+  eligible: boolean;
+  certificateId: string;
+  completedDates: string[];
+  completedActivities: string[];
+  certificateType: CertificateType;
+  periodLabel: string;
+  verified: boolean;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  verificationNote?: string;
+  source: 'shift' | 'manual';
+  phones?: string[];
+  emails?: string[];
+}
+
+export interface LeaderContact {
+  name: string;
+  roleTitleEn: string;
+  roleTitleLo: string;
+  phone: string;
+  languages: SpokenLanguages;
+}
+
+export interface AppsScriptConfig {
+  webAppUrl: string;
+  spreadsheetId: string;
+  sheetMode: 'preview' | 'apps_script' | 'google_oauth';
+}
+
+export interface DriveFileItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  webViewLink?: string;
+  modifiedTime?: string;
+}
+
+export type ShiftNotificationAction =
+  | 'joined'
+  | 'canceled'
+  | 'cancel_requested'
+  | 'cancel_approved'
+  | 'cancel_declined'
+  | 'admin_approved'
+  | 'admin_declined'
+  | 'shift_updated'
+  | 'shift_deleted'
+  | 'shift_status_changed'
+  | 'participant_added'
+  | 'participant_updated'
+  | 'participant_removed'
+  | 'certificate_verified'
+  | 'certificate_revoked'
+  | 'idea_added';
+
+export interface ShiftNotification {
+  id: string;
+  action: ShiftNotificationAction;
+  shiftId: string;
+  shiftDate: string;
+  shiftTimeRange: string;
+  shiftActivities: string[];
+  shiftLeaders: string[];
+  volunteerName: string;
+  volunteerPhone: string;
+  volunteerRole: VolunteerRole;
+  participationMode?: ParticipationMode;
+  pendingAdminApproval?: boolean;
+  summary?: string;
+  actorName?: string;
+  actorRole?: VolunteerRole;
+  targetUserIds?: string[];
+  targetUserPhones?: string[];
+  targetUserNames?: string[];
+  targetTab?: 'schedule' | 'account';
+  readByUserIds: string[];
+  createdAt: string;
+}

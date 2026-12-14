@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <script>
+      (function () {
+        function isExtErr(src, stack, msg) {
+          var s = (src || '') + ' ' + (stack || '');
+          if (
+            s.indexOf('chrome-extension://') !== -1 ||
+            s.indexOf('moz-extension://') !== -1 ||
+            s.indexOf('safari-extension://') !== -1
+          ) {
+            return true;
+          }
+          return typeof msg === 'string' && msg.indexOf('Failed to connect to MetaMask') !== -1;
+        }
+        window.addEventListener(
+          'error',
+          function (e) {
+            var stack = e.error && e.error.stack ? e.error.stack : '';
+            if (isExtErr(e.filename, stack, e.message)) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+        window.addEventListener(
+          'unhandledrejection',
+          function (e) {
+            var r = e.reason;
+            var stack = r && r.stack ? r.stack : '';
+            var msg = r && r.message ? r.message : typeof r === 'string' ? r : '';
+            if (isExtErr('', stack, msg)) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+      })();
+    </script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Bridge the Gap (BtG) Laos — Mahosot Hospital Project</title>
+    <meta name="description" content="Bilingual (English & Lao) volunteer management, shift scheduling, guidelines, and Google Sheets/Drive integration for Bridge the Gap (BtG) Laos at Mahosot Hospital." />
+    <meta property="og:title" content="Bridge the Gap (BtG) Laos — Mahosot Hospital Project" />
+    <meta property="og:description" content="Bilingual (English & Lao) volunteer management, shift scheduling, guidelines, and Google Sheets/Drive integration for Bridge the Gap (BtG) Laos at Mahosot Hospital." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Alex+Brush&family=Fredoka:wght@600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Lao:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  </head>
+  <body class="bg-[#FAF9F6] text-[#0F2942] antialiased selection:bg-orange-100 selection:text-orange-950">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

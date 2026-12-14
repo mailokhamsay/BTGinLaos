@@ -1,0 +1,6 @@
+{
+  "name": "Bridge the Gap (BtG) Laos — Mahosot Hospital Project",
+  "description": "Bilingual (English & Lao) volunteer management, shift scheduling, guidelines, and Google Sheets/Drive integration for Bridge the Gap (BtG) Laos at Mahosot Hospital.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
