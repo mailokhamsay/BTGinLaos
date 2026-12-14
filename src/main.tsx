@@ -61,11 +61,27 @@ const isExtensionError = (source?: string, stack?: string, message?: string): bo
     haystack.includes('chrome-extension://') ||
     haystack.includes('moz-extension://') ||
     haystack.includes('safari-extension://') ||
+    haystack.includes('ejbalbakoplchlghecdalmeeeajnimhm') ||
     haystack.includes('Failed to connect to MetaMask') ||
     haystack.includes('Error restoring session') ||
     haystack.includes('WebSocket closed without opened') ||
     haystack.includes('[vite] failed to connect to websocket')
   );
+};
+
+const extractReasonText = (reason: unknown, depth = 0): string => {
+  if (reason == null || depth > 2) return '';
+  if (typeof reason === 'string') return reason;
+  if (reason instanceof Error) {
+    const causeText =
+      'cause' in reason ? extractReasonText((reason as { cause?: unknown }).cause, depth + 1) : '';
+    return `${reason.message} ${reason.stack || ''} ${causeText}`;
+  }
+  if (typeof reason === 'object') {
+    const obj = reason as Record<string, unknown>;
+    return `${typeof obj.message === 'string' ? obj.message : ''} ${typeof obj.stack === 'string' ? obj.stack : ''} ${extractReasonText(obj.error, depth + 1)} ${extractReasonText(obj.cause, depth + 1)}`;
+  }
+  return String(reason);
 };
 
 window.addEventListener(
@@ -85,12 +101,7 @@ window.addEventListener(
   (event) => {
     const reason = event.reason;
     const stack = reason instanceof Error ? reason.stack : undefined;
-    const message =
-      reason instanceof Error
-        ? reason.message
-        : typeof reason === 'string'
-          ? reason
-          : undefined;
+    const message = extractReasonText(reason);
     if (isExtensionError(undefined, stack, message)) {
       event.preventDefault();
       event.stopImmediatePropagation();

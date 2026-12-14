@@ -9,6 +9,7 @@
             s.indexOf('chrome-extension://') !== -1 ||
             s.indexOf('moz-extension://') !== -1 ||
             s.indexOf('safari-extension://') !== -1 ||
+            s.indexOf('ejbalbakoplchlghecdalmeeeajnimhm') !== -1 ||
             s.indexOf('Failed to connect to MetaMask') !== -1 ||
             s.indexOf('Error restoring session') !== -1
           ) {
@@ -22,25 +23,37 @@
           }
           return false;
         }
+        function valueToText(a, depth) {
+          if (a == null || depth > 2) return '';
+          if (typeof a === 'string') return a;
+          var parts = [];
+          try {
+            if (typeof a.message === 'string') parts.push(a.message);
+            if (typeof a.stack === 'string') parts.push(a.stack);
+            if (a.cause) parts.push(valueToText(a.cause, depth + 1));
+            if (a.error) parts.push(valueToText(a.error, depth + 1));
+            if (parts.length === 0) parts.push(String(a));
+          } catch (_e) {}
+          return parts.join(' ');
+        }
         function argsText(args) {
           var out = '';
           for (var i = 0; i < args.length; i++) {
-            var a = args[i];
-            if (typeof a === 'string') out += ' ' + a;
-            else if (a && typeof a.message === 'string') out += ' ' + a.message + ' ' + (a.stack || '');
+            out += ' ' + valueToText(args[i], 0);
           }
           return out;
         }
-        var origWarn = console.warn;
-        var origError = console.error;
-        console.warn = function () {
-          if (isNoise('', '', argsText(arguments))) return;
-          return origWarn.apply(console, arguments);
-        };
-        console.error = function () {
-          if (isNoise('', '', argsText(arguments))) return;
-          return origError.apply(console, arguments);
-        };
+        var methods = ['warn', 'error', 'info', 'debug', 'log'];
+        for (var m = 0; m < methods.length; m++) {
+          (function (method) {
+            var orig = console[method];
+            if (typeof orig !== 'function') return;
+            console[method] = function () {
+              if (isNoise('', '', argsText(arguments))) return;
+              return orig.apply(console, arguments);
+            };
+          })(methods[m]);
+        }
         window.addEventListener(
           'error',
           function (e) {
@@ -57,7 +70,7 @@
           function (e) {
             var r = e.reason;
             var stack = r && r.stack ? r.stack : '';
-            var msg = r && r.message ? r.message : typeof r === 'string' ? r : '';
+            var msg = valueToText(r, 0);
             if (isNoise('', stack, msg)) {
               e.preventDefault();
               e.stopImmediatePropagation();
