@@ -228,9 +228,9 @@ function createInitialState(): StaticStoreState {
   return {
     users: [],
     schedule: buildInitialSchedule(),
-    guidelines: structuredClone(GUIDELINE_SECTIONS),
+    guidelines: JSON.parse(JSON.stringify(GUIDELINE_SECTIONS)) as GuidelineSection[],
     directory: {
-      leaders: structuredClone(LEADER_DIRECTORY),
+      leaders: JSON.parse(JSON.stringify(LEADER_DIRECTORY)) as LeaderContact[],
       hospitalContact: { ...HOSPITAL_CONTACT },
       whatsappInviteUrl: WHATSAPP_GROUP_INVITE_URL,
     },
