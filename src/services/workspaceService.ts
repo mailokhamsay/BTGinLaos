@@ -30,6 +30,10 @@ try {
   console.warn('Firebase workspace auth disabled on this host:', err);
 }
 
+export function isWorkspaceAuthEnabled(): boolean {
+  return Boolean(auth);
+}
+
 const provider = new GoogleAuthProvider();
 SCOPES.forEach((scope) => provider.addScope(scope));
 

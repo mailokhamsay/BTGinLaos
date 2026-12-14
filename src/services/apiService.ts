@@ -15,13 +15,8 @@ import {
   VolunteerRole,
   VolunteerUser,
 } from '../types/volunteer.ts';
-import { GUIDELINE_SECTIONS, type GuidelineSection } from '../data/guidelinesData.ts';
-import {
-  buildInitialSchedule,
-  HOSPITAL_CONTACT,
-  LEADER_DIRECTORY,
-  WHATSAPP_GROUP_INVITE_URL,
-} from '../data/initialSchedule.ts';
+import { type GuidelineSection } from '../data/guidelinesData.ts';
+import { staticBackend } from './staticBackend.ts';
 
 /**
  * ============================================================================
@@ -130,8 +125,13 @@ export function saveAppsScriptConfig(config: AppsScriptConfig): void {
   }
 }
 
-// In-memory auth session token (never stored in localStorage/sessionStorage)
+// In-memory auth session token (never stored in localStorage/sessionStorage for live backend mode)
 let memorySessionToken: string | null = null;
+let staticModeDetected = false;
+
+export function isStaticHostMode(): boolean {
+  return staticModeDetected;
+}
 
 export function setMemorySessionToken(token: string | null): void {
   memorySessionToken = token;
@@ -149,6 +149,72 @@ function authHeaders(): HeadersInit {
     headers.Authorization = `Bearer ${memorySessionToken}`;
   }
   return headers;
+}
+
+type BackendResult<T> =
+  | { kind: 'ok'; data: T }
+  | { kind: 'no_backend' };
+
+class BackendApiError extends Error {
+  code?: string;
+  needsLeadSetup?: boolean;
+
+  constructor(
+    message: string,
+    options?: { code?: string; needsLeadSetup?: boolean },
+  ) {
+    super(message);
+    this.code = options?.code;
+    this.needsLeadSetup = options?.needsLeadSetup;
+  }
+}
+
+async function tryBackendJson<T>(
+  url: string,
+  init?: RequestInit,
+  fallbackError = 'Request failed',
+): Promise<BackendResult<T>> {
+  if (staticModeDetected) {
+    return { kind: 'no_backend' };
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch {
+    staticModeDetected = true;
+    return { kind: 'no_backend' };
+  }
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    // Static host (e.g. GitHub Pages) returns text/html 404/405 for /api/* routes
+    staticModeDetected = true;
+    return { kind: 'no_backend' };
+  }
+
+  let parsed: Record<string, unknown> = {};
+  try {
+    const rawText = await res.text();
+    parsed = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+  } catch {
+    if (!res.ok) {
+      staticModeDetected = true;
+      return { kind: 'no_backend' };
+    }
+  }
+
+  if (!res.ok) {
+    throw new BackendApiError(
+      typeof parsed.error === 'string' ? parsed.error : fallbackError,
+      {
+        code: typeof parsed.code === 'string' ? parsed.code : undefined,
+        needsLeadSetup: Boolean(parsed.needsLeadSetup),
+      },
+    );
+  }
+
+  return { kind: 'ok', data: parsed as T };
 }
 
 async function callAppsScriptPost(
@@ -185,20 +251,29 @@ export const apiService = {
     hasEnvLeadCode: boolean;
     adminEmail: string;
   }> {
-    const res = await fetch('/api/auth/lead-status');
-    if (!res.ok) throw new Error('Failed to check lead setup status');
-    return res.json();
+    const res = await tryBackendJson<{
+      leadCodeConfigured: boolean;
+      hasEnvLeadCode: boolean;
+      adminEmail: string;
+    }>('/api/auth/lead-status', undefined, 'Failed to check lead setup status');
+    if (res.kind === 'ok') return res.data;
+    return staticBackend.getLeadStatus();
   },
 
   async getCurrentSession(): Promise<VolunteerUser | null> {
     try {
-      const res = await fetch('/api/auth/me', {
-        headers: authHeaders(),
-        credentials: 'include',
-      });
-      if (!res.ok) return null;
-      const data = await res.json();
-      return (data.user as VolunteerUser) ?? null;
+      const res = await tryBackendJson<{ user?: VolunteerUser }>(
+        '/api/auth/me',
+        {
+          headers: authHeaders(),
+          credentials: 'include',
+        },
+        'Authentication required',
+      );
+      if (res.kind === 'ok') {
+        return res.data.user ?? null;
+      }
+      return staticBackend.getCurrentSession(memorySessionToken);
     } catch {
       return null;
     }
@@ -206,38 +281,51 @@ export const apiService = {
 
   async logoutSession(): Promise<void> {
     setMemorySessionToken(null);
-    await fetch('/api/auth/logout', {
-      method: 'POST',
-      credentials: 'include',
-    }).catch(() => undefined);
+    staticBackend.logoutSession();
+    if (!staticModeDetected) {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+      }).catch(() => undefined);
+    }
   },
 
   async exchangeGoogleSession(
     googleAccessToken: string,
   ): Promise<{ token: string; user: VolunteerUser }> {
-    const res = await fetch('/api/auth/google-session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ googleAccessToken }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Google session exchange failed');
-    setMemorySessionToken(data.token);
-    return data;
+    const res = await tryBackendJson<{ token: string; user: VolunteerUser }>(
+      '/api/auth/google-session',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ googleAccessToken }),
+      },
+      'Google session exchange failed',
+    );
+    if (res.kind === 'no_backend') {
+      throw new Error(
+        'Google Sign-In requires the live backend server. Please register or log in with your phone number & password.',
+      );
+    }
+    setMemorySessionToken(res.data.token);
+    return res.data;
   },
 
   async claimLeadCode(
     accessCode: string,
   ): Promise<{ ok: boolean; user?: VolunteerUser }> {
-    const res = await fetch('/api/auth/claim-lead-code', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({ accessCode }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to claim coordinator code');
-    return data;
+    const res = await tryBackendJson<{ ok: boolean; user?: VolunteerUser }>(
+      '/api/auth/claim-lead-code',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ accessCode }),
+      },
+      'Failed to claim coordinator code',
+    );
+    if (res.kind === 'ok') return res.data;
+    return staticBackend.claimLeadCode(accessCode, memorySessionToken);
   },
 
   async getSchedule(appsScriptUrl?: string): Promise<{
@@ -248,42 +336,21 @@ export const apiService = {
     appsScriptConnected?: boolean;
     appsScriptRowCount?: number;
   }> {
-    let data: {
-      shifts?: ShiftSlot[];
+    const res = await tryBackendJson<{
+      shifts: ShiftSlot[];
       directory?: SupportDirectoryState;
       guidelines?: GuidelineSection[];
       certificateRecords?: CertificateVerificationRecord[];
-      error?: string;
-    } | null = null;
+    }>(
+      '/api/schedule',
+      { headers: authHeaders() },
+      'Failed to load schedule',
+    );
 
-    try {
-      const res = await fetch('/api/schedule', { headers: authHeaders() });
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
-        data = await res.json();
-      } else if (!res.ok && contentType.includes('application/json')) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || 'Failed to load schedule');
-      }
-    } catch (err) {
-      // Static hosts (like GitHub Pages) have no /api/schedule server; fall back cleanly below.
-      if (err instanceof Error && err.message === 'Failed to load schedule') {
-        throw err;
-      }
-    }
-
-    if (!data || !Array.isArray(data.shifts)) {
-      data = {
-        shifts: buildInitialSchedule(),
-        directory: {
-          leaders: LEADER_DIRECTORY,
-          hospitalContact: HOSPITAL_CONTACT,
-          whatsappInviteUrl: WHATSAPP_GROUP_INVITE_URL,
-        },
-        guidelines: GUIDELINE_SECTIONS,
-        certificateRecords: [],
-      };
-    }
+    const data =
+      res.kind === 'ok'
+        ? res.data
+        : staticBackend.getSchedule(memorySessionToken);
 
     let appsScriptConnected = false;
     let appsScriptRowCount = 0;
@@ -299,7 +366,8 @@ export const apiService = {
           };
           appsScriptConnected = true;
           appsScriptRowCount =
-            (gsData.scheduleRows?.length || 0) + (gsData.registrationRows?.length || 0);
+            (gsData.scheduleRows?.length || 0) +
+            (gsData.registrationRows?.length || 0);
         }
       } catch {
         // Ignore Apps Script CORS/network errors during initial load
@@ -331,20 +399,21 @@ export const apiService = {
     },
     appsScriptUrl?: string,
   ): Promise<{ token: string; user: VolunteerUser }> {
-    const res = await fetch('/api/auth/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(input),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      const err = new Error(data.error || 'Registration failed') as Error & {
-        needsLeadSetup?: boolean;
-      };
-      err.needsLeadSetup = Boolean(data.needsLeadSetup);
-      throw err;
-    }
+    const res = await tryBackendJson<{ token: string; user: VolunteerUser }>(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(input),
+      },
+      'Registration failed',
+    );
+
+    const data =
+      res.kind === 'ok'
+        ? res.data
+        : await staticBackend.registerVolunteer(input);
 
     setMemorySessionToken(data.token);
 
@@ -367,14 +436,21 @@ export const apiService = {
     input: { phone: string; password: string },
     appsScriptUrl?: string,
   ): Promise<{ token: string; user: VolunteerUser }> {
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(input),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Invalid credentials');
+    const res = await tryBackendJson<{ token: string; user: VolunteerUser }>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(input),
+      },
+      'Invalid credentials',
+    );
+
+    const data =
+      res.kind === 'ok'
+        ? res.data
+        : await staticBackend.loginVolunteer(input);
 
     setMemorySessionToken(data.token);
 
@@ -392,23 +468,40 @@ export const apiService = {
     resetCodeConfigured: boolean;
     hasEnvResetCode: boolean;
   }> {
-    const res = await fetch('/api/auth/reset-code-status');
-    if (!res.ok) throw new Error('Failed to check reset code setup status');
-    return res.json();
+    const res = await tryBackendJson<{
+      resetCodeConfigured: boolean;
+      hasEnvResetCode: boolean;
+    }>(
+      '/api/auth/reset-code-status',
+      undefined,
+      'Failed to check reset code setup status',
+    );
+    if (res.kind === 'ok') return res.data;
+    return staticBackend.getResetCodeStatus();
   },
 
   async setupVolunteerResetCode(
     resetCode: string,
     leadAccessCode?: string,
   ): Promise<{ ok: boolean; resetCodeConfigured: boolean }> {
-    const res = await fetch('/api/auth/setup-reset-code', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({ resetCode, leadAccessCode }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to save reset code');
-    return data;
+    const res = await tryBackendJson<{
+      ok: boolean;
+      resetCodeConfigured: boolean;
+    }>(
+      '/api/auth/setup-reset-code',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ resetCode, leadAccessCode }),
+      },
+      'Failed to save reset code',
+    );
+    if (res.kind === 'ok') return res.data;
+    return staticBackend.setupVolunteerResetCode(
+      resetCode,
+      leadAccessCode,
+      memorySessionToken,
+    );
   },
 
   async resetPasswordWithCode(input: {
@@ -416,13 +509,23 @@ export const apiService = {
     resetCode: string;
     newPassword: string;
   }): Promise<{ ok: boolean; token: string; user: VolunteerUser }> {
-    const res = await fetch('/api/auth/forgot-password/reset', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to reset password');
+    const res = await tryBackendJson<{
+      ok: boolean;
+      token: string;
+      user: VolunteerUser;
+    }>(
+      '/api/auth/forgot-password/reset',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      },
+      'Failed to reset password',
+    );
+    const data =
+      res.kind === 'ok'
+        ? res.data
+        : await staticBackend.resetPasswordWithCode(input);
     setMemorySessionToken(data.token);
     return data;
   },
@@ -431,14 +534,17 @@ export const apiService = {
     currentPassword?: string;
     newPassword: string;
   }): Promise<{ ok: boolean }> {
-    const res = await fetch('/api/auth/change-password', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(input),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to change password');
-    return data;
+    const res = await tryBackendJson<{ ok: boolean }>(
+      '/api/auth/change-password',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(input),
+      },
+      'Failed to change password',
+    );
+    if (res.kind === 'ok') return res.data;
+    return staticBackend.changePassword(input, memorySessionToken);
   },
 
   async updateProfile(input: {
@@ -450,14 +556,17 @@ export const apiService = {
     participationMode?: ParticipationMode;
     leadAccessCode?: string;
   }): Promise<{ user: VolunteerUser }> {
-    const res = await fetch('/api/auth/profile', {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify(input),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to update profile');
-    return data;
+    const res = await tryBackendJson<{ user: VolunteerUser }>(
+      '/api/auth/profile',
+      {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify(input),
+      },
+      'Failed to update profile',
+    );
+    if (res.kind === 'ok') return res.data;
+    return staticBackend.updateProfile(input, memorySessionToken);
   },
 
   async bookShift(
@@ -470,13 +579,23 @@ export const apiService = {
     },
     appsScriptUrl?: string,
   ): Promise<{ shift: ShiftSlot; pendingAdminApproval: boolean }> {
-    const res = await fetch(`/api/shifts/${encodeURIComponent(shift.id)}/book`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(options || {}),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to join shift');
+    const res = await tryBackendJson<{
+      shift: ShiftSlot;
+      pendingAdminApproval: boolean;
+    }>(
+      `/api/shifts/${encodeURIComponent(shift.id)}/book`,
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(options || {}),
+      },
+      'Failed to join shift',
+    );
+
+    const data =
+      res.kind === 'ok'
+        ? res.data
+        : staticBackend.bookShift(shift.id, options, memorySessionToken);
 
     if (appsScriptUrl) {
       await callAppsScriptPost(appsScriptUrl, {
@@ -514,24 +633,27 @@ export const apiService = {
     pendingCancelApproval?: boolean;
     withdrewCancelRequest?: boolean;
   }> {
-    const res = await fetch(`/api/shifts/${encodeURIComponent(shift.id)}/leave`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(options || {}),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      const err = new Error(data.error || 'Cannot cancel shift') as Error & {
-        code?: string;
+    const res = await tryBackendJson<{
+      shift: ShiftSlot;
+      pendingCancelApproval?: boolean;
+      withdrewCancelRequest?: boolean;
+    }>(
+      `/api/shifts/${encodeURIComponent(shift.id)}/leave`,
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(options || {}),
+      },
+      'Cannot cancel shift',
+    );
+    if (res.kind === 'ok') {
+      return {
+        shift: res.data.shift,
+        pendingCancelApproval: Boolean(res.data.pendingCancelApproval),
+        withdrewCancelRequest: Boolean(res.data.withdrewCancelRequest),
       };
-      err.code = data.code;
-      throw err;
     }
-    return {
-      shift: data.shift as ShiftSlot,
-      pendingCancelApproval: Boolean(data.pendingCancelApproval),
-      withdrewCancelRequest: Boolean(data.withdrewCancelRequest),
-    };
+    return staticBackend.cancelShift(shift.id, options, memorySessionToken);
   },
 
   async updateMyShiftSlot(
@@ -549,25 +671,26 @@ export const apiService = {
     shift: ShiftSlot;
     sourceShift?: ShiftSlot;
   }> {
-    const res = await fetch(`/api/shifts/${encodeURIComponent(shiftId)}/my-slot`, {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      const err = new Error(data.error || 'Cannot update shift') as Error & {
-        code?: string;
-      };
-      err.code = data.code;
-      throw err;
-    }
-    return data as {
+    const res = await tryBackendJson<{
       moved: boolean;
       pendingAdminApproval?: boolean;
       shift: ShiftSlot;
       sourceShift?: ShiftSlot;
-    };
+    }>(
+      `/api/shifts/${encodeURIComponent(shiftId)}/my-slot`,
+      {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Cannot update shift',
+    );
+    if (res.kind === 'ok') return res.data;
+    return staticBackend.updateMyShiftSlot(
+      shiftId,
+      payload,
+      memorySessionToken,
+    );
   },
 
   async updateShiftStatus(
@@ -576,13 +699,25 @@ export const apiService = {
     participantId?: string,
     appsScriptUrl?: string,
   ): Promise<ShiftSlot> {
-    const res = await fetch(`/api/shifts/${encodeURIComponent(shift.id)}/status`, {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify({ status, participantId }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to update status');
+    const res = await tryBackendJson<{ shift: ShiftSlot }>(
+      `/api/shifts/${encodeURIComponent(shift.id)}/status`,
+      {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify({ status, participantId }),
+      },
+      'Failed to update status',
+    );
+
+    const updatedShift =
+      res.kind === 'ok'
+        ? res.data.shift
+        : staticBackend.updateShiftStatus(
+            shift.id,
+            status,
+            participantId,
+            memorySessionToken,
+          );
 
     if (appsScriptUrl) {
       await callAppsScriptPost(appsScriptUrl, {
@@ -596,7 +731,7 @@ export const apiService = {
       }).catch(() => undefined);
     }
 
-    return data.shift as ShiftSlot;
+    return updatedShift;
   },
 
   async addActivityIdea(
@@ -605,13 +740,25 @@ export const apiService = {
     authorName?: string,
     appsScriptUrl?: string,
   ): Promise<ShiftSlot> {
-    const res = await fetch(`/api/shifts/${encodeURIComponent(shift.id)}/ideas`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({ text, authorName }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to add activity idea');
+    const res = await tryBackendJson<{ shift: ShiftSlot }>(
+      `/api/shifts/${encodeURIComponent(shift.id)}/ideas`,
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ text, authorName }),
+      },
+      'Failed to add activity idea',
+    );
+
+    const updatedShift =
+      res.kind === 'ok'
+        ? res.data.shift
+        : staticBackend.addActivityIdea(
+            shift.id,
+            text,
+            authorName,
+            memorySessionToken,
+          );
 
     if (appsScriptUrl) {
       await callAppsScriptPost(appsScriptUrl, {
@@ -626,18 +773,21 @@ export const apiService = {
       }).catch(() => undefined);
     }
 
-    return data.shift as ShiftSlot;
+    return updatedShift;
   },
 
   async syncFromWorkspace(shifts: ShiftSlot[]): Promise<ShiftSlot[]> {
-    const res = await fetch('/api/schedule/sync', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({ shifts }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to save synced shifts');
-    return data.shifts as ShiftSlot[];
+    const res = await tryBackendJson<{ shifts: ShiftSlot[] }>(
+      '/api/schedule/sync',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ shifts }),
+      },
+      'Failed to save synced shifts',
+    );
+    if (res.kind === 'ok') return res.data.shifts;
+    return staticBackend.syncFromWorkspace(shifts, memorySessionToken);
   },
 
   // --- ADMIN MANUAL EDIT ENDPOINTS ---
@@ -658,56 +808,71 @@ export const apiService = {
     notes?: string;
     isPrepWindow?: boolean;
   }): Promise<ShiftSlot> {
-    const res = await fetch('/api/admin/shifts', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to create shift');
-    return data.shift as ShiftSlot;
+    const res = await tryBackendJson<{ shift: ShiftSlot }>(
+      '/api/admin/shifts',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to create shift',
+    );
+    if (res.kind === 'ok') return res.data.shift;
+    return staticBackend.adminCreateShift(payload, memorySessionToken);
   },
 
   async adminUpdateShift(
     shiftId: string,
     payload: Partial<ShiftSlot>,
   ): Promise<ShiftSlot> {
-    const res = await fetch(`/api/admin/shifts/${encodeURIComponent(shiftId)}`, {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to update shift');
-    return data.shift as ShiftSlot;
+    const res = await tryBackendJson<{ shift: ShiftSlot }>(
+      `/api/admin/shifts/${encodeURIComponent(shiftId)}`,
+      {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to update shift',
+    );
+    if (res.kind === 'ok') return res.data.shift;
+    return staticBackend.adminUpdateShift(shiftId, payload, memorySessionToken);
   },
 
   async adminDeleteShift(shiftId: string): Promise<void> {
-    const res = await fetch(`/api/admin/shifts/${encodeURIComponent(shiftId)}`, {
-      method: 'DELETE',
-      headers: authHeaders(),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to delete shift');
+    const res = await tryBackendJson<{ ok: boolean }>(
+      `/api/admin/shifts/${encodeURIComponent(shiftId)}`,
+      {
+        method: 'DELETE',
+        headers: authHeaders(),
+      },
+      'Failed to delete shift',
+    );
+    if (res.kind === 'no_backend') {
+      staticBackend.adminDeleteShift(shiftId, memorySessionToken);
+    }
   },
 
   async adminRemoveCalendarDate(
     date: string,
     scope: 'project' | 'prep' | 'all' = 'project',
   ): Promise<{ removedShiftIds: string[]; shifts: ShiftSlot[] }> {
-    const res = await fetch(
+    const res = await tryBackendJson<{
+      removedShiftIds: string[];
+      shifts: ShiftSlot[];
+    }>(
       `/api/admin/calendar-dates/${encodeURIComponent(date)}?scope=${encodeURIComponent(scope)}`,
       {
         method: 'DELETE',
         headers: authHeaders(),
       },
+      'Failed to remove calendar date',
     );
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to remove calendar date');
-    return {
-      removedShiftIds: data.removedShiftIds as string[],
-      shifts: data.shifts as ShiftSlot[],
-    };
+    if (res.kind === 'ok') return res.data;
+    return staticBackend.adminRemoveCalendarDate(
+      date,
+      scope,
+      memorySessionToken,
+    );
   },
 
   async adminAddParticipant(
@@ -722,17 +887,21 @@ export const apiService = {
       status?: ShiftStatus;
     },
   ): Promise<ShiftSlot> {
-    const res = await fetch(
+    const res = await tryBackendJson<{ shift: ShiftSlot }>(
       `/api/admin/shifts/${encodeURIComponent(shiftId)}/participants`,
       {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify(payload),
       },
+      'Failed to add volunteer',
     );
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to add volunteer');
-    return data.shift as ShiftSlot;
+    if (res.kind === 'ok') return res.data.shift;
+    return staticBackend.adminAddParticipant(
+      shiftId,
+      payload,
+      memorySessionToken,
+    );
   },
 
   async adminUpdateParticipant(
@@ -748,17 +917,22 @@ export const apiService = {
       status?: ShiftStatus;
     },
   ): Promise<ShiftSlot> {
-    const res = await fetch(
+    const res = await tryBackendJson<{ shift: ShiftSlot }>(
       `/api/admin/shifts/${encodeURIComponent(shiftId)}/participants/${encodeURIComponent(participantId)}`,
       {
         method: 'PATCH',
         headers: authHeaders(),
         body: JSON.stringify(payload),
       },
+      'Failed to update volunteer',
     );
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to update volunteer');
-    return data.shift as ShiftSlot;
+    if (res.kind === 'ok') return res.data.shift;
+    return staticBackend.adminUpdateParticipant(
+      shiftId,
+      participantId,
+      payload,
+      memorySessionToken,
+    );
   },
 
   async adminDecideShiftApproval(
@@ -766,7 +940,7 @@ export const apiService = {
     participantId: string,
     decision: 'approve' | 'decline',
   ): Promise<ShiftSlot> {
-    const res = await fetch(
+    const res = await tryBackendJson<{ shift: ShiftSlot }>(
       `/api/admin/shifts/${encodeURIComponent(shiftId)}/participants/${encodeURIComponent(participantId)}/approval`,
       {
         method: 'POST',
@@ -774,12 +948,15 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify({ decision }),
       },
+      'Failed to update volunteer approval',
     );
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to update volunteer approval');
-    }
-    return data.shift as ShiftSlot;
+    if (res.kind === 'ok') return res.data.shift;
+    return staticBackend.adminDecideShiftApproval(
+      shiftId,
+      participantId,
+      decision,
+      memorySessionToken,
+    );
   },
 
   async decideCancelRequest(
@@ -788,7 +965,7 @@ export const apiService = {
     decision: 'approve' | 'decline',
     note?: string,
   ): Promise<ShiftSlot> {
-    const res = await fetch(
+    const res = await tryBackendJson<{ shift: ShiftSlot }>(
       `/api/admin/shifts/${encodeURIComponent(shiftId)}/participants/${encodeURIComponent(participantId)}/cancel-decision`,
       {
         method: 'POST',
@@ -796,12 +973,16 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify({ decision, note }),
       },
+      'Failed to process cancellation decision',
     );
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to process cancellation decision');
-    }
-    return data.shift as ShiftSlot;
+    if (res.kind === 'ok') return res.data.shift;
+    return staticBackend.decideCancelRequest(
+      shiftId,
+      participantId,
+      decision,
+      note,
+      memorySessionToken,
+    );
   },
 
   async adminRecordOnlineVolunteer(payload: {
@@ -813,56 +994,72 @@ export const apiService = {
     languages: SpokenLanguages;
     status: ShiftStatus;
   }): Promise<ShiftSlot> {
-    const res = await fetch('/api/admin/online-volunteer', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to record online volunteer');
-    return data.shift as ShiftSlot;
+    const res = await tryBackendJson<{ shift: ShiftSlot }>(
+      '/api/admin/online-volunteer',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to record online volunteer',
+    );
+    if (res.kind === 'ok') return res.data.shift;
+    return staticBackend.adminRecordOnlineVolunteer(
+      payload,
+      memorySessionToken,
+    );
   },
 
   async adminRemoveParticipant(
     shiftId: string,
     participantId: string,
   ): Promise<ShiftSlot> {
-    const res = await fetch(
+    const res = await tryBackendJson<{ shift: ShiftSlot }>(
       `/api/admin/shifts/${encodeURIComponent(shiftId)}/participants/${encodeURIComponent(participantId)}`,
       {
         method: 'DELETE',
         headers: authHeaders(),
       },
+      'Failed to remove volunteer',
     );
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to remove volunteer');
-    return data.shift as ShiftSlot;
+    if (res.kind === 'ok') return res.data.shift;
+    return staticBackend.adminRemoveParticipant(
+      shiftId,
+      participantId,
+      memorySessionToken,
+    );
   },
 
   async adminUpdateDirectory(
     payload: Partial<SupportDirectoryState>,
   ): Promise<SupportDirectoryState> {
-    const res = await fetch('/api/admin/directory', {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to update directory');
-    return data.directory as SupportDirectoryState;
+    const res = await tryBackendJson<{ directory: SupportDirectoryState }>(
+      '/api/admin/directory',
+      {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to update directory',
+    );
+    if (res.kind === 'ok') return res.data.directory;
+    return staticBackend.adminUpdateDirectory(payload, memorySessionToken);
   },
 
   async adminUpdateGuidelines(
     guidelines: GuidelineSection[],
   ): Promise<GuidelineSection[]> {
-    const res = await fetch('/api/admin/guidelines', {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify({ guidelines }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to update guidelines');
-    return data.guidelines as GuidelineSection[];
+    const res = await tryBackendJson<{ guidelines: GuidelineSection[] }>(
+      '/api/admin/guidelines',
+      {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify({ guidelines }),
+      },
+      'Failed to update guidelines',
+    );
+    if (res.kind === 'ok') return res.data.guidelines;
+    return staticBackend.adminUpdateGuidelines(guidelines, memorySessionToken);
   },
 
   async adminVerifyCertificate(payload: {
@@ -876,31 +1073,33 @@ export const apiService = {
     record: CertificateVerificationRecord;
     certificateRecords: CertificateVerificationRecord[];
   }> {
-    const res = await fetch('/api/admin/certificates/verify', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to update certificate verification');
-    }
-    return data as {
+    const res = await tryBackendJson<{
       record: CertificateVerificationRecord;
       certificateRecords: CertificateVerificationRecord[];
-    };
+    }>(
+      '/api/admin/certificates/verify',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to update certificate verification',
+    );
+    if (res.kind === 'ok') return res.data;
+    return staticBackend.adminVerifyCertificate(payload, memorySessionToken);
   },
 
   async adminGetRegisteredUsers(): Promise<VolunteerUser[]> {
-    const res = await fetch('/api/admin/registered-users', {
-      headers: authHeaders(),
-      credentials: 'include',
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to load registered users');
-    }
-    return (data.users as VolunteerUser[]) || [];
+    const res = await tryBackendJson<{ users: VolunteerUser[] }>(
+      '/api/admin/registered-users',
+      {
+        headers: authHeaders(),
+        credentials: 'include',
+      },
+      'Failed to load registered users',
+    );
+    if (res.kind === 'ok') return res.data.users || [];
+    return staticBackend.adminGetRegisteredUsers(memorySessionToken);
   },
 
   async adminLookupVolunteerProfile(params: {
@@ -910,69 +1109,88 @@ export const apiService = {
     const qs = new URLSearchParams();
     if (params.name?.trim()) qs.set('name', params.name.trim());
     if (params.phone?.trim()) qs.set('phone', params.phone.trim());
-    const res = await fetch(`/api/admin/volunteer-profile?${qs.toString()}`, {
-      headers: authHeaders(),
-      credentials: 'include',
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to look up volunteer profile');
-    }
-    return (data.profile as VolunteerUser | null) ?? null;
+    const res = await tryBackendJson<{ profile: VolunteerUser | null }>(
+      `/api/admin/volunteer-profile?${qs.toString()}`,
+      {
+        headers: authHeaders(),
+        credentials: 'include',
+      },
+      'Failed to look up volunteer profile',
+    );
+    if (res.kind === 'ok') return res.data.profile ?? null;
+    return staticBackend.adminLookupVolunteerProfile(params, memorySessionToken);
   },
 
   async adminRevokeOrDeleteCertificate(
     key: string,
   ): Promise<CertificateVerificationRecord[]> {
-    const res = await fetch(
+    const res = await tryBackendJson<{
+      certificateRecords: CertificateVerificationRecord[];
+    }>(
       `/api/admin/certificates/${encodeURIComponent(key)}`,
       {
         method: 'DELETE',
         headers: authHeaders(),
       },
+      'Failed to remove certificate record',
     );
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to remove certificate record');
-    }
-    return data.certificateRecords as CertificateVerificationRecord[];
+    if (res.kind === 'ok') return res.data.certificateRecords;
+    return staticBackend.adminRevokeOrDeleteCertificate(
+      key,
+      memorySessionToken,
+    );
   },
 
   async getNotifications(): Promise<{
     notifications: ShiftNotification[];
     unreadCount: number;
   }> {
-    const res = await fetch('/api/notifications', {
-      headers: authHeaders(),
-      credentials: 'include',
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to load notifications');
+    const res = await tryBackendJson<{
+      notifications: ShiftNotification[];
+      unreadCount: number;
+    }>(
+      '/api/notifications',
+      {
+        headers: authHeaders(),
+        credentials: 'include',
+      },
+      'Failed to load notifications',
+    );
+    if (res.kind === 'ok') {
+      return {
+        notifications: res.data.notifications || [],
+        unreadCount: Number(res.data.unreadCount) || 0,
+      };
     }
-    return {
-      notifications: (data.notifications as ShiftNotification[]) || [],
-      unreadCount: Number(data.unreadCount) || 0,
-    };
+    return staticBackend.getNotifications(memorySessionToken);
   },
 
   async markNotificationsRead(notificationId?: string): Promise<{
     notifications: ShiftNotification[];
     unreadCount: number;
   }> {
-    const res = await fetch('/api/notifications/read', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(notificationId ? { notificationId } : {}),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to mark notifications read');
+    const res = await tryBackendJson<{
+      notifications: ShiftNotification[];
+      unreadCount: number;
+    }>(
+      '/api/notifications/read',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(notificationId ? { notificationId } : {}),
+      },
+      'Failed to mark notifications read',
+    );
+    if (res.kind === 'ok') {
+      return {
+        notifications: res.data.notifications || [],
+        unreadCount: Number(res.data.unreadCount) || 0,
+      };
     }
-    return {
-      notifications: (data.notifications as ShiftNotification[]) || [],
-      unreadCount: Number(data.unreadCount) || 0,
-    };
+    return staticBackend.markNotificationsRead(
+      notificationId,
+      memorySessionToken,
+    );
   },
 
   async askSupportChatbot(payload: {
@@ -980,22 +1198,21 @@ export const apiService = {
     history: Array<{ role: 'user' | 'model'; text: string }>;
     lang: UILanguage;
   }): Promise<{ reply: string }> {
-    const res = await fetch('/api/support/chat', {
-      method: 'POST',
-      headers: authHeaders(),
-      credentials: 'include',
-      body: JSON.stringify(payload),
-    });
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) {
+    const res = await tryBackendJson<{ reply: string }>(
+      '/api/support/chat',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      },
+      'Failed to get support assistant reply',
+    );
+    if (res.kind === 'no_backend') {
       throw new Error(
         'AI Support Assistant requires the live backend server (unavailable on static GitHub Pages). Please use the WhatsApp group or leader contacts above.',
       );
     }
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to get support assistant reply');
-    }
-    return { reply: String(data.reply || '') };
+    return { reply: String(res.data.reply || '') };
   },
 };

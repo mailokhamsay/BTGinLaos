@@ -24,6 +24,7 @@ import {
   fetchSpreadsheetMetadata,
   googleWorkspaceSignIn,
   googleWorkspaceSignOut,
+  isWorkspaceAuthEnabled,
   listDriveFiles,
   syncScheduleToGoogleSheet,
 } from '../services/workspaceService.ts';
@@ -263,7 +264,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Sign out
                   </button>
                 </div>
-              ) : (
+              ) : isWorkspaceAuthEnabled() ? (
                 <button
                   type="button"
                   onClick={handleGoogleSignIn}
@@ -302,6 +303,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </span>
                   </div>
                 </button>
+              ) : (
+                <span className="rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600">
+                  Google OAuth disabled on static host (use Apps Script URL below)
+                </span>
               )}
             </div>
 
