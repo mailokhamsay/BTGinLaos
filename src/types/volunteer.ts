@@ -33,6 +33,7 @@ export interface VolunteerUser {
   languages: SpokenLanguages;
   preferredRole: VolunteerRole;
   participationMode?: ParticipationMode;
+  isMainAdmin?: boolean;
   createdAt: string;
   lastLoginAt?: string;
 }
@@ -172,7 +173,8 @@ export type ShiftNotificationAction =
   | 'participant_removed'
   | 'certificate_verified'
   | 'certificate_revoked'
-  | 'idea_added';
+  | 'idea_added'
+  | 'admin_security_alert';
 
 export interface ShiftNotification {
   id: string;

@@ -63,7 +63,13 @@ interface StaticStoreState {
   notifications: ShiftNotification[];
   claimedLeadCodeHash: string | null;
   claimedResetCodeHash: string | null;
+  adminMismatchAttempts?: Record<string, number>;
 }
+
+const ADMIN_CODE_SHA256 =
+  '3df1f5590f355470abe3da3ade88e1ca9bc2b24c24de1ebcf347a9ae2edfedd8';
+const MAIN_ADMIN_CODE_SHA256 =
+  'f8b0aca191af133e22752630bfd41e105049723d9ea053af32e16dc25287e8b3';
 
 class StaticApiError extends Error {
   code?: string;
@@ -105,6 +111,74 @@ function phoneLookupKey(raw: string): string {
   return digits;
 }
 
+function sha256FallbackHex(ascii: string): string {
+  const bytes = new TextEncoder().encode(ascii);
+  const words: number[] = [];
+  for (let i = 0; i < bytes.length; i += 1) {
+    words[i >> 2] = (words[i >> 2] || 0) | (bytes[i] << (24 - (i % 4) * 8));
+  }
+  const bitLen = bytes.length * 8;
+  words[bytes.length >> 2] =
+    (words[bytes.length >> 2] || 0) | (0x80 << (24 - (bytes.length % 4) * 8));
+  const paddedLen = (((bytes.length + 8) >> 6) + 1) << 4;
+  while (words.length < paddedLen) words.push(0);
+  words[paddedLen - 1] = bitLen;
+
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+    0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+    0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+    0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+  const H = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
+    0x1f83d9ab, 0x5be0cd19,
+  ];
+  const rotr = (n: number, x: number) => (x >>> n) | (x << (32 - n));
+
+  for (let i = 0; i < words.length; i += 16) {
+    const W = words.slice(i, i + 16);
+    for (let t = 16; t < 64; t += 1) {
+      const s0 = rotr(7, W[t - 15]) ^ rotr(18, W[t - 15]) ^ (W[t - 15] >>> 3);
+      const s1 = rotr(17, W[t - 2]) ^ rotr(19, W[t - 2]) ^ (W[t - 2] >>> 10);
+      W[t] = (W[t - 16] + s0 + W[t - 7] + s1) | 0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let t = 0; t < 64; t += 1) {
+      const S1 = rotr(6, e) ^ rotr(11, e) ^ rotr(25, e);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + K[t] + W[t]) | 0;
+      const S0 = rotr(2, a) ^ rotr(13, a) ^ rotr(22, a);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) | 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) | 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) | 0;
+    }
+    H[0] = (H[0] + a) | 0;
+    H[1] = (H[1] + b) | 0;
+    H[2] = (H[2] + c) | 0;
+    H[3] = (H[3] + d) | 0;
+    H[4] = (H[4] + e) | 0;
+    H[5] = (H[5] + f) | 0;
+    H[6] = (H[6] + g) | 0;
+    H[7] = (H[7] + h) | 0;
+  }
+  return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
 async function sha256Hex(input: string): Promise<string> {
   if (typeof crypto !== 'undefined' && crypto.subtle) {
     const encoded = new TextEncoder().encode(input);
@@ -113,14 +187,26 @@ async function sha256Hex(input: string): Promise<string> {
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
   }
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  for (let i = 0; i < input.length; i += 1) {
-    const c = input.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 0x01000193);
-    h2 = Math.imul(h2 ^ c, 0x85ebca6b);
-  }
-  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+  return sha256FallbackHex(input);
+}
+
+async function verifyAdminAccessCode(
+  inputCode?: string,
+): Promise<'main_admin' | 'admin' | null> {
+  if (typeof inputCode !== 'string' || !inputCode.trim()) return null;
+  const hash = await sha256Hex(inputCode.trim());
+  if (hash === MAIN_ADMIN_CODE_SHA256) return 'main_admin';
+  if (hash === ADMIN_CODE_SHA256) return 'admin';
+  return null;
+}
+
+function isMainAdminUser(user?: StoredStaticUser | null): boolean {
+  if (!user) return false;
+  return Boolean(
+    user.isMainAdmin ||
+      user.email?.toLowerCase() === ADMIN_EMAIL ||
+      phoneLookupKey(user.phone) === '02098007890',
+  );
 }
 
 async function hashSecret(secret: string): Promise<string> {
@@ -152,6 +238,7 @@ function createInitialState(): StaticStoreState {
     notifications: [],
     claimedLeadCodeHash: null,
     claimedResetCodeHash: null,
+    adminMismatchAttempts: {},
   };
 }
 
@@ -189,6 +276,11 @@ function loadStore(): StaticStoreState {
         typeof parsed.claimedResetCodeHash === 'string'
           ? parsed.claimedResetCodeHash
           : null,
+      adminMismatchAttempts:
+        parsed.adminMismatchAttempts &&
+        typeof parsed.adminMismatchAttempts === 'object'
+          ? parsed.adminMismatchAttempts
+          : {},
     };
   } catch {
     return fallback;
@@ -464,6 +556,9 @@ function isUserTargetedByNotification(
   user: StoredStaticUser,
   notif: ShiftNotification,
 ): boolean {
+  if (notif.action === 'admin_security_alert') {
+    return isMainAdminUser(user);
+  }
   if (user.preferredRole === 'Admin') return true;
   const userPhoneKey = phoneLookupKey(user.phone);
   const userNameLower = user.fullName.trim().toLowerCase();
@@ -513,10 +608,9 @@ function getNotificationsForViewer(
 
 export const staticBackend = {
   getLeadStatus() {
-    const store = loadStore();
     return {
-      leadCodeConfigured: Boolean(store.claimedLeadCodeHash),
-      hasEnvLeadCode: false,
+      leadCodeConfigured: true,
+      hasEnvLeadCode: true,
       adminEmail: ADMIN_EMAIL,
     };
   },
@@ -536,20 +630,19 @@ export const staticBackend = {
     tokenOverride?: string | null,
   ): Promise<{ ok: boolean; user?: VolunteerUser }> {
     const store = loadStore();
-    if (store.claimedLeadCodeHash) {
-      throw new StaticApiError('Coordinator access code is already configured.');
+    const matched = await verifyAdminAccessCode(accessCode);
+    if (!matched) {
+      throw new StaticApiError('Valid Coordinator / Admin Access Code is required.');
     }
-    if (typeof accessCode !== 'string' || accessCode.trim().length < 4) {
-      throw new StaticApiError('Access code must be at least 4 characters.');
-    }
-    store.claimedLeadCodeHash = await hashSecret(accessCode.trim());
     const user = getCurrentUserFromStore(store, tokenOverride);
     if (user) {
       user.preferredRole = 'Admin';
+      if (matched === 'main_admin') {
+        user.isMainAdmin = true;
+      }
       saveStore(store);
       return { ok: true, user: sanitizeUser(user) };
     }
-    saveStore(store);
     return { ok: true };
   },
 
@@ -617,26 +710,70 @@ export const staticBackend = {
       preferredRole === 'Fundraising'
         ? preferredRole
         : 'Volunteer';
+    let isMainAdmin = false;
 
-    if (preferredRole === 'Volunteer Lead' || preferredRole === 'Admin') {
-      if (!store.claimedLeadCodeHash) {
-        if (typeof leadAccessCode === 'string' && leadAccessCode.trim().length >= 4) {
-          store.claimedLeadCodeHash = await hashSecret(leadAccessCode.trim());
-          assignedRole = preferredRole;
-        } else {
+    if (preferredRole === 'Admin') {
+      const adminMatch = await verifyAdminAccessCode(leadAccessCode);
+      const isCoreTeam = participationMode === 'core_team';
+      if (isCoreTeam && adminMatch) {
+        assignedRole = 'Admin';
+        isMainAdmin =
+          adminMatch === 'main_admin' ||
+          (typeof email === 'string' &&
+            email.trim().toLowerCase() === ADMIN_EMAIL) ||
+          pKey === '02098007890';
+        if (store.adminMismatchAttempts) {
+          delete store.adminMismatchAttempts[pKey];
+        }
+      } else {
+        const attempts = store.adminMismatchAttempts || {};
+        const nextCount = (attempts[pKey] || 0) + 1;
+        attempts[pKey] = nextCount;
+        store.adminMismatchAttempts = attempts;
+
+        if (nextCount % 3 === 0) {
+          const mainAdminIds = store.users
+            .filter((u) => isMainAdminUser(u))
+            .map((u) => u.id);
+          const notif = recordCustomNotification(store, {
+            action: 'admin_security_alert',
+            volunteerName: fullName.trim(),
+            volunteerPhone: normalizePhone(phone),
+            volunteerRole: 'Admin',
+            summary: `Security Alert (${nextCount} failed Admin attempts): "${fullName.trim()}" (${normalizePhone(phone)}${email?.trim() ? `, ${email.trim()}` : ''}) did not match Admin requirements (Role: ${preferredRole}, Mode: ${participationMode || 'onsite'}).`,
+            targetTab: 'account',
+          });
+          notif.targetUserIds = Array.from(
+            new Set([...(notif.targetUserIds || []), ...mainAdminIds]),
+          );
+          notif.targetUserPhones = Array.from(
+            new Set([...(notif.targetUserPhones || []), '02098007890']),
+          );
+          notif.targetUserNames = Array.from(
+            new Set([...(notif.targetUserNames || []), 'mailo', 'mailo khamsay']),
+          );
+          saveStore(store);
           throw new StaticApiError(
-            'Please set a Coordinator/Admin Access Code (min 4 characters) to claim the first Lead/Admin account.',
-            { needsLeadSetup: true },
+            '3 mismatched Admin registration attempts detected. Main Admin (Mailo) has been notified.',
           );
         }
-      } else if (
+
+        saveStore(store);
+        throw new StaticApiError(
+          `Admin registration requires matching Preferred Role (Admin), Participation Mode (BTG Core Team), and the valid Coordinator / Admin Access Code (Attempt ${nextCount % 3}/3).`,
+        );
+      }
+    } else if (preferredRole === 'Volunteer Lead') {
+      const adminMatch = await verifyAdminAccessCode(leadAccessCode);
+      const storedMatch =
+        store.claimedLeadCodeHash &&
         typeof leadAccessCode === 'string' &&
-        (await verifySecret(leadAccessCode.trim(), store.claimedLeadCodeHash))
-      ) {
-        assignedRole = preferredRole;
+        (await verifySecret(leadAccessCode.trim(), store.claimedLeadCodeHash));
+      if (adminMatch || storedMatch) {
+        assignedRole = 'Volunteer Lead';
       } else {
         throw new StaticApiError(
-          'Invalid Coordinator Access Code. Register as Volunteer or enter the valid Admin/Lead code.',
+          'Invalid Coordinator Access Code. Register as Volunteer or enter the valid Coordinator / Admin Access Code.',
         );
       }
     }
@@ -659,6 +796,7 @@ export const staticBackend = {
       languages: validLang,
       preferredRole: assignedRole,
       participationMode: validMode,
+      isMainAdmin: isMainAdmin || undefined,
       createdAt: nowIso,
       lastLoginAt: nowIso,
       passwordHash: await hashSecret(password),
@@ -775,12 +913,18 @@ export const staticBackend = {
       : store.users.find((u) => phoneLookupKey(u.phone) === phoneKey);
 
     if (user && isLeadOrAdminRole(user.preferredRole)) {
-      if (!store.claimedLeadCodeHash) {
-        throw new StaticApiError(
-          'No Coordinator / Admin Access Code was set in this browser.',
-        );
-      }
-      if (!(await verifySecret(resetCode.trim(), store.claimedLeadCodeHash))) {
+      const adminMatch = await verifyAdminAccessCode(resetCode);
+      const storedMatch =
+        store.claimedLeadCodeHash &&
+        (await verifySecret(resetCode.trim(), store.claimedLeadCodeHash));
+      const validReset =
+        user.preferredRole === 'Admin'
+          ? Boolean(
+              adminMatch === 'admin' ||
+                (adminMatch === 'main_admin' && isMainAdminUser(user)),
+            )
+          : Boolean(adminMatch || storedMatch);
+      if (!validReset) {
         throw new StaticApiError(
           'Admin and Volunteer Lead accounts must be reset using your private Coordinator / Admin Access Code (not the shared volunteer reset code).',
         );
@@ -817,6 +961,7 @@ export const staticBackend = {
     store.users = [];
     store.claimedLeadCodeHash = null;
     store.claimedResetCodeHash = null;
+    store.adminMismatchAttempts = {};
     saveStore(store);
     saveStaticSessionToken(null);
   },
@@ -887,31 +1032,76 @@ export const staticBackend = {
       input.preferredRole === 'Fundraising'
     ) {
       user.preferredRole = input.preferredRole;
-    } else if (
-      input.preferredRole === 'Volunteer Lead' ||
-      input.preferredRole === 'Admin'
-    ) {
-      if (
-        user.email?.toLowerCase() === ADMIN_EMAIL &&
-        input.preferredRole === 'Admin'
-      ) {
-        user.preferredRole = 'Admin';
-      } else if (
+    } else if (input.preferredRole === 'Admin') {
+      if (user.preferredRole === 'Admin') {
+        // Already Admin
+      } else {
+        const adminMatch = await verifyAdminAccessCode(input.leadAccessCode);
+        const effectiveMode =
+          input.participationMode === 'onsite' ||
+          input.participationMode === 'online' ||
+          input.participationMode === 'core_team'
+            ? input.participationMode
+            : user.participationMode || 'onsite';
+        if (effectiveMode === 'core_team' && adminMatch) {
+          user.preferredRole = 'Admin';
+          if (adminMatch === 'main_admin' || isMainAdminUser(user)) {
+            user.isMainAdmin = true;
+          }
+        } else {
+          const pKey = phoneLookupKey(user.phone) || user.id;
+          const attempts = store.adminMismatchAttempts || {};
+          const nextCount = (attempts[pKey] || 0) + 1;
+          attempts[pKey] = nextCount;
+          store.adminMismatchAttempts = attempts;
+          if (nextCount % 3 === 0) {
+            const mainAdminIds = store.users
+              .filter((u) => isMainAdminUser(u))
+              .map((u) => u.id);
+            const notif = recordCustomNotification(store, {
+              action: 'admin_security_alert',
+              volunteerName: user.fullName,
+              volunteerPhone: user.phone,
+              volunteerRole: 'Admin',
+              summary: `Security Alert (${nextCount} failed Admin upgrade attempts): "${user.fullName}" (${user.phone}${user.email ? `, ${user.email}` : ''}) did not match Admin requirements.`,
+              targetTab: 'account',
+            });
+            notif.targetUserIds = Array.from(
+              new Set([...(notif.targetUserIds || []), ...mainAdminIds]),
+            );
+            notif.targetUserPhones = Array.from(
+              new Set([...(notif.targetUserPhones || []), '02098007890']),
+            );
+            notif.targetUserNames = Array.from(
+              new Set([...(notif.targetUserNames || []), 'mailo', 'mailo khamsay']),
+            );
+            saveStore(store);
+            throw new StaticApiError(
+              '3 mismatched Admin upgrade attempts detected. Main Admin (Mailo) has been notified.',
+            );
+          }
+          saveStore(store);
+          throw new StaticApiError(
+            `Admin role requires Participation Mode (BTG Core Team) and the valid Coordinator / Admin Access Code (Attempt ${nextCount % 3}/3).`,
+          );
+        }
+      }
+    } else if (input.preferredRole === 'Volunteer Lead') {
+      const adminMatch = await verifyAdminAccessCode(input.leadAccessCode);
+      const storedMatch =
         store.claimedLeadCodeHash &&
         typeof input.leadAccessCode === 'string' &&
-        (await verifySecret(input.leadAccessCode.trim(), store.claimedLeadCodeHash))
-      ) {
-        user.preferredRole = input.preferredRole;
-      } else if (
-        !store.claimedLeadCodeHash &&
-        typeof input.leadAccessCode === 'string' &&
-        input.leadAccessCode.trim().length >= 4
-      ) {
-        store.claimedLeadCodeHash = await hashSecret(input.leadAccessCode.trim());
-        user.preferredRole = input.preferredRole;
+        (await verifySecret(
+          input.leadAccessCode.trim(),
+          store.claimedLeadCodeHash,
+        ));
+      if (user.preferredRole === 'Volunteer Lead' || user.preferredRole === 'Admin') {
+        user.preferredRole = 'Volunteer Lead';
+      } else if (adminMatch || storedMatch) {
+        user.preferredRole = 'Volunteer Lead';
       } else {
         throw new StaticApiError(
-          'Valid Coordinator Access Code required for Lead/Admin role.',
+          'Valid Coordinator Access Code required for Lead role.',
         );
       }
     }

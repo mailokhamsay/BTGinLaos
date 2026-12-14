@@ -117,8 +117,54 @@ const resetAttemptTracker = new Map<
   string,
   { count: number; blockedUntil: number }
 >();
+const adminMismatchTracker = new Map<string, number>();
 const RESET_MAX_ATTEMPTS = 5;
 const RESET_BLOCK_MS = 15 * 60 * 1000;
+
+const ADMIN_CODE_SHA256 =
+  '3df1f5590f355470abe3da3ade88e1ca9bc2b24c24de1ebcf347a9ae2edfedd8';
+const MAIN_ADMIN_CODE_SHA256 =
+  'f8b0aca191af133e22752630bfd41e105049723d9ea053af32e16dc25287e8b3';
+
+function sha256HexSync(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function timingSafeHexEqual(aHex: string, bHex: string): boolean {
+  const a = Buffer.from(aHex, 'utf8');
+  const b = Buffer.from(bHex, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function verifyAdminAccessCode(
+  inputCode?: string,
+): 'main_admin' | 'admin' | null {
+  if (typeof inputCode !== 'string' || !inputCode.trim()) return null;
+  const trimmed = inputCode.trim();
+  const inputHash = sha256HexSync(trimmed);
+  const envMainHash = process.env.MAIN_ADMIN_CODE?.trim()
+    ? sha256HexSync(process.env.MAIN_ADMIN_CODE.trim())
+    : MAIN_ADMIN_CODE_SHA256;
+  if (timingSafeHexEqual(inputHash, envMainHash)) {
+    return 'main_admin';
+  }
+  const envAdminHash = process.env.ADMIN_ACCESS_CODE?.trim()
+    ? sha256HexSync(process.env.ADMIN_ACCESS_CODE.trim())
+    : ADMIN_CODE_SHA256;
+  if (timingSafeHexEqual(inputHash, envAdminHash)) {
+    return 'admin';
+  }
+  return null;
+}
+
+function isMainAdminUser(user?: StoredUser | null): boolean {
+  if (!user) return false;
+  return Boolean(
+    user.isMainAdmin ||
+      user.email?.toLowerCase() === ADMIN_EMAIL ||
+      phoneLookupKey(user.phone) === '02098007890',
+  );
+}
 
 function normalizePhone(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim();
@@ -641,6 +687,9 @@ function isUserTargetedByNotification(
   user: StoredUser,
   notif: ShiftNotification,
 ): boolean {
+  if (notif.action === 'admin_security_alert') {
+    return isMainAdminUser(user);
+  }
   if (user.preferredRole === 'Admin') return true;
   if (user.preferredRole === 'Volunteer Lead') {
     return (
@@ -664,10 +713,11 @@ function getNotificationsForViewer(user: StoredUser): {
 }
 
 function isLeadAccessConfigured(): boolean {
-  return Boolean(process.env.LEAD_ACCESS_CODE?.trim() || claimedLeadCodeHash);
+  return true;
 }
 
 function verifyLeadAccessCode(inputCode?: string): boolean {
+  if (verifyAdminAccessCode(inputCode)) return true;
   const envCode = process.env.LEAD_ACCESS_CODE?.trim();
   if (envCode) {
     if (!inputCode) return false;
@@ -680,6 +730,32 @@ function verifyLeadAccessCode(inputCode?: string): boolean {
     return verifySecret(inputCode.trim(), claimedLeadCodeHash);
   }
   return false;
+}
+
+function recordAdminMismatchAlert(params: {
+  fullName: string;
+  phone: string;
+  email?: string;
+  preferredRole?: string;
+  participationMode?: string;
+  attemptCount: number;
+}): void {
+  const mainAdminIds = Array.from(usersById.values())
+    .filter((u) => isMainAdminUser(u))
+    .map((u) => u.id);
+
+  const notif = recordCustomNotification({
+    action: 'admin_security_alert',
+    volunteerName: params.fullName || 'Unknown Applicant',
+    volunteerPhone: params.phone || '—',
+    volunteerRole: 'Admin',
+    summary: `Security Alert (${params.attemptCount} failed Admin attempts): "${params.fullName}" (${params.phone}${params.email ? `, ${params.email}` : ''}) did not match Admin requirements (Role: ${params.preferredRole || 'Admin'}, Mode: ${params.participationMode || 'onsite'}).`,
+    targetTab: 'account',
+  });
+  notif.targetUserIds = Array.from(new Set([...(notif.targetUserIds || []), ...mainAdminIds]));
+  notif.targetUserPhones = Array.from(new Set([...(notif.targetUserPhones || []), '02098007890']));
+  notif.targetUserNames = Array.from(new Set([...(notif.targetUserNames || []), 'mailo', 'mailo khamsay']));
+  saveStoreToDisk();
 }
 
 function isVolunteerResetCodeConfigured(): boolean {
@@ -825,24 +901,21 @@ async function createServer() {
     }
   });
 
-  // Claim / bootstrap first-run coordinator access code if not set in env
+  // Claim / verify coordinator access code (never allows unauthenticated open Admin takeover)
   app.post('/api/auth/claim-lead-code', (req: AuthedRequest, res: Response) => {
-    if (isLeadAccessConfigured()) {
-      res.status(409).json({
-        error: 'Coordinator access code is already configured.',
-      });
-      return;
-    }
     const { accessCode } = req.body as { accessCode?: string };
-    if (typeof accessCode !== 'string' || accessCode.trim().length < 4) {
-      res.status(400).json({
-        error: 'Access code must be at least 4 characters.',
+    const matched = verifyAdminAccessCode(accessCode);
+    if (!matched) {
+      res.status(403).json({
+        error: 'Valid Coordinator / Admin Access Code is required.',
       });
       return;
     }
-    claimedLeadCodeHash = hashSecret(accessCode.trim());
     if (req.authUser) {
       req.authUser.preferredRole = 'Admin';
+      if (matched === 'main_admin') {
+        req.authUser.isMainAdmin = true;
+      }
       saveStoreToDisk();
       res.json({
         ok: true,
@@ -850,11 +923,10 @@ async function createServer() {
       });
       return;
     }
-    saveStoreToDisk();
     res.json({ ok: true });
   });
 
-  // Register new volunteer
+  // Register new volunteer (Admin requires Role=Admin + Mode=core_team + Admin/Main Admin Code)
   app.post('/api/auth/register', (req: Request, res: Response) => {
     const {
       fullName,
@@ -905,26 +977,49 @@ async function createServer() {
       preferredRole === 'Fundraising'
         ? preferredRole
         : 'Volunteer';
+    let isMainAdmin = false;
 
-    if (preferredRole === 'Volunteer Lead' || preferredRole === 'Admin') {
-      if (!isLeadAccessConfigured()) {
-        if (typeof leadAccessCode === 'string' && leadAccessCode.trim().length >= 4) {
-          claimedLeadCodeHash = hashSecret(leadAccessCode.trim());
-          assignedRole = preferredRole;
-        } else {
+    if (preferredRole === 'Admin') {
+      const adminCodeMatch = verifyAdminAccessCode(leadAccessCode);
+      const isCoreTeam = participationMode === 'core_team';
+      if (isCoreTeam && adminCodeMatch) {
+        assignedRole = 'Admin';
+        isMainAdmin =
+          adminCodeMatch === 'main_admin' ||
+          (typeof email === 'string' && email.trim().toLowerCase() === ADMIN_EMAIL) ||
+          key === '02098007890';
+        adminMismatchTracker.delete(key);
+      } else {
+        const mismatchKey = key || req.ip || 'unknown';
+        const attemptCount = (adminMismatchTracker.get(mismatchKey) || 0) + 1;
+        adminMismatchTracker.set(mismatchKey, attemptCount);
+        if (attemptCount % 3 === 0) {
+          recordAdminMismatchAlert({
+            fullName: fullName.trim(),
+            phone: normalizePhone(phone),
+            email: typeof email === 'string' ? email.trim() : undefined,
+            preferredRole,
+            participationMode: participationMode || 'onsite',
+            attemptCount,
+          });
           res.status(403).json({
             error:
-              'Please set a Coordinator/Admin Access Code (min 4 characters) to claim the first Lead/Admin account.',
-            needsLeadSetup: true,
+              '3 mismatched Admin registration attempts detected. Main Admin (Mailo) has been notified.',
           });
           return;
         }
-      } else if (verifyLeadAccessCode(leadAccessCode)) {
-        assignedRole = preferredRole;
+        res.status(403).json({
+          error: `Admin registration requires matching Preferred Role (Admin), Participation Mode (BTG Core Team), and the valid Coordinator / Admin Access Code (Attempt ${attemptCount % 3}/3).`,
+        });
+        return;
+      }
+    } else if (preferredRole === 'Volunteer Lead') {
+      if (verifyLeadAccessCode(leadAccessCode)) {
+        assignedRole = 'Volunteer Lead';
       } else {
         res.status(403).json({
           error:
-            'Invalid Coordinator Access Code. Register as Volunteer or enter the valid Admin/Lead code.',
+            'Invalid Coordinator Access Code. Register as Volunteer or enter the valid Coordinator / Admin Access Code.',
         });
         return;
       }
@@ -948,6 +1043,7 @@ async function createServer() {
       languages: validLang,
       preferredRole: assignedRole,
       participationMode: validMode,
+      isMainAdmin: isMainAdmin || undefined,
       createdAt: nowIso,
       lastLoginAt: nowIso,
       passwordHash: hashSecret(password),
@@ -1112,14 +1208,16 @@ async function createServer() {
       : usersByPhone.get(phoneKey);
 
     if (user && isLeadOrAdminRole(user.preferredRole)) {
-      if (!isLeadAccessConfigured()) {
-        res.status(503).json({
-          error:
-            'No Coordinator / Admin Access Code is configured on this server. Sign in with Google or contact the system host.',
-        });
-        return;
-      }
-      if (!verifyLeadAccessCode(resetCode)) {
+      const adminCodeMatch = verifyAdminAccessCode(resetCode);
+      const validReset =
+        user.preferredRole === 'Admin'
+          ? Boolean(
+              adminCodeMatch === 'admin' ||
+                (adminCodeMatch === 'main_admin' && isMainAdminUser(user)),
+            )
+          : verifyLeadAccessCode(resetCode);
+
+      if (!validReset) {
         const nextCount = (tracker?.count || 0) + 1;
         resetAttemptTracker.set(rateKey, {
           count: nextCount,
@@ -1264,21 +1362,56 @@ async function createServer() {
       preferredRole === 'Fundraising'
     ) {
       user.preferredRole = preferredRole;
-    } else if (preferredRole === 'Volunteer Lead' || preferredRole === 'Admin') {
-      if (user.email?.toLowerCase() === ADMIN_EMAIL && preferredRole === 'Admin') {
-        user.preferredRole = 'Admin';
+    } else if (preferredRole === 'Admin') {
+      if (user.preferredRole === 'Admin') {
+        // Already Admin
+      } else {
+        const adminMatch = verifyAdminAccessCode(leadAccessCode);
+        const effectiveMode =
+          participationMode === 'onsite' ||
+          participationMode === 'online' ||
+          participationMode === 'core_team'
+            ? participationMode
+            : user.participationMode || 'onsite';
+        if (effectiveMode === 'core_team' && adminMatch) {
+          user.preferredRole = 'Admin';
+          if (adminMatch === 'main_admin' || isMainAdminUser(user)) {
+            user.isMainAdmin = true;
+          }
+          adminMismatchTracker.delete(phoneLookupKey(user.phone) || user.id);
+        } else {
+          const mismatchKey = phoneLookupKey(user.phone) || user.id;
+          const attemptCount = (adminMismatchTracker.get(mismatchKey) || 0) + 1;
+          adminMismatchTracker.set(mismatchKey, attemptCount);
+          if (attemptCount % 3 === 0) {
+            recordAdminMismatchAlert({
+              fullName: user.fullName,
+              phone: user.phone,
+              email: user.email,
+              preferredRole,
+              participationMode: effectiveMode,
+              attemptCount,
+            });
+            res.status(403).json({
+              error:
+                '3 mismatched Admin upgrade attempts detected. Main Admin (Mailo) has been notified.',
+            });
+            return;
+          }
+          res.status(403).json({
+            error: `Admin role requires Participation Mode (BTG Core Team) and the valid Coordinator / Admin Access Code (Attempt ${attemptCount % 3}/3).`,
+          });
+          return;
+        }
+      }
+    } else if (preferredRole === 'Volunteer Lead') {
+      if (user.preferredRole === 'Volunteer Lead' || user.preferredRole === 'Admin') {
+        user.preferredRole = 'Volunteer Lead';
       } else if (verifyLeadAccessCode(leadAccessCode)) {
-        user.preferredRole = preferredRole;
-      } else if (
-        !isLeadAccessConfigured() &&
-        typeof leadAccessCode === 'string' &&
-        leadAccessCode.trim().length >= 4
-      ) {
-        claimedLeadCodeHash = hashSecret(leadAccessCode.trim());
-        user.preferredRole = preferredRole;
+        user.preferredRole = 'Volunteer Lead';
       } else {
         res.status(403).json({
-          error: 'Valid Coordinator Access Code required for Lead/Admin role.',
+          error: 'Valid Coordinator Access Code required for Lead role.',
         });
         return;
       }

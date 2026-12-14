@@ -1222,10 +1222,18 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         }
                         className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm font-mono-tabular text-[#0F2942] focus:border-orange-600 focus:outline-none"
                       />
-                      <p className="mt-1 text-xs text-slate-500">
-                        {resetRoleMode === 'lead'
-                          ? 'Use the private Coordinator / Admin Access Code created during setup (not the shared volunteer reset code).'
-                          : 'Need the team reset code? Ask Mailo or your Volunteer Lead in the WhatsApp group.'}
+                      <p className="mt-1 text-xs text-slate-600">
+                        {resetRoleMode === 'lead' ? (
+                          <>
+                            <span className="block font-medium text-amber-800">
+                              {lang === 'lo'
+                                ? 'ກະລຸນາຈື່ ແລະ ບັນທຶກ Coordinator / Admin Access Code ຂອງທ່ານໄວ້ ເພາະຈະຕ້ອງໃຊ້ເວລາທ່ານລືມລະຫັດຜ່ານ (ບໍ່ແມ່ນລະຫັດຣີເຊັດທີມອາສາ).'
+                                : 'Remember / note your Coordinator / Admin Access Code — it is required here whenever you forget your password (not the shared volunteer reset code).'}
+                            </span>
+                          </>
+                        ) : (
+                          'Need the team reset code? Ask Mailo or your Volunteer Lead in the WhatsApp group.'
+                        )}
                       </p>
                     </div>
 
@@ -1502,29 +1510,52 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               </div>
 
               {(preferredRole === 'Volunteer Lead' || preferredRole === 'Admin') && (
-                <div className="rounded-xl bg-orange-50/70 border border-orange-200 p-4">
-                  <label
-                    htmlFor="reg-lead-code"
-                    className="block text-xs font-semibold text-[#0F2942] mb-1"
-                  >
-                    {leadCodeConfigured
-                      ? 'Coordinator / Admin Access Code'
-                      : 'First-Run Setup: Create Coordinator / Admin Access Code (min 4 chars)'}
-                  </label>
-                  <input
-                    id="reg-lead-code"
-                    type="password"
-                    required
-                    minLength={4}
-                    value={leadAccessCode}
-                    onChange={(e) => setLeadAccessCode(e.target.value)}
-                    placeholder={
-                      leadCodeConfigured
-                        ? 'Enter coordinator access code'
-                        : 'Choose a coordinator code to claim Admin/Lead privileges'
-                    }
-                    className="w-full min-h-[42px] rounded-lg border border-orange-300 bg-white px-3 py-2 text-sm text-[#0F2942]"
-                  />
+                <div className="rounded-xl bg-orange-50/70 border border-orange-200 p-4 space-y-2.5">
+                  <div>
+                    <label
+                      htmlFor="reg-lead-code"
+                      className="block text-xs font-semibold text-[#0F2942] mb-1"
+                    >
+                      Coordinator / Admin Access Code
+                    </label>
+                    {preferredRole === 'Admin' && (
+                      <p className="text-xs text-slate-700 leading-relaxed mb-2">
+                        {lang === 'lo'
+                          ? 'ການລົງທະບຽນ Admin ຕ້ອງໃຫ້ຂໍ້ມູນທັງ 3 ຢ່າງກົງກັນ: ໜ້າທີ່ທີ່ສົນໃຈ (Admin), ຮູບແບບການເປັນອາສາ (BTG Core Team), ແລະ Coordinator / Admin Access Code. ຖ້າບໍ່ກົງກັນ 3 ຄັ້ງ, ລະບົບຈະສົ່ງແຈ້ງເຕືອນຫາ Main Admin (Mailo).'
+                          : 'Admin registration requires all 3 to match: Preferred Role (Admin), Participation Mode (BTG Core Team), and your Coordinator / Admin Access Code. After 3 mismatched attempts, a security notification is sent to Main Admin (Mailo).'}
+                      </p>
+                    )}
+                    <input
+                      id="reg-lead-code"
+                      type="password"
+                      required
+                      minLength={4}
+                      value={leadAccessCode}
+                      onChange={(e) => setLeadAccessCode(e.target.value)}
+                      placeholder="Enter Coordinator / Admin Access Code"
+                      className="w-full min-h-[42px] rounded-lg border border-orange-300 bg-white px-3 py-2 text-sm text-[#0F2942]"
+                    />
+                  </div>
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-950">
+                    {lang === 'lo' ? (
+                      <span>
+                        <strong>ໝາຍເຫດ:</strong> ກະລຸນາຈື່ ແລະ ບັນທຶກ{' '}
+                        <span className="font-semibold">
+                          Coordinator / Admin Access Code
+                        </span>{' '}
+                        ຂອງທ່ານໄວ້ ເພາະຈະຕ້ອງໃຊ້ເວລາທ່ານລືມລະຫັດຜ່ານ.
+                      </span>
+                    ) : (
+                      <span>
+                        <strong>Remember / Note:</strong> Please save your{' '}
+                        <span className="font-semibold">
+                          Coordinator / Admin Access Code
+                        </span>{' '}
+                        because it will be required if you ever forget your
+                        password.
+                      </span>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1638,11 +1669,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         <ConfirmDialog
           open={confirmStaticAuthResetOpen}
           title="Reset Browser Accounts & Setup?"
-          description="This clears local accounts and Coordinator / Team Reset codes stored in this browser so you can register a fresh Admin profile and create a new Coordinator Access Code. Your shift schedule will stay intact."
+          description="This clears local accounts and Team Reset codes stored in this browser so you can register again with your Coordinator / Admin Access Code. Your shift schedule will stay intact."
           confirmLabel="Reset Browser Setup"
           onConfirm={() => {
             apiService.resetStaticBrowserAuth();
-            setLeadCodeConfigured(false);
+            setLeadCodeConfigured(true);
             setResetCodeConfigured(false);
             setResetCodeInput('');
             setLeadAccessCode('');
@@ -1652,7 +1683,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             setAuthMode('register');
             setPreferredRole('Admin');
             setSuccessMsg(
-              'Browser setup reset. You can now create your Admin account and new Coordinator Access Code below.',
+              'Browser accounts reset. You can now register again with your Coordinator / Admin Access Code below.',
             );
           }}
           onCancel={() => setConfirmStaticAuthResetOpen(false)}
@@ -1892,18 +1923,32 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
             {(editRole === 'Volunteer Lead' || editRole === 'Admin') &&
               !isLead && (
-                <div>
-                  <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                    Coordinator / Admin Access Code
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    value={editLeadCode}
-                    onChange={(e) => setEditLeadCode(e.target.value)}
-                    placeholder="Enter coordinator access code"
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
+                <div className="sm:col-span-2 rounded-xl bg-orange-50/70 border border-orange-200 p-4 space-y-2">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+                      Coordinator / Admin Access Code
+                    </label>
+                    {editRole === 'Admin' && (
+                      <p className="text-xs text-slate-700 leading-relaxed mb-2">
+                        {lang === 'lo'
+                          ? 'ການປ່ຽນເປັນ Admin ຕ້ອງໃຫ້ຂໍ້ມູນທັງ 3 ຢ່າງກົງກັນ: ໜ້າທີ່ທີ່ສົນໃຈ (Admin), ຮູບແບບການເປັນອາສາ (BTG Core Team), ແລະ Coordinator / Admin Access Code. ຖ້າບໍ່ກົງກັນ 3 ຄັ້ງ, ລະບົບຈະແຈ້ງເຕືອນ Main Admin (Mailo).'
+                          : 'Upgrading to Admin requires all 3 to match: Preferred Role (Admin), Participation Mode (BTG Core Team), and the Coordinator / Admin Access Code. After 3 mismatched attempts, Main Admin (Mailo) is notified.'}
+                      </p>
+                    )}
+                    <input
+                      type="password"
+                      required
+                      value={editLeadCode}
+                      onChange={(e) => setEditLeadCode(e.target.value)}
+                      placeholder="Enter Coordinator / Admin Access Code"
+                      className="w-full min-h-[42px] rounded-lg border border-orange-300 bg-white px-3 py-2 text-sm text-[#0F2942]"
+                    />
+                  </div>
+                  <p className="text-xs text-amber-900">
+                    {lang === 'lo'
+                      ? 'ໝາຍເຫດ: ກະລຸນາຈື່ ແລະ ບັນທຶກ Coordinator / Admin Access Code ໄວ້ ເພາະຈະຕ້ອງໃຊ້ເວລາທ່ານລືມລະຫັດຜ່ານ.'
+                      : 'Remember / Note: Save your Coordinator / Admin Access Code — it will be used if you ever forget your password.'}
+                  </p>
                 </div>
               )}
 

@@ -660,6 +660,8 @@ export function getNotificationBadgeMeta(
       return { label: 'Certificate Reset', badgeClass: 'bg-amber-100 text-amber-900' };
     case 'idea_added':
       return { label: 'Activity Idea', badgeClass: 'bg-violet-100 text-violet-800' };
+    case 'admin_security_alert':
+      return { label: 'Security Alert', badgeClass: 'bg-rose-100 text-rose-800' };
     default:
       return { label: 'Update', badgeClass: 'bg-slate-100 text-slate-800' };
   }
