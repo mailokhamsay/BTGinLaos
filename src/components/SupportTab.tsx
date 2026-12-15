@@ -263,9 +263,11 @@ export const SupportTab: React.FC<SupportTabProps> = ({
           <h1 className="mt-1 text-2xl font-bold text-[#111111]">
             {copy.support.whatsappTitle}
           </h1>
-          <p className="mt-2 text-sm leading-relaxed text-neutral-700 max-w-xl">
-            {copy.support.whatsappDesc}
-          </p>
+          {currentUser && (
+            <p className="mt-2 text-sm leading-relaxed text-neutral-700 max-w-xl">
+              {copy.support.whatsappDesc}
+            </p>
+          )}
 
           <div className="mt-5 flex flex-wrap items-center gap-3">
             {currentUser && (
