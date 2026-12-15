@@ -8,13 +8,17 @@ import {
   Clock,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   Lock,
   MessageCircle,
   Plus,
   Printer,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   UserPlus,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -35,6 +39,7 @@ import {
   buildShiftLeadAndAdminWhatsAppLinks,
   exportVolunteerScheduleCsv,
   formatCycleLabel,
+  formatDateTimeWithYear,
   formatDateWithYear,
   getAvailableCycles,
   getAvailableYears,
@@ -155,6 +160,13 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const [langFilter, setLangFilter] = useState<'ALL' | SpokenLanguages>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | ShiftStatus>('ALL');
   const [modeFilter, setModeFilter] = useState<'ALL' | ParticipationMode>('ALL');
+  const [showFilters, setShowFilters] = useState(false);
+  const activeFilterCount =
+    (yearFilter !== 'ALL' ? 1 : 0) +
+    (cycleFilter !== 'ALL' ? 1 : 0) +
+    (modeFilter !== 'ALL' ? 1 : 0) +
+    (langFilter !== 'ALL' ? 1 : 0) +
+    (statusFilter !== 'ALL' ? 1 : 0);
   const [ideaDrafts, setIdeaDrafts] = useState<Record<string, string>>({});
   const [activeIdeaShiftId, setActiveIdeaShiftId] = useState<string | null>(null);
   const [busyShiftId, setBusyShiftId] = useState<string | null>(null);
@@ -349,13 +361,14 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         shift.leaders
           .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
           .join(', ') || (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin');
+      const formattedDate = formatDateWithYear(shift.date, lang);
       if (pendingAdminApproval) {
         setFeedback({
           type: 'ok',
           text:
             lang === 'lo'
-              ? `ສົ່ງຄຳຂໍເຂົ້າຮ່ວມຮອບ ${shift.date} (${shift.timeRange}) ແລ້ວ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳຮອບອາສາ (${leadList}) ແລ້ວ (ກຳລັງລໍຖ້າອະນຸມັດ).`
-              : `Request submitted for ${shift.date} (${shift.timeRange}) — notification sent to Admin & Shift Lead (${leadList}). Pending Admin approval (5/5 regular slots filled).`,
+              ? `ສົ່ງຄຳຂໍເຂົ້າຮ່ວມຮອບ ${formattedDate} (${shift.timeRange}) ແລ້ວ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳຮອບອາສາ (${leadList}) ແລ້ວ (ກຳລັງລໍຖ້າອະນຸມັດ).`
+              : `Request submitted for ${formattedDate} (${shift.timeRange}) — notification sent to Admin & Shift Lead (${leadList}). Pending Admin approval (5/5 regular slots filled).`,
           shift,
           action: 'joined',
           pendingAdminApproval: true,
@@ -365,8 +378,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           type: 'ok',
           text:
             lang === 'lo'
-              ? `ເຂົ້າຮ່ວມຮອບ ${shift.date} (${shift.timeRange}) ສຳເລັດ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳຮອບອາສາ (${leadList}) ແລ້ວ.`
-              : `Joined ${shift.date} (${shift.timeRange}) — ${getShiftActivitiesText(shift, 'en')}. Notification sent to Admin & Shift Lead (${leadList}).`,
+              ? `ເຂົ້າຮ່ວມຮອບ ${formattedDate} (${shift.timeRange}) ສຳເລັດ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳຮອບອາສາ (${leadList}) ແລ້ວ.`
+              : `Joined ${formattedDate} (${shift.timeRange}) — ${getShiftActivitiesText(shift, 'en')}. Notification sent to Admin & Shift Lead (${leadList}).`,
           shift,
           action: 'joined',
           pendingAdminApproval: false,
@@ -399,16 +412,17 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     setFeedback(null);
     try {
       await onDecideApproval(shift, participant.id, decision);
+      const formattedDate = formatDateWithYear(shift.date, lang);
       setFeedback({
         type: 'ok',
         text:
           lang === 'lo'
             ? decision === 'approve'
-              ? `ອະນຸມັດ ${getDisplayName(participant)} ເປັນອາສາເສີມໃນວັນທີ ${shift.date} (${shift.timeRange}) ແລ້ວ.`
-              : `ປະຕິເສດຄຳຂໍທີ່ນັ່ງເສີມຂອງ ${getDisplayName(participant)} ໃນວັນທີ ${shift.date} ແລ້ວ.`
+              ? `ອະນຸມັດ ${getDisplayName(participant)} ເປັນອາສາເສີມໃນວັນທີ ${formattedDate} (${shift.timeRange}) ແລ້ວ.`
+              : `ປະຕິເສດຄຳຂໍທີ່ນັ່ງເສີມຂອງ ${getDisplayName(participant)} ໃນວັນທີ ${formattedDate} ແລ້ວ.`
             : decision === 'approve'
-              ? `Approved ${getDisplayName(participant)} as an extra volunteer for ${shift.date} (${shift.timeRange}).`
-              : `Declined extra spot request for ${getDisplayName(participant)} on ${shift.date}.`,
+              ? `Approved ${getDisplayName(participant)} as an extra volunteer for ${formattedDate} (${shift.timeRange}).`
+              : `Declined extra spot request for ${getDisplayName(participant)} on ${formattedDate}.`,
       });
     } catch (err) {
       setFeedback({
@@ -435,16 +449,17 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     setFeedback(null);
     try {
       await onDecideCancelRequest(shift, participant.id, decision);
+      const formattedDate = formatDateWithYear(shift.date, lang);
       setFeedback({
         type: 'ok',
         text:
           lang === 'lo'
             ? decision === 'approve'
-              ? `ກວດສອບ ແລະ ອະນຸມັດການຍົກເລີກຂອງ ${getDisplayName(participant)} ໃນວັນທີ ${shift.date} (${shift.timeRange}) ແລ້ວ.`
-              : `ປະຕິເສດຄຳຂໍຍົກເລີກຂອງ ${getDisplayName(participant)} ໃນວັນທີ ${shift.date} ແລ້ວ. ອາສາຍັງຢູ່ໃນຕາຕະລາງ.`
+              ? `ກວດສອບ ແລະ ອະນຸມັດການຍົກເລີກຂອງ ${getDisplayName(participant)} ໃນວັນທີ ${formattedDate} (${shift.timeRange}) ແລ້ວ.`
+              : `ປະຕິເສດຄຳຂໍຍົກເລີກຂອງ ${getDisplayName(participant)} ໃນວັນທີ ${formattedDate} ແລ້ວ. ອາສາຍັງຢູ່ໃນຕາຕະລາງ.`
             : decision === 'approve'
-              ? `Verified & approved cancellation for ${getDisplayName(participant)} on ${shift.date} (${shift.timeRange}).`
-              : `Declined cancellation request for ${getDisplayName(participant)} on ${shift.date}. Volunteer remains scheduled.`,
+              ? `Verified & approved cancellation for ${getDisplayName(participant)} on ${formattedDate} (${shift.timeRange}).`
+              : `Declined cancellation request for ${getDisplayName(participant)} on ${formattedDate}. Volunteer remains scheduled.`,
       });
     } catch (err) {
       setFeedback({
@@ -490,13 +505,14 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         shift.leaders
           .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
           .join(', ') || (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin');
+      const formattedDate = formatDateWithYear(shift.date, lang);
       if (result && result.withdrewCancelRequest) {
         setFeedback({
           type: 'ok',
           text:
             lang === 'lo'
-              ? `ຖອນຄຳຂໍຍົກເລີກຮອບ ${shift.date} (${shift.timeRange}) ແລ້ວ — ທ່ານຍັງຢູ່ໃນຮອບອາສານີ້.`
-              : `Withdrew cancellation request for ${shift.date} (${shift.timeRange}) — you remain on this shift.`,
+              ? `ຖອນຄຳຂໍຍົກເລີກຮອບ ${formattedDate} (${shift.timeRange}) ແລ້ວ — ທ່ານຍັງຢູ່ໃນຮອບອາສານີ້.`
+              : `Withdrew cancellation request for ${formattedDate} (${shift.timeRange}) — you remain on this shift.`,
         });
       } else if (result && result.pendingCancelApproval) {
         setPendingCancelShift(null);
@@ -504,8 +520,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           type: 'ok',
           text:
             lang === 'lo'
-              ? `ສົ່ງຄຳຂໍຍົກເລີກຮອບ ${shift.date} (${shift.timeRange}) ແລ້ວ — ລໍຖ້າຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳຮອບອາສາ (${leadList}) ກວດສອບຜູ້ປ່ຽນແທນ ແລະ ອະນຸມັດ.`
-              : `Cancellation request submitted for ${shift.date} (${shift.timeRange}) — waiting for Admin or Shift Lead (${leadList}) to verify coverage & reason and approve.`,
+              ? `ສົ່ງຄຳຂໍຍົກເລີກຮອບ ${formattedDate} (${shift.timeRange}) ແລ້ວ — ລໍຖ້າຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳຮອບອາສາ (${leadList}) ກວດສອບຜູ້ປ່ຽນແທນ ແລະ ອະນຸມັດ.`
+              : `Cancellation request submitted for ${formattedDate} (${shift.timeRange}) — waiting for Admin or Shift Lead (${leadList}) to verify coverage & reason and approve.`,
           shift,
           action: 'canceled',
         });
@@ -515,8 +531,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           type: 'ok',
           text:
             lang === 'lo'
-              ? `ຍົກເລີກຮອບ ${shift.date} (${shift.timeRange}) ແລ້ວ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳຮອບອາສາ (${leadList}) ແລ້ວ.`
-              : `Canceled ${shift.date} (${shift.timeRange}) — notification sent to Admin & Shift Lead (${leadList}).`,
+              ? `ຍົກເລີກຮອບ ${formattedDate} (${shift.timeRange}) ແລ້ວ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳຮອບອາສາ (${leadList}) ແລ້ວ.`
+              : `Canceled ${formattedDate} (${shift.timeRange}) — notification sent to Admin & Shift Lead (${leadList}).`,
           shift,
           action: 'canceled',
         });
@@ -548,8 +564,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         type: 'ok',
         text:
           lang === 'lo'
-            ? `ເພີ່ມແນວຄວາມຄິດກິດຈະກຳໃນວັນທີ ${shift.date} ແລ້ວ.`
-            : `Added activity idea to ${shift.date}.`,
+            ? `ເພີ່ມແນວຄວາມຄິດກິດຈະກຳໃນວັນທີ ${formatDateWithYear(shift.date, lang)} ແລ້ວ.`
+            : `Added activity idea to ${formatDateWithYear(shift.date, lang)}.`,
       });
     } catch (err) {
       setFeedback({
@@ -802,16 +818,213 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     );
   };
 
+  const renderMobileCardActions = (shift: ShiftSlot) => {
+    const mySlot = getUserSlotInShift(shift);
+    const joined = Boolean(mySlot);
+    const isPendingAdmin =
+      getParticipantApprovalStatus(mySlot) === 'pending_admin';
+    const isPendingCancel =
+      mySlot?.cancelRequest?.status === 'pending_approval';
+    const locked = isShiftWithin72Hours(shift);
+    const withinOneWeek = isShiftWithinOneWeek(shift);
+    const cap = getShiftCapacityState(shift);
+    const isBusy = busyShiftId === shift.id;
+    const isFollowed = followedShiftIds.includes(shift.id);
+
+    const joinLabel = isExemptUser
+      ? copy.schedule.joinUnlimited
+      : cap.needsAdminApproval
+        ? copy.schedule.requestExtraSpot
+        : copy.schedule.joinShift;
+
+    return (
+      <div className="border-t border-neutral-200 pt-3 space-y-2.5">
+        {/* Status / Lock notices if applicable */}
+        {joined && isPendingAdmin && (
+          <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-1.5 text-xs font-semibold text-amber-950 text-center">
+            {copy.schedule.pendingApprovalBadge}
+          </div>
+        )}
+        {joined && isPendingCancel && (
+          <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-1.5 text-xs font-semibold text-amber-950 text-center">
+            {lang === 'lo'
+              ? 'ລໍຖ້າຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳອະນຸມັດຍົກເລີກ'
+              : 'Cancel Pending Lead/Admin Approval'}
+          </div>
+        )}
+        {locked && !isLead && (!joined || (!isPendingAdmin && !isPendingCancel)) && (
+          <div className="flex items-center justify-center gap-1.5 rounded-lg bg-[#FB5A0A]/8 border border-[#FB5A0A]/25 px-3 py-1.5 text-[11px] font-semibold text-[#FB5A0A]">
+            <Lock className="h-3.5 w-3.5 shrink-0" />
+            <span>{copy.schedule.lockedBadge}</span>
+          </div>
+        )}
+
+        {/* Secondary Actions Row (Follow / Add Idea / Edit) */}
+        <div className="flex flex-wrap items-center gap-2">
+          {onToggleFollowShift && (
+            <button
+              type="button"
+              onClick={() => onToggleFollowShift(shift.id)}
+              className={`min-h-[38px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                isFollowed
+                  ? 'border-[#FB5A0A]/40 bg-[#FB5A0A]/10 text-[#FB5A0A] hover:bg-[#FB5A0A]/20'
+                  : 'border-neutral-200 bg-[#FCFCFA] text-[#111111] hover:border-[#FB5A0A]/50'
+              }`}
+            >
+              <Bookmark
+                className={`h-3.5 w-3.5 ${
+                  isFollowed ? 'fill-[#FB5A0A] text-[#FB5A0A]' : 'text-neutral-500'
+                }`}
+              />
+              {isFollowed
+                ? lang === 'lo'
+                  ? 'ຕິດຕາມແລ້ວ'
+                  : 'Following'
+                : lang === 'lo'
+                  ? 'ຕິດຕາມ'
+                  : 'Follow'}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() =>
+              setActiveIdeaShiftId(
+                activeIdeaShiftId === shift.id ? null : shift.id,
+              )
+            }
+            className={`min-h-[38px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeIdeaShiftId === shift.id
+                ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A]'
+                : 'border-neutral-200 bg-[#FCFCFA] text-[#111111] hover:border-[#FB5A0A]/50'
+            }`}
+          >
+            <Plus className="h-3.5 w-3.5 text-[#FB5A0A]" />
+            {copy.schedule.addIdea}
+          </button>
+
+          {isLead && (
+            <button
+              type="button"
+              onClick={() => onOpenEditShift(shift)}
+              className="min-h-[38px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-3 py-1.5 text-xs font-semibold text-[#FB5A0A] hover:bg-[#FB5A0A]/20 whitespace-nowrap"
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+              {lang === 'lo' ? 'ແກ້ໄຂຮອບ' : 'Edit Shift'}
+            </button>
+          )}
+        </div>
+
+        {/* Primary Action Row */}
+        {joined ? (
+          isPendingAdmin ? (
+            (!locked || isLead) && (
+              <button
+                type="button"
+                onClick={() => handleLeave(shift)}
+                disabled={isBusy}
+                className="min-h-[42px] w-full inline-flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+              >
+                {lang === 'lo' ? 'ຖອນຄຳຂໍ' : 'Withdraw Request'}
+              </button>
+            )
+          ) : isPendingCancel ? (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  void handleLeave(shift, { withdrawCancelRequest: true })
+                }
+                disabled={isBusy}
+                className="min-h-[42px] w-full inline-flex items-center justify-center rounded-xl border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] disabled:opacity-50"
+              >
+                {lang === 'lo' ? 'ຖອນຄຳຂໍຍົກເລີກ' : 'Keep Shift'}
+              </button>
+              <a
+                href={buildEmergencyLeadWhatsAppLink(
+                  shift,
+                  currentUser?.fullName,
+                  lang,
+                )}
+                target="_blank"
+                rel="noreferrer"
+                className="min-h-[42px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#FB5A0A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
+              >
+                <MessageCircle className="h-4 w-4 shrink-0" />
+                {lang === 'lo' ? 'ສົ່ງຂໍ້ຄວາມຫາຜູ້ນຳ' : 'WhatsApp Lead'}
+              </a>
+            </div>
+          ) : withinOneWeek && !isLead ? (
+            <div className={locked ? 'grid grid-cols-2 gap-2' : ''}>
+              <button
+                type="button"
+                onClick={() => setPendingCancelShift(shift)}
+                disabled={isBusy}
+                className="min-h-[42px] w-full inline-flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+              >
+                {lang === 'lo'
+                  ? 'ຂໍຍົກເລີກ (< 7 ວັນ)'
+                  : 'Request Cancel (< 7d)'}
+              </button>
+              {locked && (
+                <a
+                  href={buildEmergencyLeadWhatsAppLink(
+                    shift,
+                    currentUser?.fullName,
+                    lang,
+                  )}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="min-h-[42px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#FB5A0A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
+                >
+                  <MessageCircle className="h-4 w-4 shrink-0" />
+                  {lang === 'lo' ? 'ສົ່ງຂໍ້ຄວາມຫາຜູ້ນຳ' : 'WhatsApp Lead'}
+                </a>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleLeave(shift)}
+              disabled={isBusy}
+              className="min-h-[42px] w-full inline-flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+            >
+              {copy.schedule.leaveShift}
+            </button>
+          )
+        ) : (
+          <button
+            type="button"
+            onClick={() => handleJoin(shift)}
+            disabled={isBusy}
+            className={`min-h-[42px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition-colors disabled:opacity-50 ${
+              !isExemptUser && cap.needsAdminApproval
+                ? 'border border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#111111] hover:bg-[#FB5A0A]/20'
+                : 'bg-[#FB5A0A] text-white hover:bg-[#E04D05]'
+            }`}
+          >
+            <UserPlus className="h-4 w-4" />
+            {joinLabel}
+          </button>
+        )}
+      </div>
+    );
+  };
+
   const volUnit = lang === 'lo' ? 'ອາສາ' : 'Vol';
 
   return (
     <div className="space-y-6">
       {/* Header & Category Toggle */}
-      <div className="rounded-2xl bg-white border border-neutral-200 p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="rounded-2xl bg-white border border-neutral-200 p-4 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
           <div>
-            <h1 className="text-xl font-bold text-[#111111]">{copy.schedule.title}</h1>
-            <p className="mt-1 text-sm text-neutral-700">{copy.schedule.subtitle}</p>
+            <h1 className="text-lg sm:text-xl font-bold text-[#FB5A0A]">
+              {copy.schedule.title}
+            </h1>
+            <p className="mt-1 text-xs sm:text-sm text-neutral-700">
+              {copy.schedule.subtitle}
+            </p>
             {!isLead && (
               <p className="mt-1 text-xs text-neutral-600">
                 {copy.schedule.phoneMaskedHint}
@@ -820,7 +1033,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           </div>
 
           {(isAdmin || isLead) && (
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               {/* Export Volunteer Schedule Buttons (Admin Only) */}
               {isAdmin && (
                 <>
@@ -828,7 +1041,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     type="button"
                     onClick={handleExportCsv}
                     disabled={filteredShifts.length === 0}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] disabled:opacity-50 whitespace-nowrap shrink-0"
+                    className="min-h-[38px] sm:min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
                     <Download className="h-3.5 w-3.5 text-[#FB5A0A]" />
                     {copy.schedule.exportCsvBtn}
@@ -838,7 +1051,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     type="button"
                     onClick={handlePrintSchedulePdf}
                     disabled={filteredShifts.length === 0}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] disabled:opacity-50 whitespace-nowrap shrink-0"
+                    className="min-h-[38px] sm:min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
                     <Printer className="h-3.5 w-3.5 text-[#FB5A0A]" />
                     {copy.schedule.exportPdfBtn}
@@ -850,7 +1063,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 <button
                   type="button"
                   onClick={onOpenCreateShift}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#111111] px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800 whitespace-nowrap shrink-0"
+                  className="min-h-[38px] sm:min-h-[40px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#111111] px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800 whitespace-nowrap shrink-0"
                 >
                   <Plus className="h-4 w-4" />
                   {lang === 'lo' ? 'ເພີ່ມຮອບອາສາໃໝ່' : 'Add New Shift'}
@@ -860,15 +1073,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           )}
         </div>
 
-        {/* Category Switcher + Year & Program Cycle Selector */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex flex-wrap items-center rounded-xl bg-neutral-100 p-1 border border-neutral-200">
+        {/* Category Switcher + Search + Hide/Show Filters Toggle */}
+        <div className="mt-4 flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="grid grid-cols-3 w-full sm:inline-flex sm:w-auto items-center rounded-xl bg-neutral-100 p-1 border border-neutral-200 gap-1 shrink-0">
             <button
               type="button"
               onClick={() => setCategory('activity')}
-              className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[38px] rounded-lg px-2 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold text-center leading-tight transition-colors ${
                 category === 'activity'
-                  ? 'bg-white text-[#111111] shadow-xs'
+                  ? 'bg-[#FB5A0A] text-white shadow-xs'
                   : 'text-neutral-600 hover:text-[#111111]'
               }`}
             >
@@ -877,9 +1090,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             <button
               type="button"
               onClick={() => setCategory('registration')}
-              className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[38px] rounded-lg px-2 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold text-center leading-tight transition-colors ${
                 category === 'registration'
-                  ? 'bg-white text-[#111111] shadow-xs'
+                  ? 'bg-[#FB5A0A] text-white shadow-xs'
                   : 'text-neutral-600 hover:text-[#111111]'
               }`}
             >
@@ -888,9 +1101,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             <button
               type="button"
               onClick={() => setCategory('online')}
-              className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[38px] rounded-lg px-2 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold text-center leading-tight transition-colors ${
                 category === 'online'
-                  ? 'bg-white text-[#111111] shadow-xs'
+                  ? 'bg-[#FB5A0A] text-white shadow-xs'
                   : 'text-neutral-600 hover:text-[#111111]'
               }`}
             >
@@ -898,91 +1111,166 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label={copy.common.yearFilterLabel}
-              value={yearFilter}
-              onChange={(e) => {
-                const v = e.target.value;
-                setYearFilter(v === 'ALL' ? 'ALL' : Number(v));
-                setCycleFilter('ALL');
-              }}
-              className="min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-            >
-              <option value="ALL">{copy.common.allYears}</option>
-              {availableYears.map((yr) => (
-                <option key={yr} value={yr}>
-                  {yr}
-                </option>
-              ))}
-            </select>
+          <div className="flex items-center gap-2 w-full lg:max-w-lg">
+            <div className="relative flex-1 min-w-0">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={copy.schedule.searchPlaceholder}
+                className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white pl-9 pr-8 py-2 text-xs sm:text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              />
+              {search.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label={lang === 'lo' ? 'ລ້າງການຄົ້ນຫາ' : 'Clear search'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
 
-            <select
-              aria-label={copy.common.cycleFilterLabel}
-              value={cycleFilter}
-              onChange={(e) => setCycleFilter(e.target.value)}
-              className="min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+            <button
+              type="button"
+              onClick={() => setShowFilters((prev) => !prev)}
+              aria-expanded={showFilters}
+              className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                showFilters || activeFilterCount > 0
+                  ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A]'
+                  : 'border-neutral-300 bg-white text-[#111111] hover:border-[#FB5A0A] hover:text-[#FB5A0A]'
+              }`}
             >
-              <option value="ALL">{copy.common.allCycles}</option>
-              {availableCycles.map((cycle) => (
-                <option key={cycle} value={cycle}>
-                  {formatCycleLabel(cycle, lang)}
-                </option>
-              ))}
-            </select>
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>
+                {showFilters
+                  ? lang === 'lo'
+                    ? 'ເຊື່ອງຕົວກັ່ນຕອງ'
+                    : 'Hide Filters'
+                  : lang === 'lo'
+                    ? 'ສະແດງຕົວກັ່ນຕອງ'
+                    : 'Filters'}
+              </span>
+              {activeFilterCount > 0 && (
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#FB5A0A] px-1 text-[10px] font-bold text-white">
+                  {activeFilterCount}
+                </span>
+              )}
+              {showFilters ? (
+                <EyeOff className="h-3.5 w-3.5" />
+              ) : (
+                <Eye className="h-3.5 w-3.5" />
+              )}
+            </button>
           </div>
         </div>
 
-        {/* Search & Filters */}
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="relative lg:col-span-2">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={copy.schedule.searchPlaceholder}
-              className="w-full min-h-[42px] rounded-lg border border-neutral-300 bg-white pl-9 pr-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-            />
+        {/* Collapsible Filters Panel (Year, Cycle, Mode, Language, Status) */}
+        {showFilters && (
+          <div className="mt-3 rounded-xl border border-neutral-200/80 bg-[#FCFCFA] p-2.5 sm:p-3 space-y-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+              <select
+                aria-label={copy.common.yearFilterLabel}
+                value={yearFilter}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setYearFilter(v === 'ALL' ? 'ALL' : Number(v));
+                  setCycleFilter('ALL');
+                }}
+                className="w-full min-w-0 min-h-[38px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              >
+                <option value="ALL">{copy.common.allYears}</option>
+                {availableYears.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label={copy.common.cycleFilterLabel}
+                value={cycleFilter}
+                onChange={(e) => setCycleFilter(e.target.value)}
+                className="w-full min-w-0 min-h-[38px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              >
+                <option value="ALL">{copy.common.allCycles}</option>
+                {availableCycles.map((cycle) => (
+                  <option key={cycle} value={cycle}>
+                    {formatCycleLabel(cycle, lang)}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label={
+                  lang === 'lo'
+                    ? 'ກັ່ນຕອງຕາມຮູບແບບການເຂົ້າຮ່ວມ'
+                    : 'Filter by participation mode'
+                }
+                value={modeFilter}
+                onChange={(e) =>
+                  setModeFilter(e.target.value as 'ALL' | ParticipationMode)
+                }
+                className="w-full min-w-0 min-h-[38px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              >
+                <option value="ALL">{copy.schedule.filterModeAll}</option>
+                <option value="onsite">{copy.schedule.modeOnsite}</option>
+                <option value="online">{copy.schedule.modeOnline}</option>
+              </select>
+
+              <select
+                aria-label={lang === 'lo' ? 'ກັ່ນຕອງຕາມພາສາ' : 'Filter by language'}
+                value={langFilter}
+                onChange={(e) =>
+                  setLangFilter(e.target.value as 'ALL' | SpokenLanguages)
+                }
+                className="w-full min-w-0 min-h-[38px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              >
+                <option value="ALL">{copy.schedule.filterLangAll}</option>
+                <option value="LA">{getSpokenLangLabel('LA', lang)}</option>
+                <option value="LA+EN">{getSpokenLangLabel('LA+EN', lang)}</option>
+                <option value="EN">{getSpokenLangLabel('EN', lang)}</option>
+              </select>
+
+              <select
+                aria-label={lang === 'lo' ? 'ກັ່ນຕອງຕາມສະຖານະ' : 'Filter by status'}
+                value={statusFilter}
+                onChange={(e) =>
+                  setStatusFilter(e.target.value as 'ALL' | ShiftStatus)
+                }
+                className="w-full min-w-0 col-span-2 sm:col-span-1 min-h-[38px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              >
+                <option value="ALL">{copy.schedule.filterStatusAll}</option>
+                <option value="Pending">{getStatusLabel('Pending', lang)}</option>
+                <option value="Complete">{getStatusLabel('Complete', lang)}</option>
+                <option value="Not show up">
+                  {getStatusLabel('Not show up', lang)}
+                </option>
+              </select>
+            </div>
+
+            {activeFilterCount > 0 && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setYearFilter('ALL');
+                    setCycleFilter('ALL');
+                    setModeFilter('ALL');
+                    setLangFilter('ALL');
+                    setStatusFilter('ALL');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-neutral-700 hover:border-[#FB5A0A] hover:text-[#FB5A0A] transition-colors"
+                >
+                  <X className="h-3 w-3" />
+                  {lang === 'lo' ? 'ລ້າງຕົວກັ່ນຕອງທັງໝົດ' : 'Reset Filters'}
+                </button>
+              </div>
+            )}
           </div>
-
-          <select
-            aria-label={
-              lang === 'lo' ? 'ກັ່ນຕອງຕາມຮູບແບບການເຂົ້າຮ່ວມ' : 'Filter by participation mode'
-            }
-            value={modeFilter}
-            onChange={(e) => setModeFilter(e.target.value as 'ALL' | ParticipationMode)}
-            className="min-h-[42px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-          >
-            <option value="ALL">{copy.schedule.filterModeAll}</option>
-            <option value="onsite">{copy.schedule.modeOnsite}</option>
-            <option value="online">{copy.schedule.modeOnline}</option>
-          </select>
-
-          <select
-            aria-label={lang === 'lo' ? 'ກັ່ນຕອງຕາມພາສາ' : 'Filter by language'}
-            value={langFilter}
-            onChange={(e) => setLangFilter(e.target.value as 'ALL' | SpokenLanguages)}
-            className="min-h-[42px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-          >
-            <option value="ALL">{copy.schedule.filterLangAll}</option>
-            <option value="LA">{getSpokenLangLabel('LA', lang)}</option>
-            <option value="LA+EN">{getSpokenLangLabel('LA+EN', lang)}</option>
-            <option value="EN">{getSpokenLangLabel('EN', lang)}</option>
-          </select>
-
-          <select
-            aria-label={lang === 'lo' ? 'ກັ່ນຕອງຕາມສະຖານະ' : 'Filter by status'}
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'ALL' | ShiftStatus)}
-            className="min-h-[42px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-          >
-            <option value="ALL">{copy.schedule.filterStatusAll}</option>
-            <option value="Pending">{getStatusLabel('Pending', lang)}</option>
-            <option value="Complete">{getStatusLabel('Complete', lang)}</option>
-            <option value="Not show up">{getStatusLabel('Not show up', lang)}</option>
-          </select>
-        </div>
+        )}
 
         {feedback && (
           <div
@@ -1109,7 +1397,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     </span>{' '}
                     <span className="text-neutral-600">
                       {!n.summary ? `(${n.volunteerPhone}) · ` : '· '}
-                      {n.shiftDate} ({n.shiftTimeRange}) —{' '}
+                      {formatDateWithYear(n.shiftDate, lang)} ({n.shiftTimeRange}) —{' '}
                       {n.shiftActivities.join(', ')}
                     </span>
                     <span className="ml-2 text-[11px] text-neutral-500">
@@ -1124,7 +1412,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="font-mono-tabular text-[11px] text-neutral-500">
-                      {new Date(n.createdAt).toLocaleString()}
+                      {formatDateTimeWithYear(n.createdAt, lang)}
                     </span>
                     {isUnread && onMarkNotificationsRead && (
                       <button
@@ -1184,8 +1472,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     </div>
                     <div className="text-neutral-700">
                       {lang === 'lo' ? 'ຮອບອາສາ:' : 'Shift:'}{' '}
-                      <span className="font-mono-tabular font-semibold text-[#111111]">
-                        {shift.date} ({shift.timeRange})
+                      <span className="font-semibold text-[#111111]">
+                        {formatDateWithYear(shift.date, lang)} ({shift.timeRange})
                       </span>{' '}
                       — {getShiftActivitiesText(shift, lang)} ·{' '}
                       <span className="font-semibold text-[#FB5A0A]">
@@ -1274,8 +1562,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   </span>
                   <div className="mt-0.5 text-neutral-600">
                     {lang === 'lo' ? 'ຮອບອາສາ:' : 'Shift:'}{' '}
-                    <span className="font-mono-tabular font-semibold text-[#111111]">
-                      {shift.date} ({shift.timeRange})
+                    <span className="font-semibold text-[#111111]">
+                      {formatDateWithYear(shift.date, lang)} ({shift.timeRange})
                     </span>{' '}
                     — {getShiftActivitiesText(shift, lang)}
                   </div>
@@ -1312,7 +1600,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           <div>
             <p className="text-sm font-bold text-[#111111]">
               {registrationBannerDate
-                ? `${formatDateWithYear(registrationBannerDate, lang)} (${registrationBannerDate})`
+                ? formatDateWithYear(registrationBannerDate, lang)
                 : copy.schedule.registrationTab}
             </p>
             <p className="text-xs text-neutral-700">
@@ -1380,11 +1668,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                           : 'hover:bg-[#FCFCFA]'
                       }`}
                     >
-                      <td className="px-4 py-3.5 font-mono-tabular font-semibold text-[#111111] whitespace-nowrap">
-                        <div>{shift.date}</div>
-                        <div className="mt-0.5 text-[11px] font-sans font-normal text-neutral-600">
-                          {formatDateWithYear(shift.date, lang)}
-                        </div>
+                      <td className="px-4 py-3.5 font-semibold text-[#111111] whitespace-nowrap">
+                        <div>{formatDateWithYear(shift.date, lang)}</div>
                         {!shift.isPrepWindow && (timing.isTomorrowOnPlan || timing.isUpcoming) && (
                           <div className="mt-1">
                             {timing.isTomorrowOnPlan ? (
@@ -1605,8 +1890,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                           <select
                             aria-label={
                               lang === 'lo'
-                                ? `ສະຖານະສຳລັບ ${shift.date}`
-                                : `Status for ${shift.date}`
+                                ? `ສະຖານະສຳລັບ ${formatDateWithYear(shift.date, lang)}`
+                                : `Status for ${formatDateWithYear(shift.date, lang)}`
                             }
                             value={shift.status}
                             onChange={(e) =>
@@ -1673,179 +1958,271 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               const localizedNotes = getShiftNotesText(shift, lang);
               const timing = getShiftPlanTimingMeta(shift, lang, nowMs);
               const isHighlighted = highlightedShiftId === shift.id;
+              const leadsDisplay =
+                shift.leaders
+                  .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
+                  .join(', ') || (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin');
               return (
                 <div
                   key={shift.id}
                   id={`shift-card-${shift.id}`}
-                  className={`rounded-2xl bg-white border p-4 space-y-3 transition-colors ${
+                  className={`rounded-2xl bg-white border p-4 sm:p-5 space-y-3.5 transition-colors ${
                     isHighlighted
                       ? 'border-[#FB5A0A] ring-2 ring-[#FB5A0A]/40 bg-[#FB5A0A]/5'
                       : 'border-neutral-200'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-600">
-                        {!shift.isPrepWindow && (timing.isTomorrowOnPlan || timing.isUpcoming) && (
-                          timing.isTomorrowOnPlan ? (
-                            <span className="inline-flex items-center rounded bg-[#FB5A0A] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                  {/* Card Header: Status / Countdown + Capacity */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {!shift.isPrepWindow &&
+                          (timing.isTomorrowOnPlan || timing.isUpcoming) &&
+                          (timing.isTomorrowOnPlan ? (
+                            <span className="inline-flex items-center rounded-md bg-[#FB5A0A] px-2 py-0.5 text-[10px] font-bold uppercase text-white">
                               {timing.badgeLabel}
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 rounded border border-[#FB5A0A]/50 bg-[#FB5A0A]/5 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold text-[#FB5A0A]">
-                              <Clock className="h-2.5 w-2.5" />
+                            <span className="inline-flex items-center gap-1 rounded-md border border-[#FB5A0A]/50 bg-[#FB5A0A]/5 px-2 py-0.5 text-[10px] font-mono-tabular font-bold text-[#FB5A0A]">
+                              <Clock className="h-3 w-3" />
                               {timing.badgeLabel}
                             </span>
-                          )
-                        )}
-                        <span className="font-mono-tabular font-semibold text-[#111111]">
-                          {formatDateWithYear(shift.date, lang)} ({shift.date})
+                          ))}
+                        <span
+                          className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                            shift.status === 'Complete'
+                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                              : shift.status === 'Not show up'
+                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                : 'bg-neutral-100 text-neutral-700 border border-neutral-200'
+                          }`}
+                        >
+                          {getStatusLabel(shift.status, lang)}
                         </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono-tabular">{shift.timeRange}</span>
                       </div>
-                      <h3 className="mt-1 text-base font-bold text-[#111111]">
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono-tabular text-xs font-bold text-[#111111]">
+                          {cap.regularCount}/{cap.standardLimit} {volUnit}
+                        </span>
+                        <span className="text-neutral-300" aria-hidden="true">
+                          |
+                        </span>
+                        {renderCapacityLabel(shift)}
+                      </div>
+                    </div>
+
+                    {/* Date, Time & Activity Title */}
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
+                        <span className="font-bold text-[#111111]">
+                          {formatDateWithYear(shift.date, lang)}
+                        </span>
+                        <span className="font-mono-tabular font-medium text-neutral-600">
+                          {shift.timeRange}
+                        </span>
+                      </div>
+
+                      <h3 className="mt-1 text-base font-bold text-[#111111] leading-snug">
                         {getShiftActivitiesText(shift, lang)}
                       </h3>
-                      {localizedRoleLabel && (
-                        <p className="mt-1 text-xs font-semibold text-[#FB5A0A]">
-                          {lang === 'lo' ? 'ໜ້າທີ່:' : 'Role:'} {localizedRoleLabel}
-                        </p>
+
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-600">
+                        <span>
+                          <span className="font-medium text-neutral-500">
+                            {lang === 'lo' ? 'ຜູ້ນຳ:' : 'Leads:'}{' '}
+                          </span>
+                          <span className="font-semibold text-[#111111]">
+                            {leadsDisplay}
+                          </span>
+                        </span>
+                        {localizedRoleLabel && (
+                          <span className="font-semibold text-[#FB5A0A]">
+                            {lang === 'lo' ? 'ໜ້າທີ່:' : 'Role:'}{' '}
+                            {localizedRoleLabel}
+                          </span>
+                        )}
+                      </div>
+
+                      {(cap.unlimitedCount > 0 ||
+                        cap.pendingApprovalCount > 0) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
+                          {cap.unlimitedCount > 0 && (
+                            <span className="rounded bg-neutral-100 px-1.5 py-0.5 font-medium text-neutral-700">
+                              +{cap.unlimitedCount}{' '}
+                              {lang === 'lo' ? 'ທີມຫຼັກ (∞)' : 'Lead/Core (∞)'}
+                            </span>
+                          )}
+                          {cap.pendingApprovalCount > 0 && (
+                            <span className="rounded bg-[#FB5A0A]/10 px-1.5 py-0.5 font-semibold text-[#FB5A0A]">
+                              +{cap.pendingApprovalCount}{' '}
+                              {lang === 'lo' ? 'ລໍຖ້າອະນຸມັດ' : 'pending Admin'}
+                            </span>
+                          )}
+                        </div>
                       )}
+
                       {localizedNotes && (
-                        <p className="mt-1 text-xs text-neutral-700 leading-relaxed">
+                        <p className="mt-1.5 text-xs text-neutral-600 leading-relaxed">
                           {localizedNotes}
                         </p>
                       )}
                     </div>
-                    <div className="text-right shrink-0">
-                      <span className="font-mono-tabular text-sm font-bold text-[#111111]">
-                        {cap.regularCount}/{cap.standardLimit} {volUnit}
+                  </div>
+
+                  {/* Volunteers Roster Box */}
+                  <div className="rounded-xl border border-neutral-200/80 bg-[#FCFCFA] overflow-hidden">
+                    <div className="flex items-center justify-between px-3 py-1.5 border-b border-neutral-200/70 bg-neutral-100/60 text-[11px] font-semibold text-neutral-600">
+                      <span>
+                        {lang === 'lo' ? 'ລາຍຊື່ອາສາສະໝັກ' : 'Volunteers'}
                       </span>
-                      {cap.unlimitedCount > 0 && (
-                        <div className="text-[11px] text-neutral-600">
-                          +{cap.unlimitedCount}{' '}
-                          {lang === 'lo' ? 'ທີມຫຼັກ (∞)' : 'Lead/Core (∞)'}
-                        </div>
-                      )}
-                      {cap.pendingApprovalCount > 0 && (
-                        <div className="text-[11px] font-semibold text-[#FB5A0A]">
-                          +{cap.pendingApprovalCount}{' '}
-                          {lang === 'lo' ? 'ລໍຖ້າອະນຸມັດ' : 'pending Admin'}
-                        </div>
-                      )}
-                      <div>{renderCapacityLabel(shift)}</div>
+                      <span className="font-mono-tabular text-[#111111]">
+                        {shift.participants.length}
+                      </span>
                     </div>
-                  </div>
 
-                  <div className="border-t border-neutral-200 pt-2.5 space-y-1.5 text-xs">
-                    {shift.participants.map((p) => {
-                      const mode = getParticipantMode(p, shift);
-                      const isPending =
-                        getParticipantApprovalStatus(p) === 'pending_admin';
-                      const modeLabel = getModeLabel(mode, lang);
-                      return (
-                        <div key={p.id} className="space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-medium text-[#111111]">
-                              {getDisplayName(p)}{' '}
-                              <span className="text-neutral-600">
-                                ({getRoleLabel(p.role, lang)} · {modeLabel} ·{' '}
-                                {getSpokenLangLabel(p.languages, lang)})
-                              </span>
-                              {isPending && (
-                                <span className="ml-1 inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950">
-                                  {lang === 'lo' ? 'ລໍຖ້າອະນຸມັດ' : 'Pending Admin'}
+                    {shift.participants.length === 0 ? (
+                      <p className="px-3 py-2.5 text-xs text-neutral-500">
+                        {lang === 'lo'
+                          ? 'ຍັງບໍ່ມີອາສາສະໝັກລົງທະບຽນ.'
+                          : 'No volunteers signed up yet.'}
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-neutral-200/70">
+                        {shift.participants.map((p) => {
+                          const mode = getParticipantMode(p, shift);
+                          const isPending =
+                            getParticipantApprovalStatus(p) === 'pending_admin';
+                          const modeLabel = getModeLabel(mode, lang);
+                          return (
+                            <div
+                              key={p.id}
+                              className="px-3 py-2 space-y-1.5 text-xs"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-semibold text-[#111111]">
+                                      {getDisplayName(p)}
+                                    </span>
+                                    {isPending && (
+                                      <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950">
+                                        {lang === 'lo'
+                                          ? 'ລໍຖ້າອະນຸມັດ'
+                                          : 'Pending Admin'}
+                                      </span>
+                                    )}
+                                    {p.cancelRequest?.status ===
+                                      'pending_approval' && (
+                                      <span className="inline-flex items-center rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-900">
+                                        {lang === 'lo'
+                                          ? 'ລໍຖ້າອະນຸມັດຍົກເລີກ'
+                                          : 'Cancel Pending'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="mt-0.5 text-[11px] text-neutral-600">
+                                    {getRoleLabel(p.role, lang)} · {modeLabel} ·{' '}
+                                    {getSpokenLangLabel(p.languages, lang)}
+                                  </p>
+                                </div>
+                                <span className="font-mono-tabular text-[11px] text-neutral-600 shrink-0 pt-0.5">
+                                  {p.phone}
                                 </span>
-                              )}
-                              {p.cancelRequest?.status === 'pending_approval' && (
-                                <span className="ml-1 inline-flex items-center rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-900">
-                                  {lang === 'lo' ? 'ລໍຖ້າອະນຸມັດຍົກເລີກ' : 'Cancel Pending'}
-                                </span>
-                              )}
-                            </span>
-                            <span className="font-mono-tabular text-neutral-600">
-                              {p.phone}
-                            </span>
-                          </div>
-                          {p.cancelRequest?.status === 'pending_approval' && (
-                            <div className="rounded bg-[#FCFCFA] border border-[#FB5A0A]/30 px-2 py-1 text-[10px] text-[#111111]">
-                              {lang === 'lo' ? 'ເຫດຜົນ:' : 'Reason:'}{' '}
-                              {p.cancelRequest.reason} ·{' '}
-                              {lang === 'lo' ? 'ຜູ້ແທນ:' : 'Cover:'}{' '}
-                              {p.cancelRequest.coverVolunteer}
-                            </div>
-                          )}
-                          {p.cancelRequest?.status === 'pending_approval' &&
-                            isLead &&
-                            onDecideCancelRequest && (
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={busyShiftId === shift.id}
-                                  onClick={() =>
-                                    void handleCancelDecision(shift, p, 'approve')
-                                  }
-                                  className="rounded bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white"
-                                >
-                                  {lang === 'lo' ? 'ອະນຸມັດຍົກເລີກ' : 'Approve Cancel'}
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={busyShiftId === shift.id}
-                                  onClick={() =>
-                                    void handleCancelDecision(shift, p, 'decline')
-                                  }
-                                  className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-800"
-                                >
-                                  {copy.common.decline}
-                                </button>
                               </div>
-                            )}
-                          {isPending && isAdmin && onDecideApproval && (
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={busyShiftId === shift.id}
-                                onClick={() =>
-                                  handleApprovalDecision(shift, p, 'approve')
-                                }
-                                className="rounded bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white"
-                              >
-                                {copy.common.approve}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyShiftId === shift.id}
-                                onClick={() =>
-                                  handleApprovalDecision(shift, p, 'decline')
-                                }
-                                className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-800"
-                              >
-                                {copy.common.decline}
-                              </button>
+
+                              {p.cancelRequest?.status ===
+                                'pending_approval' && (
+                                <div className="rounded-lg bg-white border border-[#FB5A0A]/30 px-2.5 py-1.5 text-[11px] text-[#111111]">
+                                  <span className="font-semibold">
+                                    {lang === 'lo' ? 'ເຫດຜົນ:' : 'Reason:'}
+                                  </span>{' '}
+                                  {p.cancelRequest.reason} ·{' '}
+                                  <span className="font-semibold">
+                                    {lang === 'lo' ? 'ຜູ້ແທນ:' : 'Cover:'}
+                                  </span>{' '}
+                                  {p.cancelRequest.coverVolunteer}
+                                </div>
+                              )}
+
+                              {p.cancelRequest?.status === 'pending_approval' &&
+                                isLead &&
+                                onDecideCancelRequest && (
+                                  <div className="flex items-center gap-1.5 pt-0.5">
+                                    <button
+                                      type="button"
+                                      disabled={busyShiftId === shift.id}
+                                      onClick={() =>
+                                        void handleCancelDecision(
+                                          shift,
+                                          p,
+                                          'approve',
+                                        )
+                                      }
+                                      className="min-h-[30px] rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white"
+                                    >
+                                      {lang === 'lo'
+                                        ? 'ອະນຸມັດຍົກເລີກ'
+                                        : 'Approve Cancel'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyShiftId === shift.id}
+                                      onClick={() =>
+                                        void handleCancelDecision(
+                                          shift,
+                                          p,
+                                          'decline',
+                                        )
+                                      }
+                                      className="min-h-[30px] rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-800"
+                                    >
+                                      {copy.common.decline}
+                                    </button>
+                                  </div>
+                                )}
+
+                              {isPending && isAdmin && onDecideApproval && (
+                                <div className="flex items-center gap-1.5 pt-0.5">
+                                  <button
+                                    type="button"
+                                    disabled={busyShiftId === shift.id}
+                                    onClick={() =>
+                                      handleApprovalDecision(
+                                        shift,
+                                        p,
+                                        'approve',
+                                      )
+                                    }
+                                    className="min-h-[30px] rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white"
+                                  >
+                                    {copy.common.approve}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busyShiftId === shift.id}
+                                    onClick={() =>
+                                      handleApprovalDecision(
+                                        shift,
+                                        p,
+                                        'decline',
+                                      )
+                                    }
+                                    className="min-h-[30px] rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-800"
+                                  >
+                                    {copy.common.decline}
+                                  </button>
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200 pt-3">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setActiveIdeaShiftId(
-                          activeIdeaShiftId === shift.id ? null : shift.id,
-                        )
-                      }
-                      className="min-h-[38px] inline-flex items-center gap-1 text-xs font-medium text-[#FB5A0A]"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      {copy.schedule.addIdea}
-                    </button>
-                    <div>{renderActionCell(shift)}</div>
-                  </div>
+                  {/* Organized Two-Tier Action Footer */}
+                  {renderMobileCardActions(shift)}
 
                   {activeIdeaShiftId === shift.id && (
                     <div className="flex items-center gap-2 pt-1">
@@ -1863,12 +2240,12 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                             ? 'ສະເໜີແນວຄວາມຄິດກິດຈະກຳ...'
                             : 'Suggest an activity idea...'
                         }
-                        className="flex-1 min-h-[40px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs text-[#111111]"
+                        className="flex-1 min-h-[40px] rounded-xl border border-neutral-300 px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                       />
                       <button
                         type="button"
                         onClick={() => handleSubmitIdea(shift)}
-                        className="min-h-[40px] rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-3.5 py-1.5 text-xs font-semibold text-white"
+                        className="min-h-[40px] rounded-xl bg-[#FB5A0A] hover:bg-[#E04D05] px-4 py-1.5 text-xs font-semibold text-white"
                       >
                         {copy.common.save}
                       </button>
@@ -1926,9 +2303,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           <tbody className="divide-y divide-neutral-300">
             {filteredShifts.map((shift) => (
               <tr key={`print-${shift.id}`} className="align-top">
-                <td className="py-2 px-2 font-mono-tabular whitespace-nowrap">
-                  <div className="font-semibold">{shift.date}</div>
-                  <div className="text-[10px] text-neutral-700">
+                <td className="py-2 px-2 whitespace-nowrap">
+                  <div className="font-semibold">
                     {formatDateWithYear(shift.date, lang)}
                   </div>
                 </td>
@@ -1981,8 +2357,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         description={
           pendingJoinShift
             ? lang === 'lo'
-              ? `ກະລຸນາກວດສອບໃຫ້ແນ່ໃຈວ່າທ່ານສາມາດມາຮ່ວມໄດ້ໃນວັນທີ ${formatDateWithYear(pendingJoinShift.date, 'lo')} (${pendingJoinShift.date}, ${pendingJoinShift.timeRange}) ສຳລັບກິດຈະກຳ: ${getShiftActivitiesText(pendingJoinShift, 'lo')}.`
-              : `Please make sure you can come on ${formatDateWithYear(pendingJoinShift.date, 'en')} (${pendingJoinShift.date}, ${pendingJoinShift.timeRange}) for ${getShiftActivitiesText(pendingJoinShift, 'en')}.`
+              ? `ກະລຸນາກວດສອບໃຫ້ແນ່ໃຈວ່າທ່ານສາມາດມາຮ່ວມໄດ້ໃນວັນທີ ${formatDateWithYear(pendingJoinShift.date, 'lo')} (${pendingJoinShift.timeRange}) ສຳລັບກິດຈະກຳ: ${getShiftActivitiesText(pendingJoinShift, 'lo')}.`
+              : `Please make sure you can come on ${formatDateWithYear(pendingJoinShift.date, 'en')} (${pendingJoinShift.timeRange}) for ${getShiftActivitiesText(pendingJoinShift, 'en')}.`
             : ''
         }
         details={

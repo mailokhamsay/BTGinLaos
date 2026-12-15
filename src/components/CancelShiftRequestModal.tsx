@@ -90,8 +90,8 @@ export const CancelShiftRequestModal: React.FC<CancelShiftRequestModalProps> = (
                   : 'Request Shift Cancellation (< 1 Week Notice)'}
               </h2>
               <p className="mt-0.5 text-xs text-neutral-700">
-                <span className="font-mono-tabular font-semibold text-[#111111]">
-                  {formatDateWithYear(shift.date, lang)} ({shift.date}) · {shift.timeRange}
+                <span className="font-semibold text-[#111111]">
+                  {formatDateWithYear(shift.date, lang)} · {shift.timeRange}
                 </span>{' '}
                 — {getShiftActivitiesText(shift, lang)}
               </p>

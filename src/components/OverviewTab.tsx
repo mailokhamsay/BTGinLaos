@@ -29,8 +29,6 @@ import {
   aggregateVolunteerCertificates,
   formatCycleLabel,
   formatDateWithYear,
-  formatMonthShort,
-  formatWeekdayShort,
   getAvailableCycles,
   getAvailableYears,
   getDisplayName,
@@ -147,6 +145,14 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   );
   const [cycleFilter, setCycleFilter] = useState<'ALL' | string>('ALL');
 
+  useEffect(() => {
+    if (!isAdmin) {
+      setShowFilterBar(false);
+      setYearFilter('ALL');
+      setCycleFilter('ALL');
+    }
+  }, [isAdmin]);
+
   const scopedShifts = useMemo(() => {
     return shifts.filter((s) => {
       if (yearFilter !== 'ALL' && getShiftYear(s) !== yearFilter) return false;
@@ -155,8 +161,14 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     });
   }, [shifts, yearFilter, cycleFilter]);
 
-  const [calendarScope, setCalendarScope] = useState<'project' | 'prep'>('project');
+  const [calendarScope, setCalendarScope] = useState<'week' | 'prep' | 'project'>('week');
+  const [weekOffset, setWeekOffset] = useState(0);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
+
+  useEffect(() => {
+    setWeekOffset(0);
+  }, [yearFilter, cycleFilter]);
+  const [showCalendarShiftList, setShowCalendarShiftList] = useState(false);
   const [draggedShiftId, setDraggedShiftId] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [calendarBusy, setCalendarBusy] = useState(false);
@@ -363,17 +375,41 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     return Array.from(set).sort();
   }, [activityShifts]);
 
-  const visibleDates = calendarScope === 'project' ? projectDates : prepDates;
+  const weekDates = useMemo(() => {
+    const addDaysIso = (isoDate: string, days: number): string => {
+      const [y, m, d] = isoDate.split('-').map(Number);
+      const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + days));
+      return dt.toISOString().slice(0, 10);
+    };
+    const upcomingDate = projectDates.find((d) => d >= todayLaos);
+    const anchorDate = upcomingDate || projectDates[0] || todayLaos;
+    const startDate = addDaysIso(anchorDate, weekOffset * 7);
+    return Array.from({ length: 7 }, (_, idx) => addDaysIso(startDate, idx));
+  }, [projectDates, todayLaos, weekOffset]);
+
+  const visibleDates =
+    calendarScope === 'week'
+      ? weekDates
+      : calendarScope === 'project'
+        ? projectDates
+        : prepDates;
   const activeSelectedDate =
     selectedDate && visibleDates.includes(selectedDate) ? selectedDate : null;
 
   const filteredCalendarShifts = useMemo(() => {
-    const base = activityShifts.filter((s) =>
-      calendarScope === 'project' ? !s.isPrepWindow : Boolean(s.isPrepWindow),
-    );
+    const base =
+      calendarScope === 'week'
+        ? activityShifts.filter(
+            (s) => !s.isPrepWindow && weekDates.includes(s.date),
+          )
+        : activityShifts.filter((s) =>
+            calendarScope === 'project'
+              ? !s.isPrepWindow
+              : Boolean(s.isPrepWindow),
+          );
     if (!activeSelectedDate) return base;
     return base.filter((s) => s.date === activeSelectedDate);
-  }, [activityShifts, calendarScope, activeSelectedDate]);
+  }, [activityShifts, calendarScope, weekDates, activeSelectedDate]);
 
   const handleConfirmDeleteCalendarShift = async () => {
     if (!pendingDeleteShift || !onDeleteCalendarShift) return;
@@ -464,35 +500,37 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               : 'Join us in bringing joy, comfort, and smiles to young patients at Mahosot Hospital with Bridge the Gap in Laos, running in January 2027.'}
           </p>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {(yearFilter !== 'ALL' || cycleFilter !== 'ALL') && (
-              <span className="rounded bg-[#FB5A0A]/10 border border-[#FB5A0A]/30 px-1.5 py-0.5 text-[10px] font-semibold text-[#111111]">
-                {yearFilter !== 'ALL' ? yearFilter : copy.common.allYears} ·{' '}
-                {cycleFilter !== 'ALL'
-                  ? formatCycleLabel(cycleFilter, lang)
-                  : copy.common.allCycles}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowFilterBar((prev) => !prev)}
-              aria-expanded={showFilterBar}
-              className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-[#FCFCFA] px-2 py-1 text-[11px] font-medium text-neutral-600 hover:border-[#FB5A0A] hover:text-[#FB5A0A] transition-colors whitespace-nowrap"
-            >
-              <CalendarIcon className="h-3 w-3 text-[#FB5A0A]" />
-              <span>
-                {lang === 'lo' ? 'ປີ / ຮອບ' : 'Year / Cycle'}
-              </span>
-              {showFilterBar ? (
-                <EyeOff className="h-3 w-3" />
-              ) : (
-                <Eye className="h-3 w-3" />
+          {isAdmin && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {(yearFilter !== 'ALL' || cycleFilter !== 'ALL') && (
+                <span className="rounded bg-[#FB5A0A]/10 border border-[#FB5A0A]/30 px-1.5 py-0.5 text-[10px] font-semibold text-[#111111]">
+                  {yearFilter !== 'ALL' ? yearFilter : copy.common.allYears} ·{' '}
+                  {cycleFilter !== 'ALL'
+                    ? formatCycleLabel(cycleFilter, lang)
+                    : copy.common.allCycles}
+                </span>
               )}
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => setShowFilterBar((prev) => !prev)}
+                aria-expanded={showFilterBar}
+                className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-[#FCFCFA] px-2 py-1 text-[11px] font-medium text-neutral-600 hover:border-[#FB5A0A] hover:text-[#FB5A0A] transition-colors whitespace-nowrap"
+              >
+                <CalendarIcon className="h-3 w-3 text-[#FB5A0A]" />
+                <span>
+                  {lang === 'lo' ? 'ປີ / ຮອບ' : 'Year / Cycle'}
+                </span>
+                {showFilterBar ? (
+                  <EyeOff className="h-3 w-3" />
+                ) : (
+                  <Eye className="h-3 w-3" />
+                )}
+              </button>
+            </div>
+          )}
         </div>
 
-        {showFilterBar && (
+        {isAdmin && showFilterBar && (
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-neutral-100 pt-2">
             <label className="flex items-center gap-1.5 text-[11px] font-medium text-neutral-600">
               <span>{copy.common.yearFilterLabel}</span>
@@ -539,6 +577,43 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         )}
       </div>
 
+      {/* Compact KPI Summary Bar (Directly below Year / Cycle) */}
+      <div className="rounded-2xl bg-white border border-neutral-200 px-5 py-4 grid grid-cols-2 sm:grid-cols-4 gap-4 items-center">
+        <div>
+          <p className="text-xs font-bold text-neutral-700">{copy.banner.slotsFilled}</p>
+          <p className="mt-0.5 font-mono-tabular text-2xl font-extrabold text-[#111111]">
+            {totalStats.filled}
+          </p>
+        </div>
+        <div>
+          <p className="text-xs font-bold text-neutral-700">{copy.banner.slotsNeeded}</p>
+          <p className="mt-0.5 font-mono-tabular text-2xl font-extrabold text-[#FB5A0A]">
+            {totalStats.needed}
+          </p>
+        </div>
+        <div>
+          <p className="text-xs font-bold text-neutral-700">
+            {lang === 'lo' ? 'ໃບຢັ້ງຢືນພ້ອມອອກ' : 'Certificates Ready'}
+          </p>
+          <p className="mt-0.5 font-mono-tabular text-2xl font-extrabold text-emerald-800">
+            {totalStats.eligibleCertificates}
+          </p>
+        </div>
+        <div className="col-span-2 sm:col-span-1 flex items-center justify-start sm:justify-end">
+          <button
+            type="button"
+            onClick={() => onNavigateTab('account')}
+            className="min-h-[42px] w-full sm:w-auto rounded-lg bg-[#FB5A0A] px-4 py-2 text-sm font-semibold text-white hover:bg-[#E04D05] transition-colors whitespace-nowrap shrink-0"
+          >
+            {currentUser
+              ? copy.account.myShiftsTitle
+              : lang === 'lo'
+                ? 'ສະໝັກ / ໃບຢັ້ງຢືນ'
+                : 'Apply / Certificates'}
+          </button>
+        </div>
+      </div>
+
       {/* 1. Upcoming & Live Updates Hero Split */}
       <section className="grid gap-6 lg:grid-cols-12 items-stretch">
         <div className="lg:col-span-7 flex flex-col justify-between rounded-2xl bg-white border border-neutral-200 p-6 sm:p-8">
@@ -558,7 +633,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
             <div className="mt-6">
               <div className="flex items-center justify-between gap-4">
-                <h2 className="text-sm font-semibold text-[#111111]">
+                <h2 className="text-sm font-bold text-[#111111]">
                   {copy.banner.nextShifts}
                 </h2>
                 <button
@@ -571,12 +646,16 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 </button>
               </div>
 
-              <div className="mt-3 divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-[#FCFCFA] overflow-hidden">
-                {nextImmediateShifts.map((shift, idx) => {
+              <div className="mt-3 space-y-3">
+                {nextImmediateShifts.map((shift) => {
                   const cap = getShiftCapacityState(shift);
                   const locked = isShiftWithin72Hours(shift, nowMs);
                   const timing = getShiftPlanTimingMeta(shift, lang, nowMs);
-                  const isFeatured = timing.isTomorrowOnPlan || idx === 0;
+                  const leadDisplay =
+                    shift.leaders
+                      .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
+                      .join(', ') || (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin');
+
                   return (
                     <div
                       key={shift.id}
@@ -597,155 +676,90 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                           }
                         }
                       }}
-                      className={`flex flex-wrap items-center justify-between gap-3 cursor-pointer transition-colors hover:bg-[#FB5A0A]/10 ${
-                        isFeatured
-                          ? 'bg-[#FB5A0A]/8 border-l-4 border-l-[#FB5A0A] px-5 py-4 sm:py-5'
-                          : 'px-4 py-2.5 text-sm'
-                      }`}
+                      className="rounded-xl border border-[#FB5A0A]/40 bg-white overflow-hidden cursor-pointer transition-all hover:border-[#FB5A0A] hover:shadow-sm"
                     >
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className={`flex flex-wrap items-center gap-2 ${
-                            isFeatured
-                              ? 'text-xs sm:text-sm text-neutral-800'
-                              : 'text-xs text-neutral-600'
-                          }`}
-                        >
+                      {/* Zone 1: Header with Date + Live Timing Badge */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 bg-[#FB5A0A]/6 px-4 py-2.5">
+                        <div className="flex flex-wrap items-baseline gap-1.5">
+                          <span className="text-sm sm:text-base font-bold text-[#111111]">
+                            {formatDateWithYear(shift.date, lang)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {locked && (
+                            <span className="inline-flex items-center gap-1 rounded bg-white border border-[#FB5A0A]/40 px-1.5 py-0.5 text-[10px] font-semibold text-[#FB5A0A]">
+                              <Lock className="h-3 w-3" />
+                              {copy.schedule.lockedBadge}
+                            </span>
+                          )}
                           {timing.isTomorrowOnPlan ? (
-                            <span className="inline-flex items-center rounded-md bg-[#FB5A0A] px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">
+                            <span className="inline-flex items-center rounded bg-[#FB5A0A] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
                               {timing.badgeLabel}
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 rounded-md border border-[#FB5A0A] bg-white px-2 py-0.5 text-[11px] font-bold font-mono-tabular text-[#FB5A0A]">
+                            <span className="inline-flex items-center gap-1 rounded border border-[#FB5A0A] bg-white px-2 py-0.5 text-[10px] font-bold font-mono-tabular text-[#FB5A0A]">
                               <Clock className="h-3 w-3" />
                               {timing.badgeLabel}
                             </span>
                           )}
-                          <span
-                            className={`font-mono-tabular ${
-                              isFeatured
-                                ? 'text-sm sm:text-base font-bold text-[#111111]'
-                                : 'font-semibold text-[#111111]'
-                            }`}
-                          >
-                            {formatDateWithYear(shift.date, lang)} ({shift.date})
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span
-                            className={`font-mono-tabular ${
-                              isFeatured ? 'font-semibold text-[#111111]' : ''
-                            }`}
-                          >
+                        </div>
+                      </div>
+
+                      {/* Zone 2: Activity Title + Time & Capacity Box */}
+                      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 bg-white">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-base sm:text-lg font-extrabold text-[#111111] truncate">
+                            {getShiftActivitiesText(shift, lang)}
+                          </p>
+                          <p className="mt-0.5 font-mono-tabular text-xs sm:text-sm font-medium text-neutral-600">
                             {shift.timeRange}
+                          </p>
+                        </div>
+
+                        <div className="rounded-lg border border-neutral-200 bg-[#FCFCFA] px-3 py-1.5 text-right shrink-0">
+                          <span className="font-mono-tabular text-base sm:text-lg font-extrabold text-[#FB5A0A]">
+                            {cap.regularCount}/{cap.standardLimit} {volUnit}
                           </span>
-                          {locked && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1 font-medium text-[#FB5A0A]">
-                                <Lock className="h-3 w-3" />
-                                {copy.schedule.lockedBadge}
-                              </span>
-                            </>
+                          <p className="text-[11px] font-semibold text-[#111111]">
+                            {cap.needsAdminApproval
+                              ? lang === 'lo'
+                                ? 'ຄົນທີ 6+ ຕ້ອງອະນຸມັດ'
+                                : '6+ Admin Approval'
+                              : lang === 'lo'
+                                ? `ຍັງວ່າງ ${cap.standardLimit - cap.regularCount}`
+                                : `${cap.standardLimit - cap.regularCount} open`}
+                            {cap.unlimitedCount > 0
+                              ? ` · +${cap.unlimitedCount} ${lang === 'lo' ? 'ທີມຫຼັກ (∞)' : 'Lead/Core (∞)'}`
+                              : ''}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Zone 3: Leads & Registered Volunteers Strip */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 bg-[#FCFCFA] px-4 py-2.5 text-xs">
+                        <div className="min-w-0 truncate text-neutral-700">
+                          <span className="font-medium text-neutral-500">
+                            {lang === 'lo' ? 'ຜູ້ນຳ:' : 'Leads:'}{' '}
+                          </span>
+                          <span className="font-semibold text-[#111111]">
+                            {leadDisplay}
+                          </span>
+                          {shift.participants.length > 0 && (
+                            <span className="text-neutral-600">
+                              {' '}
+                              · {shift.participants.map((p) => getDisplayName(p)).join(', ')}
+                            </span>
                           )}
                         </div>
-                        <p
-                          className={`mt-1 truncate ${
-                            isFeatured
-                              ? 'text-base sm:text-lg font-extrabold text-[#111111]'
-                              : 'font-semibold text-[#111111]'
-                          }`}
-                        >
-                          {getShiftActivitiesText(shift, lang)}
-                        </p>
-                        <p
-                          className={
-                            isFeatured
-                              ? 'mt-0.5 text-xs sm:text-sm font-medium text-neutral-700'
-                              : 'text-xs text-neutral-600'
-                          }
-                        >
-                          {lang === 'lo' ? 'ຜູ້ນຳ:' : 'Leads:'}{' '}
-                          {shift.leaders
-                            .map((l) =>
-                              resolveLeaderDisplayName(l, directoryLeaders),
-                            )
-                            .join(', ') ||
-                            (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}
-                          {shift.participants.length > 0
-                            ? ` · ${shift.participants.map((p) => getDisplayName(p)).join(', ')}`
-                            : ''}
-                        </p>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <span
-                          className={`font-mono-tabular font-bold ${
-                            isFeatured
-                              ? 'text-lg sm:text-xl font-extrabold text-[#FB5A0A]'
-                              : 'text-sm text-[#111111]'
-                          }`}
-                        >
-                          {cap.regularCount}/{cap.standardLimit} {volUnit}
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#FB5A0A] shrink-0">
+                          {lang === 'lo' ? 'ເບິ່ງໃນຕາຕະລາງ' : 'View in Schedule'}
+                          <ArrowRight className="h-3 w-3" />
                         </span>
-                        <p
-                          className={
-                            isFeatured
-                              ? 'text-xs sm:text-sm font-semibold text-[#111111]'
-                              : 'text-xs text-neutral-600'
-                          }
-                        >
-                          {cap.needsAdminApproval
-                            ? lang === 'lo'
-                              ? 'ຄົນທີ 6+ ຕ້ອງອະນຸມັດ'
-                              : '6+ Admin Approval'
-                            : lang === 'lo'
-                              ? `ຍັງວ່າງ ${cap.standardLimit - cap.regularCount}`
-                              : `${cap.standardLimit - cap.regularCount} open`}
-                          {cap.unlimitedCount > 0
-                            ? ` · +${cap.unlimitedCount} ${lang === 'lo' ? 'ທີມຫຼັກ (∞)' : 'Lead/Core (∞)'}`
-                            : ''}
-                        </p>
                       </div>
                     </div>
                   );
                 })}
               </div>
-            </div>
-          </div>
-
-          {/* Summary KPI Strip */}
-          <div className="mt-6 grid grid-cols-2 sm:grid-cols-4 gap-4 border-t border-neutral-200 pt-5">
-            <div>
-              <p className="text-xs text-neutral-600">{copy.banner.slotsFilled}</p>
-              <p className="mt-0.5 font-mono-tabular text-2xl font-bold text-[#111111]">
-                {totalStats.filled}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-neutral-600">{copy.banner.slotsNeeded}</p>
-              <p className="mt-0.5 font-mono-tabular text-2xl font-bold text-[#FB5A0A]">
-                {totalStats.needed}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-neutral-600">
-                {lang === 'lo' ? 'ໃບຢັ້ງຢືນພ້ອມອອກ' : 'Certificates Ready'}
-              </p>
-              <p className="mt-0.5 font-mono-tabular text-2xl font-bold text-emerald-800">
-                {totalStats.eligibleCertificates}
-              </p>
-            </div>
-            <div className="col-span-2 sm:col-span-1 flex items-end justify-start sm:justify-end">
-              <button
-                type="button"
-                onClick={() => onNavigateTab('account')}
-                className="min-h-[42px] w-full sm:w-auto rounded-lg bg-[#FB5A0A] px-4 py-2 text-sm font-semibold text-white hover:bg-[#E04D05] transition-colors whitespace-nowrap shrink-0"
-              >
-                {currentUser
-                  ? copy.account.myShiftsTitle
-                  : lang === 'lo'
-                    ? 'ສະໝັກ / ໃບຢັ້ງຢືນ'
-                    : 'Apply / Certificates'}
-              </button>
             </div>
           </div>
         </div>
@@ -797,7 +811,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('schedule')}
-                  className="inline-flex items-center gap-1.5 text-left text-white hover:text-orange-200 underline decoration-white/45 underline-offset-4 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 text-left text-white hover:text-orange-200 no-underline transition-colors cursor-pointer"
                   title={
                     lang === 'lo'
                       ? 'ກົດເພື່ອເປີດຕາຕະລາງອາສາ'
@@ -971,8 +985,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                                   {lang === 'lo' ? 'ຮອບຕໍ່ໄປ' : 'My Next'}
                                 </span>
                               )}
-                              <span className="font-mono-tabular font-bold text-[#111111]">
-                                {formatDateWithYear(shift.date, lang)} ({shift.date})
+                              <span className="font-semibold text-[#111111]">
+                                {formatDateWithYear(shift.date, lang)}
                               </span>
                               <span aria-hidden="true">·</span>
                               <span className="font-mono-tabular text-neutral-700">
@@ -1105,8 +1119,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                               {timing.badgeLabel}
                             </span>
                           )}
-                          <span className="font-mono-tabular font-semibold text-[#111111]">
-                            {formatDateWithYear(shift.date, lang)} ({shift.date})
+                          <span className="font-semibold text-[#111111]">
+                            {formatDateWithYear(shift.date, lang)}
                           </span>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono-tabular text-neutral-700">
@@ -1192,7 +1206,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                     activeSelectedDate ||
                       (calendarScope === 'prep'
                         ? prepDates[0]
-                        : projectDates[0] || todayLaos),
+                        : calendarScope === 'week'
+                          ? weekDates[0] || todayLaos
+                          : projectDates[0] || todayLaos),
                     calendarScope === 'prep',
                   )
                 }
@@ -1207,16 +1223,16 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setCalendarScope('project');
+                  setCalendarScope('week');
                   setSelectedDate(null);
                 }}
                 className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  calendarScope === 'project'
+                  calendarScope === 'week'
                     ? 'bg-white text-[#111111] shadow-xs'
                     : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
-                {copy.overview.projectCalendarBtn}
+                {lang === 'lo' ? 'ອາທິດ' : 'Week'}
               </button>
               <button
                 type="button"
@@ -1232,6 +1248,20 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               >
                 {copy.overview.prepBtn}
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCalendarScope('project');
+                  setSelectedDate(null);
+                }}
+                className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  calendarScope === 'project'
+                    ? 'bg-white text-[#111111] shadow-xs'
+                    : 'text-neutral-600 hover:text-[#111111]'
+                }`}
+              >
+                {copy.overview.projectCalendarBtn}
+              </button>
             </div>
 
             {activeSelectedDate && (
@@ -1245,6 +1275,51 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             )}
           </div>
         </div>
+
+        {calendarScope === 'week' && weekDates.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-200 bg-[#FCFCFA] px-3.5 py-2">
+            <span className="text-xs font-semibold text-[#111111]">
+              {formatDateWithYear(weekDates[0], lang)} –{' '}
+              {formatDateWithYear(weekDates[weekDates.length - 1], lang)}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setWeekOffset((prev) => prev - 1);
+                  setSelectedDate(null);
+                }}
+                aria-label={lang === 'lo' ? 'ອາທິດກ່ອນໜ້າ' : 'Previous week'}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-700 hover:border-[#FB5A0A] hover:text-[#FB5A0A] transition-colors"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              {weekOffset !== 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWeekOffset(0);
+                    setSelectedDate(null);
+                  }}
+                  className="h-7 rounded-md border border-neutral-200 bg-white px-2 text-[11px] font-semibold text-neutral-700 hover:border-[#FB5A0A] hover:text-[#FB5A0A] transition-colors"
+                >
+                  {lang === 'lo' ? 'ອາທິດນີ້' : 'This Week'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setWeekOffset((prev) => prev + 1);
+                  setSelectedDate(null);
+                }}
+                aria-label={lang === 'lo' ? 'ອາທິດຖັດໄປ' : 'Next week'}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-700 hover:border-[#FB5A0A] hover:text-[#FB5A0A] transition-colors"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {calendarError && (
           <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
@@ -1265,48 +1340,46 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               const dayShifts = activityShifts.filter(
                 (s) =>
                   s.date === dateStr &&
-                  (calendarScope === 'project'
-                    ? !s.isPrepWindow
-                    : Boolean(s.isPrepWindow)),
+                  (calendarScope === 'prep'
+                    ? Boolean(s.isPrepWindow)
+                    : !s.isPrepWindow),
               );
               const isSelected = activeSelectedDate === dateStr;
               const totalPeople = dayShifts.reduce(
                 (acc, s) => acc + s.participants.length,
                 0,
               );
-              const weekday = formatWeekdayShort(dateStr, lang);
-              const dayNum = dateStr.slice(8, 10);
-              const monthLabel = formatMonthShort(dateStr, lang);
-              const yearNum = dateStr.slice(0, 4);
+              const formattedTileDate = formatDateWithYear(dateStr, lang);
 
               return (
                 <div key={dateStr} className="relative">
                   <button
                     type="button"
-                    onClick={() => setSelectedDate(isSelected ? null : dateStr)}
-                    className={`flex w-full h-full flex-col items-start rounded-xl border p-3 text-left transition-colors min-h-[88px] ${
+                    onClick={() => {
+                      if (isSelected) {
+                        setSelectedDate(null);
+                      } else {
+                        setSelectedDate(dateStr);
+                        setShowCalendarShiftList(true);
+                      }
+                    }}
+                    className={`flex w-full h-full flex-col justify-between items-start rounded-xl border p-3 text-left transition-colors min-h-[88px] ${
                       isSelected
                         ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#111111]'
                         : 'border-neutral-200 bg-[#FCFCFA] hover:border-[#FB5A0A]/60 text-[#111111]'
                     }`}
                   >
-                    <div className="flex w-full items-center justify-between text-[11px] text-neutral-600">
-                      <span>{weekday}</span>
-                      <span className="font-mono-tabular">
-                        {monthLabel} {yearNum}
-                      </span>
-                    </div>
-                    <span className="mt-0.5 font-mono-tabular text-lg font-bold">
-                      {dayNum}
+                    <span className="pr-5 text-xs sm:text-[13px] font-bold leading-snug text-[#111111]">
+                      {formattedTileDate}
                     </span>
-                    <span className="mt-1 font-mono-tabular text-[11px] text-neutral-700">
+                    <span className="mt-2 font-mono-tabular text-[11px] text-neutral-700">
                       {dayShifts.length}{' '}
                       {lang === 'lo' ? 'ຮອບ' : 'shifts'} · {totalPeople}{' '}
                       {lang === 'lo' ? 'ຄົນ' : 'vol'}
                     </span>
                   </button>
 
-                  {isAdmin && onRemoveCalendarDate && (
+                  {isAdmin && onRemoveCalendarDate && dayShifts.length > 0 && (
                     <button
                       type="button"
                       onClick={() =>
@@ -1318,15 +1391,15 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       }
                       aria-label={
                         lang === 'lo'
-                          ? `ລຶບວັນທີ ${dateStr} ອອກຈາກປະຕິທິນ`
-                          : `Remove ${dateStr} from Schedule Calendar`
+                          ? `ລຶບວັນທີ ${formattedTileDate} ອອກຈາກປະຕິທິນ`
+                          : `Remove ${formattedTileDate} from Schedule Calendar`
                       }
                       title={
                         lang === 'lo'
-                          ? `ລຶບ ${dateStr} (${dayShifts.length} ຮອບ)`
-                          : `Remove ${dateStr} (${dayShifts.length} shift${dayShifts.length === 1 ? '' : 's'})`
+                          ? `ລຶບ ${formattedTileDate} (${dayShifts.length} ຮອບ)`
+                          : `Remove ${formattedTileDate} (${dayShifts.length} shift${dayShifts.length === 1 ? '' : 's'})`
                       }
-                      className="absolute right-2 top-8 inline-flex h-6 w-6 items-center justify-center rounded-md text-neutral-400 hover:bg-rose-50 hover:text-rose-700 transition-colors"
+                      className="absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md text-neutral-400 hover:bg-rose-50 hover:text-rose-700 transition-colors"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -1337,91 +1410,126 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
         )}
 
-        {/* Filtered Day Shifts Detail List */}
+        {/* Filtered Day Shifts Detail List (Hide / See All) */}
         <div className="mt-6 border-t border-neutral-200 pt-5">
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-[#111111]">
               {activeSelectedDate
                 ? lang === 'lo'
-                  ? `ຮອບອາສາວັນທີ ${formatDateWithYear(activeSelectedDate, 'lo')} (${activeSelectedDate})`
-                  : `Shifts on ${formatDateWithYear(activeSelectedDate, 'en')} (${activeSelectedDate})`
-                : calendarScope === 'project'
-                  ? projectDates.length > 0
+                  ? `ຮອບອາສາວັນທີ ${formatDateWithYear(activeSelectedDate, 'lo')}`
+                  : `Shifts on ${formatDateWithYear(activeSelectedDate, 'en')}`
+                : calendarScope === 'week'
+                  ? weekDates.length > 0
                     ? lang === 'lo'
-                      ? `ຮອບອາສາທັງໝົດໃນປະຕິທິນ (${projectDates[0]} – ${projectDates[projectDates.length - 1]})`
-                      : `All Schedule Calendar Shifts (${projectDates[0]} – ${projectDates[projectDates.length - 1]})`
+                      ? `ຮອບອາສາປະຈຳອາທິດ (${formatDateWithYear(weekDates[0], 'lo')} – ${formatDateWithYear(weekDates[weekDates.length - 1], 'lo')})`
+                      : `Weekly Shifts (${formatDateWithYear(weekDates[0], 'en')} – ${formatDateWithYear(weekDates[weekDates.length - 1], 'en')})`
                     : lang === 'lo'
-                      ? 'ຮອບອາສາທັງໝົດໃນປະຕິທິນ'
-                      : 'All Schedule Calendar Shifts'
-                  : lang === 'lo'
-                    ? 'ຮອບກຽມຄວາມພ້ອມ 72 ຊົ່ວໂມງ'
-                    : 'Upcoming 72-Hour Prep Shifts'}
+                      ? 'ຮອບອາສາປະຈຳອາທິດ'
+                      : 'Weekly Shifts'
+                  : calendarScope === 'project'
+                    ? projectDates.length > 0
+                      ? lang === 'lo'
+                        ? `ຮອບອາສາທັງໝົດໃນປະຕິທິນ (${formatDateWithYear(projectDates[0], 'lo')} – ${formatDateWithYear(projectDates[projectDates.length - 1], 'lo')})`
+                        : `All Schedule Calendar Shifts (${formatDateWithYear(projectDates[0], 'en')} – ${formatDateWithYear(projectDates[projectDates.length - 1], 'en')})`
+                      : lang === 'lo'
+                        ? 'ຮອບອາສາທັງໝົດໃນປະຕິທິນ'
+                        : 'All Schedule Calendar Shifts'
+                    : lang === 'lo'
+                      ? 'ຮອບກຽມຄວາມພ້ອມ 72 ຊົ່ວໂມງ'
+                      : 'Upcoming 72-Hour Prep Shifts'}
             </h3>
-            <span className="font-mono-tabular text-xs text-neutral-600">
-              {filteredCalendarShifts.length}{' '}
-              {lang === 'lo' ? 'ຮອບ' : 'shift(s)'}
-            </span>
-          </div>
 
-          <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-            {filteredCalendarShifts.map((shift) => (
-              <div
-                key={shift.id}
-                className="rounded-xl border border-neutral-200 bg-[#FCFCFA] p-4 flex flex-col justify-between gap-2"
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="font-mono-tabular text-xs text-neutral-600">
+                {filteredCalendarShifts.length}{' '}
+                {lang === 'lo' ? 'ຮອບ' : 'shift(s)'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowCalendarShiftList((prev) => !prev)}
+                aria-expanded={showCalendarShiftList}
+                className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  showCalendarShiftList
+                    ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A]'
+                    : 'border-neutral-300 bg-white text-[#111111] hover:border-[#FB5A0A] hover:text-[#FB5A0A]'
+                }`}
               >
-                <div>
-                  <div className="flex items-center justify-between gap-2 text-xs text-neutral-600">
-                    <span className="font-mono-tabular font-semibold text-[#111111] flex items-center gap-1">
-                      <CalendarIcon className="h-3.5 w-3.5 text-[#FB5A0A]" />
-                      {shift.date}
-                    </span>
-                    <span className="font-mono-tabular">{shift.timeRange}</span>
-                  </div>
-                  <p className="mt-1.5 text-sm font-semibold text-[#111111]">
-                    {getShiftActivitiesText(shift, lang)}
-                  </p>
-                </div>
-
-                <div className="pt-2 border-t border-neutral-200 text-xs text-neutral-700 flex items-center justify-between gap-2">
-                  <span className="truncate">
-                    <span className="font-medium text-[#111111]">
-                      {lang === 'lo' ? 'ອາສາສະໝັກ: ' : 'Volunteers: '}
-                    </span>
-                    {shift.participants.length > 0
-                      ? shift.participants.map((p) => getDisplayName(p)).join(', ')
-                      : '0'}
-                  </span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {isLead && onEditShift && (
-                      <button
-                        type="button"
-                        onClick={() => onEditShift(shift)}
-                        className="inline-flex items-center gap-1 text-[#FB5A0A] font-semibold hover:text-[#E04D05]"
-                      >
-                        <Edit3 className="h-3 w-3" />
-                        {copy.common.edit}
-                      </button>
-                    )}
-                    {isAdmin && onDeleteCalendarShift && (
-                      <button
-                        type="button"
-                        onClick={() => setPendingDeleteShift(shift)}
-                        className="inline-flex items-center gap-1 text-rose-700 font-semibold hover:text-rose-900"
-                        aria-label={
-                          lang === 'lo'
-                            ? `ລຶບ ${shift.date} ${shift.timeRange}`
-                            : `Remove ${shift.date} ${shift.timeRange}`
-                        }
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        {copy.common.remove}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))}
+                {showCalendarShiftList ? (
+                  <>
+                    <EyeOff className="h-3.5 w-3.5" />
+                    {lang === 'lo' ? 'ເຊື່ອງ' : 'Hide'}
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5" />
+                    {lang === 'lo' ? 'ເບິ່ງທັງໝົດ' : 'See All'}
+                  </>
+                )}
+              </button>
+            </div>
           </div>
+
+          {showCalendarShiftList && (
+            <div className="mt-3 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+              {filteredCalendarShifts.map((shift) => (
+                <div
+                  key={shift.id}
+                  className="rounded-xl border border-neutral-200 bg-[#FCFCFA] p-4 flex flex-col justify-between gap-2"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2 text-xs text-neutral-600">
+                      <span className="font-semibold text-[#111111] flex items-center gap-1">
+                        <CalendarIcon className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                        {formatDateWithYear(shift.date, lang)}
+                      </span>
+                      <span className="font-mono-tabular">{shift.timeRange}</span>
+                    </div>
+                    <p className="mt-1.5 text-sm font-semibold text-[#111111]">
+                      {getShiftActivitiesText(shift, lang)}
+                    </p>
+                  </div>
+
+                  <div className="pt-2 border-t border-neutral-200 text-xs text-neutral-700 flex items-center justify-between gap-2">
+                    <span className="truncate">
+                      <span className="font-medium text-[#111111]">
+                        {lang === 'lo' ? 'ອາສາສະໝັກ: ' : 'Volunteers: '}
+                      </span>
+                      {shift.participants.length > 0
+                        ? shift.participants.map((p) => getDisplayName(p)).join(', ')
+                        : '0'}
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isLead && onEditShift && (
+                        <button
+                          type="button"
+                          onClick={() => onEditShift(shift)}
+                          className="inline-flex items-center gap-1 text-[#FB5A0A] font-semibold hover:text-[#E04D05]"
+                        >
+                          <Edit3 className="h-3 w-3" />
+                          {copy.common.edit}
+                        </button>
+                      )}
+                      {isAdmin && onDeleteCalendarShift && (
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteShift(shift)}
+                          className="inline-flex items-center gap-1 text-rose-700 font-semibold hover:text-rose-900"
+                          aria-label={
+                            lang === 'lo'
+                              ? `ລຶບ ${formatDateWithYear(shift.date, lang)} ${shift.timeRange}`
+                              : `Remove ${formatDateWithYear(shift.date, lang)} ${shift.timeRange}`
+                          }
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          {copy.common.remove}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </section>
 
@@ -1511,8 +1619,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 text-neutral-600">
-                          <span className="font-mono-tabular font-semibold text-[#111111]">
-                            {shift.date}
+                          <span className="font-semibold text-[#111111]">
+                            {formatDateWithYear(shift.date, lang)}
                           </span>
                           <span className="font-mono-tabular">{shift.timeRange}</span>
                         </div>
@@ -1544,8 +1652,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                             <select
                               aria-label={
                                 lang === 'lo'
-                                  ? `ປ່ຽນສະຖານະສຳລັບ ${shift.date}`
-                                  : `Change status for ${shift.date}`
+                                  ? `ປ່ຽນສະຖານະສຳລັບ ${formatDateWithYear(shift.date, lang)}`
+                                  : `Change status for ${formatDateWithYear(shift.date, lang)}`
                               }
                               value={shift.status}
                               onChange={(e) =>
@@ -1604,7 +1712,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         details={
           pendingDeleteShift
             ? [
-                `${formatDateWithYear(pendingDeleteShift.date, lang)} (${pendingDeleteShift.date}) · ${pendingDeleteShift.timeRange}`,
+                `${formatDateWithYear(pendingDeleteShift.date, lang)} · ${pendingDeleteShift.timeRange}`,
                 getShiftActivitiesText(pendingDeleteShift, lang),
               ]
             : undefined
@@ -1632,7 +1740,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         details={
           pendingRemoveDate
             ? [
-                `${lang === 'lo' ? 'ວັນທີ' : 'Date'}: ${formatDateWithYear(pendingRemoveDate.date, lang)} (${pendingRemoveDate.date})`,
+                `${lang === 'lo' ? 'ວັນທີ' : 'Date'}: ${formatDateWithYear(pendingRemoveDate.date, lang)}`,
                 `${lang === 'lo' ? 'ຈຳນວນຮອບທີ່ຈະລຶບ' : 'Shifts to remove'}: ${pendingRemoveDate.shiftCount}`,
               ]
             : undefined

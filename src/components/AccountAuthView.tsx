@@ -457,20 +457,15 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
     <div className="grid gap-6 lg:grid-cols-12 items-start">
       <div className="lg:col-span-7 rounded-2xl bg-white border border-slate-200 p-6 sm:p-8">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
-          <div className="flex items-center gap-3">
-            <img
-              src="./assets/aistudio/WhatsApp_Image_2026-11-27_at_17.37.42_a76e6123.jpeg"
-              alt="Bridge the Gap Volunteer Team"
-              className="h-10 w-auto object-contain"
-            />
-            <div>
-              <h1 className="text-xl font-bold text-[#111111]">
-                {copy.account.title}
-              </h1>
-              <p className="mt-0.5 text-xs text-slate-500">
-                {copy.projectTitle}
-              </p>
-            </div>
+          <div>
+            <h1 className="text-xl font-bold text-[#FB5A0A]">
+              {copy.account.title}
+            </h1>
+            <p className="mt-0.5 text-xs text-slate-500">
+              {lang === 'lo'
+                ? 'ອາສາສະໝັກ Bridge the Gap ໃນລາວ'
+                : 'Bridge the Gap in Laos Volunteer'}
+            </p>
           </div>
 
           <div className="inline-flex rounded-lg bg-[#FCFCFA] border border-slate-200 p-1">
@@ -1449,7 +1444,7 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
       {/* Helpful Info Sidebar — Strict Single Language */}
       <div className="lg:col-span-5 space-y-6">
         <aside className="rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
-          <h2 className="text-base font-bold text-[#111111]">
+          <h2 className="text-base font-bold text-[#FB5A0A]">
             {isLo
               ? 'ເປັນຫຍັງຈຶ່ງຕ້ອງລົງທະບຽນກ່ອນເຂົ້າຮ່ວມຮອບອາສາ?'
               : 'Why Register Before Joining Shifts?'}

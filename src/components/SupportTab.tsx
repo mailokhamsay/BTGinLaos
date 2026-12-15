@@ -257,12 +257,14 @@ export const SupportTab: React.FC<SupportTabProps> = ({
         <div>
           <p className="text-xs font-semibold text-[#FB5A0A]">
             {lang === 'lo'
-              ? 'Bridge the Gap (BtG) ລາວ · ຊ່ອງທາງການຕິດຕໍ່ອາສາ'
-              : 'Bridge the Gap (BtG) Laos · Volunteer Communication'}
+              ? 'ອາສາສະໝັກ Bridge the Gap ໃນລາວ'
+              : 'Bridge the Gap in Laos Volunteer'}
           </p>
-          <h1 className="mt-1 text-2xl font-bold text-[#111111]">
-            {copy.support.whatsappTitle}
-          </h1>
+          {currentUser && (
+            <h1 className="mt-1 text-2xl font-bold text-[#111111]">
+              {copy.support.whatsappTitle}
+            </h1>
+          )}
           {currentUser && (
             <p className="mt-2 text-sm leading-relaxed text-neutral-700 max-w-xl">
               {copy.support.whatsappDesc}
@@ -549,7 +551,12 @@ export const SupportTab: React.FC<SupportTabProps> = ({
           <button
             type="button"
             onClick={() => setShowAllLeaders((v) => !v)}
-            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
+            aria-expanded={showAllLeaders}
+            className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              showAllLeaders
+                ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A]'
+                : 'border-neutral-300 bg-white text-[#111111] hover:bg-[#FCFCFA]'
+            }`}
           >
             <Users className="h-3.5 w-3.5 text-[#FB5A0A]" />
             {showAllLeaders
@@ -562,113 +569,154 @@ export const SupportTab: React.FC<SupportTabProps> = ({
           </button>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-3">
-          {/* Assigned Lead for Daily / Next Shift (5:00 PM Today – 4:59 PM Tomorrow) */}
-          <div className="rounded-2xl bg-white border border-neutral-200 p-5 flex flex-col justify-between gap-4">
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <p className="text-xs font-semibold text-[#FB5A0A]">
-                  {copy.support.todaysLead}
-                </p>
-                <span className="font-mono-tabular text-[11px] font-medium text-neutral-600">
-                  {lang === 'lo'
-                    ? 'ອັບເດດ 17:00 – 16:59'
-                    : 'Daily 5:00 PM – 4:59 PM'}
-                </span>
+        {showAllLeaders && (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 rounded-2xl bg-white border border-[#FB5A0A]/30 p-5">
+            {leaders.map((lead) => (
+              <div
+                key={lead.name}
+                className="flex items-center justify-between gap-3 rounded-xl bg-[#FCFCFA] border border-neutral-200 px-4 py-3"
+              >
+                <div>
+                  <p className="text-sm font-bold text-[#111111]">
+                    {lead.nickname?.trim() || lead.name}
+                  </p>
+                  <p className="text-xs text-neutral-600">
+                    {getSpokenLangLabel(lead.languages, lang)} ·{' '}
+                    <span className="font-mono-tabular">{lead.phone}</span>
+                  </p>
+                </div>
+                <a
+                  href={`https://wa.me/${formatWhatsAppNumber(lead.phone)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="min-h-[36px] inline-flex items-center gap-1 rounded-lg bg-white border border-neutral-300 px-2.5 py-1 text-xs font-semibold text-[#111111] hover:bg-neutral-50 shrink-0"
+                >
+                  <MessageCircle className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                  {lang === 'lo' ? 'ສົນທະນາ' : 'Chat'}
+                </a>
               </div>
-              {dailyLeaderWindow.primaryShift && (() => {
-                const timing = getShiftPlanTimingMeta(
-                  dailyLeaderWindow.primaryShift,
-                  lang,
-                  nowMs,
-                );
-                return (
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                    {timing.isTomorrowOnPlan ? (
-                      <span className="inline-flex items-center rounded bg-[#FB5A0A] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
-                        {timing.badgeLabel}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 rounded border border-[#FB5A0A] bg-[#FB5A0A]/5 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold text-[#FB5A0A]">
-                        <Clock className="h-3 w-3" />
-                        {timing.badgeLabel}
-                      </span>
-                    )}
-                    <span className="text-[11px] font-mono-tabular text-neutral-600">
-                      {dailyLeaderWindow.matchesDailyWindow
-                        ? `${dailyLeaderWindow.windowStartDate} 17:00 → ${dailyLeaderWindow.windowEndDate} 16:59`
-                        : formatDateWithYear(
-                            dailyLeaderWindow.primaryShift.date,
-                            lang,
-                          )}
-                    </span>
-                  </div>
-                );
-              })()}
+            ))}
+          </div>
+        )}
 
-              <h3 className="mt-1.5 text-lg font-bold text-[#111111]">
-                {todaysLeads.map(resolveDirectoryLeaderName).join(' & ')}
-              </h3>
+        <div className="grid gap-4 md:grid-cols-3">
+          {/* Assigned Volunteer Lead(s) Card */}
+          <div className="rounded-2xl bg-white border border-neutral-200 p-5 flex flex-col justify-between gap-4">
+            <div className="space-y-3.5">
+              {/* Header: Label + Live Timing Badge + Date */}
+              <div className="border-b border-neutral-100 pb-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-[#FB5A0A]">
+                    {copy.support.todaysLead}
+                  </p>
+                  {dailyLeaderWindow.primaryShift &&
+                    (() => {
+                      const timing = getShiftPlanTimingMeta(
+                        dailyLeaderWindow.primaryShift,
+                        lang,
+                        nowMs,
+                      );
+                      return timing.isTomorrowOnPlan ? (
+                        <span className="inline-flex items-center rounded bg-[#FB5A0A] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white shrink-0">
+                          {timing.badgeLabel}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded border border-[#FB5A0A] bg-[#FB5A0A]/5 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold text-[#FB5A0A] shrink-0">
+                          <Clock className="h-3 w-3" />
+                          {timing.badgeLabel}
+                        </span>
+                      );
+                    })()}
+                </div>
 
+                <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-1.5">
+                  <h3 className="text-base font-bold text-[#111111]">
+                    {dailyLeaderWindow.primaryShift
+                      ? formatDateWithYear(
+                          dailyLeaderWindow.primaryShift.date,
+                          lang,
+                        )
+                      : todaysLeads.map(resolveDirectoryLeaderName).join(' & ')}
+                  </h3>
+                  <span className="font-mono-tabular text-[11px] text-neutral-500">
+                    {lang === 'lo'
+                      ? 'ອັບເດດ 17:00 – 16:59'
+                      : 'Daily 5:00 PM – 4:59 PM'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Shifts List Box */}
               {dailyLeaderWindow.activeShifts.length > 0 && (
-                <div className="mt-1.5 space-y-1">
+                <div className="rounded-xl border border-neutral-200 bg-[#FCFCFA] divide-y divide-neutral-200/70 overflow-hidden">
                   {dailyLeaderWindow.activeShifts.slice(0, 3).map((shift) => (
                     <button
                       key={shift.id}
                       type="button"
                       onClick={() => onOpenShiftInSchedule?.(shift)}
-                      className="block w-full text-left text-xs text-neutral-700 leading-snug hover:text-[#FB5A0A] transition-colors"
+                      className="w-full px-3 py-2 text-left hover:bg-[#FB5A0A]/5 transition-colors flex items-center justify-between gap-2"
                     >
-                      <span className="font-mono-tabular font-medium text-[#111111]">
-                        {shift.date} ({shift.timeRange})
-                      </span>{' '}
-                      · {getShiftActivitiesText(shift, lang)}
-                      {dailyLeaderWindow.activeShifts.length > 1 &&
-                      shift.leaders.length > 0
-                        ? ` · ${shift.leaders.map(resolveDirectoryLeaderName).join(', ')}`
-                        : ''}
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#111111] truncate">
+                          {getShiftActivitiesText(shift, lang)}
+                        </p>
+                        <p className="font-mono-tabular text-[11px] text-neutral-600">
+                          {shift.timeRange}
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-semibold text-[#FB5A0A] text-right shrink-0">
+                        {shift.leaders
+                          .map(resolveDirectoryLeaderName)
+                          .join(', ') || (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}
+                      </span>
                     </button>
                   ))}
                   {dailyLeaderWindow.activeShifts.length > 3 && (
-                    <p className="text-[11px] text-neutral-600">
+                    <p className="px-3 py-1.5 text-[11px] text-neutral-600 bg-white">
                       {lang === 'lo'
-                        ? `+ອີກ ${dailyLeaderWindow.activeShifts.length - 3} ຮອບໃນວັນທີ ${dailyLeaderWindow.primaryShift?.date}`
-                        : `+${dailyLeaderWindow.activeShifts.length - 3} more shift(s) on ${dailyLeaderWindow.primaryShift?.date}`}
+                        ? `+ອີກ ${dailyLeaderWindow.activeShifts.length - 3} ຮອບໃນວັນທີ ${dailyLeaderWindow.primaryShift ? formatDateWithYear(dailyLeaderWindow.primaryShift.date, lang) : ''}`
+                        : `+${dailyLeaderWindow.activeShifts.length - 3} more shift(s) on ${dailyLeaderWindow.primaryShift ? formatDateWithYear(dailyLeaderWindow.primaryShift.date, lang) : ''}`}
                     </p>
                   )}
                 </div>
               )}
 
-              {todaysLeads.length > 1 && (
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {todaysLeads.map((leadName) => {
-                    const selected = leadName === activeLeadName;
-                    return (
-                      <button
-                        key={leadName}
-                        type="button"
-                        onClick={() => setSelectedLeadName(leadName)}
-                        className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                          selected
-                            ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A]'
-                            : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300'
-                        }`}
-                      >
-                        {resolveDirectoryLeaderName(leadName)}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              {/* Direct Contact Picker + Active Lead Phone */}
+              <div className="space-y-2">
+                {todaysLeads.length > 1 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {todaysLeads.map((leadName) => {
+                      const selected = leadName === activeLeadName;
+                      return (
+                        <button
+                          key={leadName}
+                          type="button"
+                          onClick={() => setSelectedLeadName(leadName)}
+                          className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                            selected
+                              ? 'border-[#FB5A0A] bg-[#FB5A0A] text-white'
+                              : 'border-neutral-200 bg-[#FCFCFA] text-[#111111] hover:border-[#FB5A0A]/50'
+                          }`}
+                        >
+                          {resolveDirectoryLeaderName(leadName)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
-              <p className="mt-2 font-mono-tabular text-base font-bold text-[#111111]">
-                {todaysLeads.length > 1
-                  ? `${resolveDirectoryLeaderName(activeLeadName)}: `
-                  : ''}
-                {activeLeadPhone}
-              </p>
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-[#FCFCFA] border border-neutral-200 px-3 py-2">
+                  <span className="text-xs font-semibold text-neutral-700 truncate">
+                    {resolveDirectoryLeaderName(activeLeadName)}
+                  </span>
+                  <span className="font-mono-tabular text-sm font-bold text-[#111111] shrink-0">
+                    {activeLeadPhone}
+                  </span>
+                </div>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
+
+            <div className="flex items-center gap-2 pt-1">
               <a
                 href={`tel:${activeLeadPhone.replace(/\s+/g, '')}`}
                 className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA]"
@@ -751,36 +799,6 @@ export const SupportTab: React.FC<SupportTabProps> = ({
             </div>
           </div>
         </div>
-
-        {showAllLeaders && (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 rounded-2xl bg-white border border-neutral-200 p-5">
-            {leaders.map((lead) => (
-              <div
-                key={lead.name}
-                className="flex items-center justify-between gap-3 rounded-xl bg-[#FCFCFA] border border-neutral-200 px-4 py-3"
-              >
-                <div>
-                  <p className="text-sm font-bold text-[#111111]">
-                    {lead.nickname?.trim() || lead.name}
-                  </p>
-                  <p className="text-xs text-neutral-600">
-                    {getSpokenLangLabel(lead.languages, lang)} ·{' '}
-                    <span className="font-mono-tabular">{lead.phone}</span>
-                  </p>
-                </div>
-                <a
-                  href={`https://wa.me/${formatWhatsAppNumber(lead.phone)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="min-h-[36px] inline-flex items-center gap-1 rounded-lg bg-white border border-neutral-300 px-2.5 py-1 text-xs font-semibold text-[#111111] hover:bg-neutral-50 shrink-0"
-                >
-                  <MessageCircle className="h-3.5 w-3.5 text-[#FB5A0A]" />
-                  {lang === 'lo' ? 'ສົນທະນາ' : 'Chat'}
-                </a>
-              </div>
-            ))}
-          </div>
-        )}
       </section>
     </div>
   );

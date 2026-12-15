@@ -29,6 +29,8 @@ import {
   VolunteerUser,
 } from './types/volunteer.ts';
 import {
+  formatDateTimeWithYear,
+  formatDateWithYear,
   getDisplayName,
   getNotificationBadgeMeta,
   getRoleLabel,
@@ -377,8 +379,8 @@ export default function App() {
     refreshNotifications();
     pushUndoAction(
       lang === 'lo'
-        ? `ລຶບຮອບອາສາ ${shift.date} (${shift.timeRange}) ແລ້ວ`
-        : `Deleted shift ${shift.date} (${shift.timeRange})`,
+        ? `ລຶບຮອບອາສາ ${formatDateWithYear(shift.date, lang)} (${shift.timeRange}) ແລ້ວ`
+        : `Deleted shift ${formatDateWithYear(shift.date, lang)} (${shift.timeRange})`,
       async () => {
         const restored = await apiService.adminRestoreShifts([snapshot]);
         setShifts(restored);
@@ -403,10 +405,11 @@ export default function App() {
     setShifts(res.shifts);
     refreshNotifications();
     if (removedSnapshots.length > 0) {
+      const formattedDate = formatDateWithYear(date, lang);
       pushUndoAction(
         lang === 'lo'
-          ? `ລຶບວັນທີ ${date} (${removedSnapshots.length} ຮອບ) ແລ້ວ`
-          : `Removed ${date} (${removedSnapshots.length} shift${removedSnapshots.length > 1 ? 's' : ''})`,
+          ? `ລຶບວັນທີ ${formattedDate} (${removedSnapshots.length} ຮອບ) ແລ້ວ`
+          : `Removed ${formattedDate} (${removedSnapshots.length} shift${removedSnapshots.length > 1 ? 's' : ''})`,
         async () => {
           const restored = await apiService.adminRestoreShifts(removedSnapshots);
           setShifts(restored);
@@ -432,8 +435,8 @@ export default function App() {
     const joinedShift = res.shift;
     pushUndoAction(
       lang === 'lo'
-        ? `ເຂົ້າຮ່ວມຮອບ ${shift.date} (${shift.timeRange}) ແລ້ວ`
-        : `Joined shift ${shift.date} (${shift.timeRange})`,
+        ? `ເຂົ້າຮ່ວມຮອບ ${formatDateWithYear(shift.date, lang)} (${shift.timeRange}) ແລ້ວ`
+        : `Joined shift ${formatDateWithYear(shift.date, lang)} (${shift.timeRange})`,
       async () => {
         const left = await apiService.cancelShift(joinedShift);
         replaceShiftInState(left.shift);
@@ -459,11 +462,11 @@ export default function App() {
     pushUndoAction(
       lang === 'lo'
         ? decision === 'approve'
-          ? `ອະນຸມັດອາສາໃນຮອບ ${shift.date} ແລ້ວ`
-          : `ປະຕິເສດຄຳຂໍໃນຮອບ ${shift.date} ແລ້ວ`
+          ? `ອະນຸມັດອາສາໃນຮອບ ${formatDateWithYear(shift.date, lang)} ແລ້ວ`
+          : `ປະຕິເສດຄຳຂໍໃນຮອບ ${formatDateWithYear(shift.date, lang)} ແລ້ວ`
         : decision === 'approve'
-          ? `Approved volunteer on ${shift.date}`
-          : `Declined volunteer request on ${shift.date}`,
+          ? `Approved volunteer on ${formatDateWithYear(shift.date, lang)}`
+          : `Declined volunteer request on ${formatDateWithYear(shift.date, lang)}`,
       async () => {
         const restored = await apiService.adminRestoreShifts([prevSnapshot]);
         setShifts(restored);
@@ -487,12 +490,13 @@ export default function App() {
     replaceShiftInState(res.shift);
     refreshNotifications();
 
+    const formattedShiftDate = formatDateWithYear(shift.date, lang);
     if (res.pendingCancelApproval) {
       const updatedShift = res.shift;
       pushUndoAction(
         lang === 'lo'
-          ? `ສົ່ງຄຳຂໍຍົກເລີກຮອບ ${shift.date} ແລ້ວ`
-          : `Submitted cancel request for ${shift.date}`,
+          ? `ສົ່ງຄຳຂໍຍົກເລີກຮອບ ${formattedShiftDate} ແລ້ວ`
+          : `Submitted cancel request for ${formattedShiftDate}`,
         async () => {
           const withdrawn = await apiService.cancelShift(updatedShift, {
             withdrawCancelRequest: true,
@@ -506,8 +510,8 @@ export default function App() {
       const updatedShift = res.shift;
       pushUndoAction(
         lang === 'lo'
-          ? `ຍົກເລີກການເຂົ້າຮ່ວມຮອບ ${shift.date} ແລ້ວ`
-          : `Canceled shift ${shift.date} (${shift.timeRange})`,
+          ? `ຍົກເລີກການເຂົ້າຮ່ວມຮອບ ${formattedShiftDate} ແລ້ວ`
+          : `Canceled shift ${formattedShiftDate} (${shift.timeRange})`,
         async () => {
           const rejoined = await apiService.bookShift(
             updatedShift,
@@ -542,14 +546,15 @@ export default function App() {
     );
     replaceShiftInState(updated);
     refreshNotifications();
+    const formattedShiftDate = formatDateWithYear(shift.date, lang);
     pushUndoAction(
       lang === 'lo'
         ? decision === 'approve'
-          ? `ອະນຸມັດການຍົກເລີກຮອບ ${shift.date} ແລ້ວ`
-          : `ປະຕິເສດການຍົກເລີກຮອບ ${shift.date} ແລ້ວ`
+          ? `ອະນຸມັດການຍົກເລີກຮອບ ${formattedShiftDate} ແລ້ວ`
+          : `ປະຕິເສດການຍົກເລີກຮອບ ${formattedShiftDate} ແລ້ວ`
         : decision === 'approve'
-          ? `Approved cancellation for ${shift.date}`
-          : `Declined cancellation for ${shift.date}`,
+          ? `Approved cancellation for ${formattedShiftDate}`
+          : `Declined cancellation for ${formattedShiftDate}`,
       async () => {
         const restored = await apiService.adminRestoreShifts([prevSnapshot]);
         setShifts(restored);
@@ -569,10 +574,11 @@ export default function App() {
     replaceShiftInState(updated);
     refreshNotifications();
     if (prevStatus !== status) {
+      const formattedShiftDate = formatDateWithYear(shift.date, lang);
       pushUndoAction(
         lang === 'lo'
-          ? `ປ່ຽນສະຖານະຮອບ ${shift.date} ແລ້ວ`
-          : `Updated status for ${shift.date} (${shift.timeRange})`,
+          ? `ປ່ຽນສະຖານະຮອບ ${formattedShiftDate} ແລ້ວ`
+          : `Updated status for ${formattedShiftDate} (${shift.timeRange})`,
         async () => {
           const reverted = await apiService.updateShiftStatus(
             updated,
@@ -844,7 +850,7 @@ export default function App() {
                                       {badge.label}
                                     </span>
                                     <span className="text-[10px] font-mono-tabular text-neutral-500">
-                                      {new Date(n.createdAt).toLocaleString()}
+                                      {formatDateTimeWithYear(n.createdAt, lang)}
                                     </span>
                                   </div>
                                   {n.summary ? (
@@ -860,7 +866,7 @@ export default function App() {
                                     </p>
                                   )}
                                   <p className="text-[11px] text-neutral-700 truncate">
-                                    {n.shiftDate} ({n.shiftTimeRange}) ·{' '}
+                                    {formatDateWithYear(n.shiftDate, lang)} ({n.shiftTimeRange}) ·{' '}
                                     {n.shiftActivities.join(', ')}
                                   </p>
                                   <p className="text-[10px] text-neutral-600">
@@ -1040,14 +1046,14 @@ export default function App() {
                                   {badge.label}
                                 </span>
                                 <span className="text-[10px] font-mono-tabular text-neutral-500">
-                                  {new Date(n.createdAt).toLocaleString()}
+                                  {formatDateTimeWithYear(n.createdAt, lang)}
                                 </span>
                               </div>
                               <p className="mt-1 text-xs font-semibold text-[#111111]">
                                 {n.summary || `${n.volunteerName} (${n.volunteerPhone})`}
                               </p>
                               <p className="text-[11px] text-neutral-700 truncate">
-                                {n.shiftDate} ({n.shiftTimeRange}) ·{' '}
+                                {formatDateWithYear(n.shiftDate, lang)} ({n.shiftTimeRange}) ·{' '}
                                 {n.shiftActivities.join(', ')}
                               </p>
                             </button>

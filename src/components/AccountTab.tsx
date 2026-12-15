@@ -50,6 +50,7 @@ import {
   buildShiftConfirmationWhatsAppLink,
   buildShiftLeadAndAdminWhatsAppLinks,
   formatCycleLabel,
+  formatDateTimeWithYear,
   formatDateWithYear,
   getAvailableCycles,
   getAvailableYears,
@@ -966,17 +967,18 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         cancelTarget.leaders
           .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
           .join(', ') || (isLo ? 'ຜູ້ດູແລລະບົບ' : 'Admin');
+      const formattedCancelDate = formatDateWithYear(cancelTarget.date, lang);
       if (res && res.pendingCancelApproval) {
         setSuccessMsg(
           isLo
-            ? `ສົ່ງຄຳຂໍຍົກເລີກຮອບວັນທີ ${cancelTarget.date} (${cancelTarget.timeRange}) ແລ້ວ — ລໍຖ້າຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳຮອບ (${leadList}) ກວດສອບ.`
-            : `Cancellation request submitted for ${cancelTarget.date} (${cancelTarget.timeRange}) — waiting for Admin or Shift Lead (${leadList}) verification & approval.`,
+            ? `ສົ່ງຄຳຂໍຍົກເລີກຮອບວັນທີ ${formattedCancelDate} (${cancelTarget.timeRange}) ແລ້ວ — ລໍຖ້າຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳຮອບ (${leadList}) ກວດສອບ.`
+            : `Cancellation request submitted for ${formattedCancelDate} (${cancelTarget.timeRange}) — waiting for Admin or Shift Lead (${leadList}) verification & approval.`,
         );
       } else {
         setSuccessMsg(
           isLo
-            ? `ຍົກເລີກຮອບວັນທີ ${cancelTarget.date} (${cancelTarget.timeRange}) ແລ້ວ. ສົ່ງແຈ້ງເຕືອນຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳຮອບ (${leadList}) ແລ້ວ.`
-            : `Canceled shift on ${cancelTarget.date} (${cancelTarget.timeRange}). Notification sent to Admin & Shift Lead (${leadList}).`,
+            ? `ຍົກເລີກຮອບວັນທີ ${formattedCancelDate} (${cancelTarget.timeRange}) ແລ້ວ. ສົ່ງແຈ້ງເຕືອນຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳຮອບ (${leadList}) ແລ້ວ.`
+            : `Canceled shift on ${formattedCancelDate} (${cancelTarget.timeRange}). Notification sent to Admin & Shift Lead (${leadList}).`,
         );
       }
       setLastShiftAlert({ action: 'canceled', shift: cancelTarget });
@@ -1009,14 +1011,18 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         cancelRequestTarget.leaders
           .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
           .join(', ') || (isLo ? 'ຜູ້ດູແລລະບົບ' : 'Admin');
+      const formattedCancelReqDate = formatDateWithYear(
+        cancelRequestTarget.date,
+        lang,
+      );
       setSuccessMsg(
         res && res.pendingCancelApproval
           ? isLo
-            ? `ສົ່ງຄຳຂໍຍົກເລີກຮອບວັນທີ ${cancelRequestTarget.date} (${cancelRequestTarget.timeRange}) ແລ້ວ — ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳຮອບ (${leadList}) ຈະກວດສອບກ່ອນອະນຸມັດ.`
-            : `Cancellation request sent for ${cancelRequestTarget.date} (${cancelRequestTarget.timeRange}) — Admin or Shift Lead (${leadList}) will verify coverage & reason before approving.`
+            ? `ສົ່ງຄຳຂໍຍົກເລີກຮອບວັນທີ ${formattedCancelReqDate} (${cancelRequestTarget.timeRange}) ແລ້ວ — ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳຮອບ (${leadList}) ຈະກວດສອບກ່ອນອະນຸມັດ.`
+            : `Cancellation request sent for ${formattedCancelReqDate} (${cancelRequestTarget.timeRange}) — Admin or Shift Lead (${leadList}) will verify coverage & reason before approving.`
           : isLo
-            ? `ຍົກເລີກຮອບວັນທີ ${cancelRequestTarget.date} (${cancelRequestTarget.timeRange}) ແລ້ວ. ສົ່ງແຈ້ງເຕືອນຫາ (${leadList}) ແລ້ວ.`
-            : `Canceled shift on ${cancelRequestTarget.date} (${cancelRequestTarget.timeRange}). Notification sent to Admin & Shift Lead (${leadList}).`,
+            ? `ຍົກເລີກຮອບວັນທີ ${formattedCancelReqDate} (${cancelRequestTarget.timeRange}) ແລ້ວ. ສົ່ງແຈ້ງເຕືອນຫາ (${leadList}) ແລ້ວ.`
+            : `Canceled shift on ${formattedCancelReqDate} (${cancelRequestTarget.timeRange}). Notification sent to Admin & Shift Lead (${leadList}).`,
       );
       setLastShiftAlert({ action: 'canceled', shift: cancelRequestTarget });
       setCancelRequestTarget(null);
@@ -1039,10 +1045,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     setSuccessMsg(null);
     try {
       await onCancelShift(shift, { withdrawCancelRequest: true });
+      const formattedDate = formatDateWithYear(shift.date, lang);
       setSuccessMsg(
         isLo
-          ? `ຖອນຄຳຂໍຍົກເລີກຮອບວັນທີ ${shift.date} (${shift.timeRange}) ແລ້ວ — ທ່ານຍັງຢູ່ໃນຮອບນີ້ຄືເກົ່າ.`
-          : `Withdrew cancellation request for ${shift.date} (${shift.timeRange}) — you remain on this shift.`,
+          ? `ຖອນຄຳຂໍຍົກເລີກຮອບວັນທີ ${formattedDate} (${shift.timeRange}) ແລ້ວ — ທ່ານຍັງຢູ່ໃນຮອບນີ້ຄືເກົ່າ.`
+          : `Withdrew cancellation request for ${formattedDate} (${shift.timeRange}) — you remain on this shift.`,
       );
     } catch (err) {
       setErrorMsg(
@@ -1136,14 +1143,15 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
       const newShiftId = res.shift.id;
       const movedBack = res.moved;
+      const formattedResDate = formatDateWithYear(res.shift.date, lang);
       onPushUndo?.(
         movedBack
           ? isLo
-            ? `ຍ້າຍຮອບໄປວັນທີ ${res.shift.date}`
-            : `Rescheduled shift to ${res.shift.date}`
+            ? `ຍ້າຍຮອບໄປວັນທີ ${formattedResDate}`
+            : `Rescheduled shift to ${formattedResDate}`
           : isLo
-            ? `ອັບເດດຂໍ້ມູນຮອບ ${res.shift.date}`
-            : `Updated shift details for ${res.shift.date}`,
+            ? `ອັບເດດຂໍ້ມູນຮອບ ${formattedResDate}`
+            : `Updated shift details for ${formattedResDate}`,
         async () => {
           const reverted = await apiService.updateMyShiftSlot(newShiftId, {
             role: prevRole,
@@ -1165,14 +1173,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         res.moved
           ? res.pendingAdminApproval
             ? isLo
-              ? `ຍ້າຍຄຳຂໍໄປວັນທີ ${res.shift.date} (${res.shift.timeRange}) ແລ້ວ — ລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດເນື່ອງຈາກຄົບ 5 ຄົນແລ້ວ.`
-              : `Moved request to ${res.shift.date} (${res.shift.timeRange}) — notification sent to Admin & Shift Lead (${targetLeads}). Pending Admin approval because 5/5 regular slots are filled.`
+              ? `ຍ້າຍຄຳຂໍໄປວັນທີ ${formattedResDate} (${res.shift.timeRange}) ແລ້ວ — ລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດເນື່ອງຈາກຄົບ 5 ຄົນແລ້ວ.`
+              : `Moved request to ${formattedResDate} (${res.shift.timeRange}) — notification sent to Admin & Shift Lead (${targetLeads}). Pending Admin approval because 5/5 regular slots are filled.`
             : isLo
-              ? `ຍ້າຍຮອບອາສາໄປວັນທີ ${res.shift.date} (${res.shift.timeRange}) ແລ້ວ. ແຈ້ງເຕືອນຫາຜູ້ນຳຮອບ (${targetLeads}) ແລ້ວ.`
-              : `Moved your shift to ${res.shift.date} (${res.shift.timeRange}). Notification sent to Admin & Shift Lead (${targetLeads}).`
+              ? `ຍ້າຍຮອບອາສາໄປວັນທີ ${formattedResDate} (${res.shift.timeRange}) ແລ້ວ. ແຈ້ງເຕືອນຫາຜູ້ນຳຮອບ (${targetLeads}) ແລ້ວ.`
+              : `Moved your shift to ${formattedResDate} (${res.shift.timeRange}). Notification sent to Admin & Shift Lead (${targetLeads}).`
           : isLo
-            ? `ອັບເດດລາຍລະອຽດຮອບວັນທີ ${res.shift.date} (${res.shift.timeRange}) ແລ້ວ.`
-            : `Updated your shift details for ${res.shift.date} (${res.shift.timeRange}).`,
+            ? `ອັບເດດລາຍລະອຽດຮອບວັນທີ ${formattedResDate} (${res.shift.timeRange}) ແລ້ວ.`
+            : `Updated your shift details for ${formattedResDate} (${res.shift.timeRange}).`,
       );
       if (res.moved) {
         setLastShiftAlert({
@@ -1206,14 +1214,15 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     setSuccessMsg(null);
     try {
       await onDecideApproval(shift, participant.id, decision);
+      const formattedShiftDate = formatDateWithYear(shift.date, lang);
       setSuccessMsg(
         decision === 'approve'
           ? isLo
-            ? `ອະນຸມັດ ${getDisplayName(participant)} ເປັນອາສາເພີ່ມເຕີມສຳລັບວັນທີ ${shift.date} (${shift.timeRange}) ແລ້ວ.`
-            : `Approved ${getDisplayName(participant)} as an extra volunteer for ${shift.date} (${shift.timeRange}).`
+            ? `ອະນຸມັດ ${getDisplayName(participant)} ເປັນອາສາເພີ່ມເຕີມສຳລັບວັນທີ ${formattedShiftDate} (${shift.timeRange}) ແລ້ວ.`
+            : `Approved ${getDisplayName(participant)} as an extra volunteer for ${formattedShiftDate} (${shift.timeRange}).`
           : isLo
-            ? `ປະຕິເສດຄຳຂໍເຂົ້າຮ່ວມເພີ່ມເຕີມຂອງ ${getDisplayName(participant)} ວັນທີ ${shift.date}.`
-            : `Declined extra spot request for ${getDisplayName(participant)} on ${shift.date}.`,
+            ? `ປະຕິເສດຄຳຂໍເຂົ້າຮ່ວມເພີ່ມເຕີມຂອງ ${getDisplayName(participant)} ວັນທີ ${formattedShiftDate}.`
+            : `Declined extra spot request for ${getDisplayName(participant)} on ${formattedShiftDate}.`,
       );
     } catch (err) {
       setErrorMsg(
@@ -1239,14 +1248,15 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     setSuccessMsg(null);
     try {
       await onDecideCancelRequest(shift, participant.id, decision);
+      const formattedShiftDate = formatDateWithYear(shift.date, lang);
       setSuccessMsg(
         decision === 'approve'
           ? isLo
-            ? `ກວດສອບ ແລະ ອະນຸມັດການຍົກເລີກຂອງ ${getDisplayName(participant)} ວັນທີ ${shift.date} (${shift.timeRange}) ແລ້ວ.`
-            : `Verified & approved cancellation for ${getDisplayName(participant)} on ${shift.date} (${shift.timeRange}).`
+            ? `ກວດສອບ ແລະ ອະນຸມັດການຍົກເລີກຂອງ ${getDisplayName(participant)} ວັນທີ ${formattedShiftDate} (${shift.timeRange}) ແລ້ວ.`
+            : `Verified & approved cancellation for ${getDisplayName(participant)} on ${formattedShiftDate} (${shift.timeRange}).`
           : isLo
-            ? `ປະຕິເສດຄຳຂໍຍົກເລີກຂອງ ${getDisplayName(participant)} ວັນທີ ${shift.date}. ອາສາສະໝັກຍັງຢູ່ໃນຕາຕະລາງ.`
-            : `Declined cancellation request for ${getDisplayName(participant)} on ${shift.date}. Volunteer remains scheduled.`,
+            ? `ປະຕິເສດຄຳຂໍຍົກເລີກຂອງ ${getDisplayName(participant)} ວັນທີ ${formattedShiftDate}. ອາສາສະໝັກຍັງຢູ່ໃນຕາຕະລາງ.`
+            : `Declined cancellation request for ${getDisplayName(participant)} on ${formattedShiftDate}. Volunteer remains scheduled.`,
       );
     } catch (err) {
       setErrorMsg(
@@ -1923,8 +1933,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
                       >
                         <div>
-                          <span className="font-mono-tabular font-semibold text-[#111111]">
-                            {s.date} ({s.timeRange})
+                          <span className="font-semibold text-[#111111]">
+                            {formatDateWithYear(s.date, lang)} ({s.timeRange})
                           </span>
                           <span className="mx-2 text-slate-300">·</span>
                           <span className="font-medium text-slate-700">
@@ -2322,9 +2332,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                             · {getSpokenLangLabel(u.languages, lang)}
                           </td>
                           <td className="px-3 py-2 font-mono-tabular text-slate-500">
-                            {new Date(
+                            {formatDateTimeWithYear(
                               u.lastLoginAt || u.createdAt,
-                            ).toLocaleString()}
+                              lang,
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -2472,8 +2483,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                     </div>
                     <div className="text-slate-600">
                       {isLo ? 'ຮອບອາສາ: ' : 'Shift: '}
-                      <span className="font-mono-tabular font-semibold text-[#111111]">
-                        {shift.date} ({shift.timeRange})
+                      <span className="font-semibold text-[#111111]">
+                        {formatDateWithYear(shift.date, lang)} ({shift.timeRange})
                       </span>{' '}
                       — {getShiftActivitiesText(shift, lang)} ·{' '}
                       <span className="font-semibold text-[#FB5A0A]">
@@ -2570,8 +2581,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                     </span>
                     <div className="mt-0.5 text-slate-500">
                       {isLo ? 'ຮອບອາສາ: ' : 'Shift: '}
-                      <span className="font-mono-tabular font-semibold text-[#111111]">
-                        {shift.date} ({shift.timeRange})
+                      <span className="font-semibold text-[#111111]">
+                        {formatDateWithYear(shift.date, lang)} ({shift.timeRange})
                       </span>{' '}
                       — {getShiftActivitiesText(shift, lang)}
                     </div>
@@ -2679,7 +2690,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       </span>{' '}
                       <span className="text-slate-600">
                         {!n.summary ? `(${n.volunteerPhone}) · ` : '· '}
-                        {n.shiftDate} ({n.shiftTimeRange}) —{' '}
+                        {formatDateWithYear(n.shiftDate, lang)} ({n.shiftTimeRange}) —{' '}
                         {n.shiftActivities.join(', ')}
                       </span>
                       <div className="mt-0.5 text-[11px] text-slate-500">
@@ -2696,7 +2707,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="font-mono-tabular text-[11px] text-slate-400">
-                        {new Date(n.createdAt).toLocaleString()}
+                        {formatDateTimeWithYear(n.createdAt, lang)}
                       </span>
                       {isUnread && onMarkNotificationsRead && (
                         <button
@@ -2853,12 +2864,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                             ? onOpenShiftInSchedule(shift)
                             : onNavigateSchedule()
                         }
-                        className="font-mono-tabular font-semibold text-[#111111] hover:text-[#FB5A0A] hover:underline"
+                        className="font-semibold text-[#111111] hover:text-[#FB5A0A] hover:underline"
                       >
-                        {shift.date}
+                        {formatDateWithYear(shift.date, lang)}
                       </button>
-                      <span aria-hidden="true">·</span>
-                      <span>{formatDateWithYear(shift.date, lang)}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono-tabular">
                         {shift.timeRange}
@@ -3509,8 +3518,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         description={
           cancelTarget
             ? isLo
-              ? `ທ່ານແນ່ໃຈບໍ່ວ່າຕ້ອງການຍົກເລີກຮອບວັນທີ ${cancelTarget.date} (${cancelTarget.timeRange})? ກະລຸນາແຈ້ງໃນກຸ່ມ WhatsApp ອາສາສະໝັກເພື່ອໃຫ້ທີມຈັດສັນຄົນແທນ.`
-              : `Are you sure you want to leave the ${cancelTarget.date} (${cancelTarget.timeRange}) shift? Please notify the volunteer WhatsApp group so the team can rebalance coverage.`
+              ? `ທ່ານແນ່ໃຈບໍ່ວ່າຕ້ອງການຍົກເລີກຮອບວັນທີ ${formatDateWithYear(cancelTarget.date, lang)} (${cancelTarget.timeRange})? ກະລຸນາແຈ້ງໃນກຸ່ມ WhatsApp ອາສາສະໝັກເພື່ອໃຫ້ທີມຈັດສັນຄົນແທນ.`
+              : `Are you sure you want to leave the ${formatDateWithYear(cancelTarget.date, lang)} (${cancelTarget.timeRange}) shift? Please notify the volunteer WhatsApp group so the team can rebalance coverage.`
             : ''
         }
         confirmLabel={copy.schedule.leaveShift}
@@ -3548,7 +3557,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   {copy.schedule.editShift}
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  {editShiftTarget.date} · {editShiftTarget.timeRange} —{' '}
+                  {formatDateWithYear(editShiftTarget.date, lang)} ·{' '}
+                  {editShiftTarget.timeRange} —{' '}
                   {getShiftActivitiesText(editShiftTarget, lang)}
                 </p>
               </div>
@@ -3576,7 +3586,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 >
                   <option value={editShiftTarget.id}>
                     {isLo ? 'ຄົງໄວ້ຮອບເດີມ: ' : 'Keep current: '}
-                    {editShiftTarget.date} ({editShiftTarget.timeRange}) —{' '}
+                    {formatDateWithYear(editShiftTarget.date, lang)} (
+                    {editShiftTarget.timeRange}) —{' '}
                     {getShiftActivitiesText(editShiftTarget, lang)}
                   </option>
                   {availableRescheduleShifts.map((s) => {
@@ -3591,7 +3602,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                     return (
                       <option key={s.id} value={s.id}>
                         {isLo ? 'ຍ້າຍໄປ: ' : 'Move to: '}
-                        {s.date} ({s.timeRange}) —{' '}
+                        {formatDateWithYear(s.date, lang)} ({s.timeRange}) —{' '}
                         {getShiftActivitiesText(s, lang)} ({suffix})
                       </option>
                     );

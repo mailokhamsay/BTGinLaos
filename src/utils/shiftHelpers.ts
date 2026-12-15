@@ -352,7 +352,15 @@ export function formatDateWithYear(
   lang: UILanguage,
   options?: { includeWeekday?: boolean; long?: boolean },
 ): string {
-  const match = (dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!dateStr) return '';
+  let isoDate = dateStr.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
+    const parsed = new Date(isoDate);
+    if (Number.isNaN(parsed.getTime())) return dateStr;
+    const laos = new Date(parsed.getTime() + 7 * 60 * 60 * 1000);
+    isoDate = laos.toISOString().slice(0, 10);
+  }
+  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match) return dateStr;
   const year = Number(match[1]);
   const month = Number(match[2]);
@@ -361,20 +369,36 @@ export function formatDateWithYear(
   if (Number.isNaN(d.getTime())) return dateStr;
   const weekdayIdx = d.getUTCDay();
   const monthIdx = Math.max(0, Math.min(11, month - 1));
+  const includeWeekday = options?.includeWeekday !== false;
 
   if (lang === 'lo') {
-    const core = `${day} ${LO_MONTHS[monthIdx]} ${year}`;
-    return options?.includeWeekday ? `${LO_WEEKDAYS[weekdayIdx]} · ${core}` : core;
+    const core = `${LO_MONTHS[monthIdx]} ${day}, ${year}`;
+    return includeWeekday ? `${LO_WEEKDAYS[weekdayIdx]}, ${core}` : core;
   }
   const monthName = options?.long
     ? EN_MONTHS_LONG[monthIdx]
     : EN_MONTHS_SHORT[monthIdx];
   const core = `${monthName} ${day}, ${year}`;
-  if (!options?.includeWeekday) return core;
+  if (!includeWeekday) return core;
   const wd = options?.long
     ? EN_WEEKDAYS_LONG[weekdayIdx]
     : EN_WEEKDAYS_SHORT[weekdayIdx];
   return `${wd}, ${core}`;
+}
+
+export function formatDateTimeWithYear(
+  isoStr: string,
+  lang: UILanguage,
+): string {
+  if (!isoStr) return '';
+  const parsed = new Date(isoStr);
+  if (Number.isNaN(parsed.getTime())) {
+    return formatDateWithYear(isoStr, lang);
+  }
+  const laos = new Date(parsed.getTime() + 7 * 60 * 60 * 1000);
+  const datePart = laos.toISOString().slice(0, 10);
+  const timePart = laos.toISOString().slice(11, 16);
+  return `${formatDateWithYear(datePart, lang)} · ${timePart}`;
 }
 
 export function formatMonthShort(dateStr: string, lang: UILanguage): string {
@@ -1105,16 +1129,17 @@ export function buildEmergencyLeadWhatsAppLink(
   const leadPhone = getLeaderPhone(primaryLead);
   const waNum = formatWhatsAppNumber(leadPhone);
   const activitiesText = getShiftActivitiesText(shift, lang);
+  const formattedDate = formatDateWithYear(shift.date, lang);
   const msgText =
     lang === 'lo'
       ? `[Bridge the Gap ມະໂຫສົດ · ແຈ້ງຫາຄົນປ່ຽນຮອບດ່ວນ]\n` +
         `ສະບາຍດີ ${primaryLead}, ${volunteerName || 'ອາສາສະໝັກ'} ມີເຫດຈຳເປັນດ່ວນ ບໍ່ສາມາດມາຮ່ວມຮອບທີ່ປິດຮັບການປ່ຽນແປງ (<72 ຊົ່ວໂມງ) ໄດ້:\n` +
-        `ວັນທີ: ${shift.date} (${shift.timeRange})\n` +
+        `ວັນທີ: ${formattedDate} (${shift.timeRange})\n` +
         `ກິດຈະກຳ: ${activitiesText}\n` +
         `ພວກເຮົາກຳລັງແຈ້ງໃນກຸ່ມ WhatsApp ເພື່ອຫາອາສາທ່ານອື່ນມາແທນທັນທີ.`
       : `[BtG Mahosot Urgent Replacement]\n` +
         `Hi ${primaryLead}, ${volunteerName || 'a volunteer'} has an emergency and cannot attend the locked shift (<72h):\n` +
-        `Date: ${shift.date} (${shift.timeRange})\n` +
+        `Date: ${formattedDate} (${shift.timeRange})\n` +
         `Activity: ${activitiesText}\n` +
         `We are also posting in the main WhatsApp group to find a replacement immediately.`;
   return `https://wa.me/${waNum}?text=${encodeURIComponent(msgText)}`;
@@ -1131,7 +1156,7 @@ export function buildShiftConfirmationWhatsAppLink(
       ? shifts
           .map(
             (s) =>
-              `• ${s.date} (${s.timeRange}): ${getShiftActivitiesText(s, lang)}`,
+              `• ${formatDateWithYear(s.date, lang)} (${s.timeRange}): ${getShiftActivitiesText(s, lang)}`,
           )
           .join('\n')
       : lang === 'lo'
@@ -1170,6 +1195,7 @@ export function buildShiftLeadAndAdminWhatsAppLinks(
     { activities: shift.activities, activitiesLo: shift.activitiesLo || '' },
     lang,
   );
+  const formattedShiftDate = formatDateWithYear(shift.date, lang);
   const msgText =
     lang === 'lo'
       ? `[ແຈ້ງເຕືອນຮອບອາສາ — Bridge the Gap ມະໂຫສົດ]\n` +
@@ -1181,7 +1207,7 @@ export function buildShiftLeadAndAdminWhatsAppLinks(
             : 'ຍົກເລີກການເຂົ້າຮ່ວມຮອບ'
         }\n` +
         `ອາສາສະໝັກ: ${volunteerName}\n` +
-        `ວັນທີ: ${shift.date} (${shift.timeRange})\n` +
+        `ວັນທີ: ${formattedShiftDate} (${shift.timeRange})\n` +
         `ກິດຈະກຳ: ${activitiesText}\n` +
         `ຜູ້ນຳຮອບອາສາ: ${shift.leaders.join(', ') || 'Mailo'}`
       : `[BtG Mahosot Shift Alert]\n` +
@@ -1193,7 +1219,7 @@ export function buildShiftLeadAndAdminWhatsAppLinks(
             : 'CANCELED SHIFT'
         }\n` +
         `Volunteer: ${volunteerName}\n` +
-        `Date: ${shift.date} (${shift.timeRange})\n` +
+        `Date: ${formattedShiftDate} (${shift.timeRange})\n` +
         `Activity: ${activitiesText}\n` +
         `Shift Lead(s): ${shift.leaders.join(', ') || 'Admin'}`;
 
@@ -1503,7 +1529,7 @@ export function exportVolunteerScheduleCsv(
           'ໝາຍເຫດ',
         ]
       : [
-          'Date (YYYY-MM-DD)',
+          'Date',
           'Year',
           'Program Cycle',
           'Time',
@@ -1525,6 +1551,7 @@ export function exportVolunteerScheduleCsv(
   for (const shift of shifts) {
     const cap = getShiftCapacityState(shift);
     const yr = String(getShiftYear(shift));
+    const formattedDate = formatDateWithYear(shift.date, lang);
     const cycleLabel = formatCycleLabel(getShiftCycleKey(shift), lang);
     const activitiesText = getShiftActivitiesText(shift, lang);
     const leadersText =
@@ -1550,7 +1577,7 @@ export function exportVolunteerScheduleCsv(
 
     if (shift.participants.length === 0) {
       rows.push([
-        shift.date,
+        formattedDate,
         yr,
         cycleLabel,
         shift.timeRange,
@@ -1569,7 +1596,7 @@ export function exportVolunteerScheduleCsv(
     } else {
       for (const p of shift.participants) {
         rows.push([
-          shift.date,
+          formattedDate,
           yr,
           cycleLabel,
           shift.timeRange,
