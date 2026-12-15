@@ -8,6 +8,8 @@ import {
   ChevronRight,
   Clock,
   Edit3,
+  Eye,
+  EyeOff,
   Lock,
   Plus,
   Trash2,
@@ -37,6 +39,7 @@ import {
   getShiftActivitiesText,
   getShiftCapacityState,
   getShiftCycleKey,
+  getShiftStartTimestamp,
   getShiftYear,
   getStatusLabel,
   isLeadOrAdminRole,
@@ -125,7 +128,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Multi-year & Program Cycle selectors
+  // Multi-year & Program Cycle selectors (collapsible hide/view)
+  const [showFilterBar, setShowFilterBar] = useState(false);
   const availableYears = useMemo(() => getAvailableYears(shifts), [shifts]);
   const [yearFilter, setYearFilter] = useState<'ALL' | number>('ALL');
   const availableCycles = useMemo(
@@ -165,10 +169,19 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     [scopedShifts],
   );
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const tick = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 60 * 1000);
+    return () => window.clearInterval(tick);
+  }, []);
+
   const { todayLaos, tomorrowLaos } = useMemo(() => {
     const toLaosDate = (daysOffset: number) =>
       new Date(
-        Date.now() + 7 * 60 * 60 * 1000 + daysOffset * 24 * 60 * 60 * 1000,
+        nowMs + 7 * 60 * 60 * 1000 + daysOffset * 24 * 60 * 60 * 1000,
       )
         .toISOString()
         .slice(0, 10);
@@ -176,15 +189,22 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       todayLaos: toLaosDate(0),
       tomorrowLaos: toLaosDate(1),
     };
-  }, []);
+  }, [nowMs]);
 
   const nextImmediateShifts = useMemo(() => {
-    const sorted = [...activityShifts].sort((a, b) =>
+    // Only use real planned/scheduled mission shifts (exclude synthetic prep-window demos)
+    const plannedShifts = scopedShifts.filter(
+      (s) => !s.isPrepWindow && s.category !== 'online',
+    );
+    const pool = plannedShifts.length > 0 ? plannedShifts : activityShifts;
+    const sorted = [...pool].sort((a, b) =>
       `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
     );
-    const upcoming = sorted.filter((s) => s.date >= todayLaos);
+    const upcoming = sorted.filter(
+      (s) => getShiftStartTimestamp(s) > nowMs || s.date >= todayLaos,
+    );
     return (upcoming.length > 0 ? upcoming : sorted).slice(0, 3);
-  }, [activityShifts, todayLaos]);
+  }, [scopedShifts, activityShifts, todayLaos, nowMs]);
 
   const myUpcomingShifts = useMemo(() => {
     if (!currentUser) return [];
@@ -409,59 +429,90 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
   return (
     <div className="space-y-8">
-      {/* Multi-Year & Program Cycle Filter Bar */}
-      <div className="rounded-2xl bg-white border border-neutral-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs font-semibold text-[#111111]">
-          <CalendarIcon className="h-4 w-4 text-[#FB5A0A]" />
-          <span>
-            {lang === 'lo'
-              ? 'ເລືອກປີ ແລະ ຮອບໂຄງການ:'
-              : 'Year & Program Cycle View:'}
-          </span>
+      {/* Multi-Year & Program Cycle Filter Bar (Hide / View) */}
+      <div className="rounded-2xl bg-white border border-neutral-200 px-5 py-3 flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#111111]">
+            <CalendarIcon className="h-4 w-4 text-[#FB5A0A]" />
+            <span>
+              {lang === 'lo'
+                ? 'ຕົວກອງປີ ແລະ ຮອບໂຄງການ'
+                : 'Year & Program Cycle View'}
+            </span>
+            {(yearFilter !== 'ALL' || cycleFilter !== 'ALL') && (
+              <span className="rounded-md bg-[#FB5A0A]/10 border border-[#FB5A0A]/30 px-2 py-0.5 text-[11px] font-semibold text-[#111111]">
+                {yearFilter !== 'ALL' ? yearFilter : copy.common.allYears} ·{' '}
+                {cycleFilter !== 'ALL'
+                  ? formatCycleLabel(cycleFilter, lang)
+                  : copy.common.allCycles}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowFilterBar((prev) => !prev)}
+            aria-expanded={showFilterBar}
+            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1 text-xs font-semibold text-[#111111] hover:border-[#FB5A0A] hover:text-[#FB5A0A] transition-colors"
+          >
+            {showFilterBar ? (
+              <>
+                <EyeOff className="h-3.5 w-3.5" />
+                {lang === 'lo' ? 'ເຊື່ອງ' : 'Hide'}
+              </>
+            ) : (
+              <>
+                <Eye className="h-3.5 w-3.5" />
+                {lang === 'lo' ? 'ສະແດງ' : 'View'}
+              </>
+            )}
+          </button>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <label className="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
-            <span>{copy.common.yearFilterLabel}</span>
-            <select
-              aria-label={copy.common.yearFilterLabel}
-              value={yearFilter}
-              onChange={(e) => {
-                const v = e.target.value;
-                setYearFilter(v === 'ALL' ? 'ALL' : Number(v));
-                setCycleFilter('ALL');
-                setSelectedDate(null);
-              }}
-              className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-            >
-              <option value="ALL">{copy.common.allYears}</option>
-              {availableYears.map((yr) => (
-                <option key={yr} value={yr}>
-                  {yr}
-                </option>
-              ))}
-            </select>
-          </label>
 
-          <label className="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
-            <span>{copy.common.cycleFilterLabel}</span>
-            <select
-              aria-label={copy.common.cycleFilterLabel}
-              value={cycleFilter}
-              onChange={(e) => {
-                setCycleFilter(e.target.value);
-                setSelectedDate(null);
-              }}
-              className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-            >
-              <option value="ALL">{copy.common.allCycles}</option>
-              {availableCycles.map((cycle) => (
-                <option key={cycle} value={cycle}>
-                  {formatCycleLabel(cycle, lang)}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+        {showFilterBar && (
+          <div className="flex flex-wrap items-center gap-2.5 border-t border-neutral-200 pt-3">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
+              <span>{copy.common.yearFilterLabel}</span>
+              <select
+                aria-label={copy.common.yearFilterLabel}
+                value={yearFilter}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setYearFilter(v === 'ALL' ? 'ALL' : Number(v));
+                  setCycleFilter('ALL');
+                  setSelectedDate(null);
+                }}
+                className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              >
+                <option value="ALL">{copy.common.allYears}</option>
+                {availableYears.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
+              <span>{copy.common.cycleFilterLabel}</span>
+              <select
+                aria-label={copy.common.cycleFilterLabel}
+                value={cycleFilter}
+                onChange={(e) => {
+                  setCycleFilter(e.target.value);
+                  setSelectedDate(null);
+                }}
+                className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              >
+                <option value="ALL">{copy.common.allCycles}</option>
+                {availableCycles.map((cycle) => (
+                  <option key={cycle} value={cycle}>
+                    {formatCycleLabel(cycle, lang)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
       </div>
 
       {/* 1. Upcoming & Live Updates Hero Split */}
@@ -476,7 +527,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             </h1>
 
             <div className="mt-4 rounded-xl bg-[#FB5A0A]/10 border-2 border-[#FB5A0A] px-5 py-4">
-              <p className="text-base sm:text-lg font-extrabold text-[#111111] leading-snug">
+              <p className="text-base sm:text-lg font-extrabold text-[#DC2626] leading-snug">
                 {copy.banner.reminder}
               </p>
             </div>
@@ -497,15 +548,24 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               </div>
 
               <div className="mt-3 divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-[#FCFCFA] overflow-hidden">
-                {nextImmediateShifts.map((shift) => {
+                {nextImmediateShifts.map((shift, idx) => {
                   const cap = getShiftCapacityState(shift);
-                  const locked = isShiftWithin72Hours(shift);
-                  const isTomorrow = shift.date === tomorrowLaos;
+                  const locked = isShiftWithin72Hours(shift, nowMs);
+                  const isTomorrow = !shift.isPrepWindow && shift.date === tomorrowLaos;
+                  const diffMs = Math.max(0, getShiftStartTimestamp(shift) - nowMs);
+                  const totalHours = Math.floor(diffMs / (60 * 60 * 1000));
+                  const countdownDays = Math.floor(totalHours / 24);
+                  const countdownHours = totalHours % 24;
+                  const countdownLabel =
+                    lang === 'lo'
+                      ? `${countdownDays} ມື້:${String(countdownHours).padStart(2, '0')} ຊມ`
+                      : `${countdownDays}d:${String(countdownHours).padStart(2, '0')}h`;
+                  const isFeatured = isTomorrow || idx === 0;
                   return (
                     <div
                       key={shift.id}
                       className={`flex flex-wrap items-center justify-between gap-3 ${
-                        isTomorrow
+                        isFeatured
                           ? 'bg-[#FB5A0A]/8 border-l-4 border-l-[#FB5A0A] px-5 py-4 sm:py-5'
                           : 'px-4 py-2.5 text-sm'
                       }`}
@@ -513,19 +573,28 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       <div className="min-w-0 flex-1">
                         <div
                           className={`flex flex-wrap items-center gap-2 ${
-                            isTomorrow
+                            isFeatured
                               ? 'text-xs sm:text-sm text-neutral-800'
                               : 'text-xs text-neutral-600'
                           }`}
                         >
-                          {isTomorrow && (
+                          {isTomorrow ? (
                             <span className="inline-flex items-center rounded-md bg-[#FB5A0A] px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">
                               {lang === 'lo' ? 'ມື້ອື່ນ' : 'Tomorrow'}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-[#FB5A0A] bg-white px-2 py-0.5 text-[11px] font-bold font-mono-tabular text-[#FB5A0A]">
+                              <Clock className="h-3 w-3" />
+                              {diffMs > 0
+                                ? countdownLabel
+                                : lang === 'lo'
+                                  ? 'ກຳລັງດຳເນີນ'
+                                  : 'Now'}
                             </span>
                           )}
                           <span
                             className={`font-mono-tabular ${
-                              isTomorrow
+                              isFeatured
                                 ? 'text-sm sm:text-base font-bold text-[#111111]'
                                 : 'font-semibold text-[#111111]'
                             }`}
@@ -535,7 +604,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                           <span aria-hidden="true">·</span>
                           <span
                             className={`font-mono-tabular ${
-                              isTomorrow ? 'font-semibold text-[#111111]' : ''
+                              isFeatured ? 'font-semibold text-[#111111]' : ''
                             }`}
                           >
                             {shift.timeRange}
@@ -552,7 +621,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         </div>
                         <p
                           className={`mt-1 truncate ${
-                            isTomorrow
+                            isFeatured
                               ? 'text-base sm:text-lg font-extrabold text-[#111111]'
                               : 'font-semibold text-[#111111]'
                           }`}
@@ -561,7 +630,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         </p>
                         <p
                           className={
-                            isTomorrow
+                            isFeatured
                               ? 'mt-0.5 text-xs sm:text-sm font-medium text-neutral-700'
                               : 'text-xs text-neutral-600'
                           }
@@ -581,7 +650,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       <div className="text-right shrink-0">
                         <span
                           className={`font-mono-tabular font-bold ${
-                            isTomorrow
+                            isFeatured
                               ? 'text-lg sm:text-xl font-extrabold text-[#FB5A0A]'
                               : 'text-sm text-[#111111]'
                           }`}
@@ -590,7 +659,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         </span>
                         <p
                           className={
-                            isTomorrow
+                            isFeatured
                               ? 'text-xs sm:text-sm font-semibold text-[#111111]'
                               : 'text-xs text-neutral-600'
                           }
