@@ -241,7 +241,31 @@ function loadStoreFromDisk(): void {
         }
       }
       if (Array.isArray(parsed.schedule) && parsed.schedule.length > 0) {
-        scheduleStore = parsed.schedule;
+        const legacyRegIds = new Set([
+          'reg-2027-01-10-regdesk',
+          'reg-2027-01-10-compdesk',
+          'reg-2027-01-10-discharged',
+          'reg-2027-01-10-nurses',
+          'reg-2027-01-10-exam',
+        ]);
+        const hasUpdatedReg = parsed.schedule.some(
+          (s) => s.id === 'reg-2027-01-10-briefing',
+        );
+        if (!hasUpdatedReg) {
+          const freshRegShifts = buildInitialSchedule().filter(
+            (s) => s.category === 'registration' && s.date === '2027-01-10',
+          );
+          const kept = parsed.schedule.filter(
+            (s) =>
+              !legacyRegIds.has(s.id) ||
+              (Array.isArray(s.participants) && s.participants.length > 0),
+          );
+          scheduleStore = [...kept, ...freshRegShifts].sort((a, b) =>
+            `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
+          );
+        } else {
+          scheduleStore = parsed.schedule;
+        }
       }
       if (Array.isArray(parsed.guidelines) && parsed.guidelines.length > 0) {
         guidelinesStore = parsed.guidelines;
@@ -1628,16 +1652,25 @@ async function createServer() {
       activities: activities.map((a) => String(a).trim()).filter(Boolean),
       activitiesLo: typeof activitiesLo === 'string' ? activitiesLo.trim() : '',
       leaders: normalizedLeaders,
-      minVolunteers: Math.max(1, Number(minVolunteers) || 2),
-      maxVolunteers: Math.max(
-        MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-        Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-      ),
+      minVolunteers: Number.isFinite(Number(minVolunteers))
+        ? Math.max(0, Number(minVolunteers))
+        : 2,
+      maxVolunteers:
+        validCategory === 'registration'
+          ? Math.max(1, Number(maxVolunteers) || 1)
+          : Math.max(
+              MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+              Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+            ),
       participants: leaderParticipants,
       activityIdeas: [],
       status:
         status === 'Complete' || status === 'Not show up' ? status : 'Pending',
       notes: typeof notes === 'string' ? notes.trim() : undefined,
+      roleLabel:
+        typeof (req.body as { roleLabel?: string }).roleLabel === 'string'
+          ? (req.body as { roleLabel?: string }).roleLabel?.trim() || undefined
+          : undefined,
       isPrepWindow:
         validCategory === 'activity' && Boolean(isPrepWindow) ? true : undefined,
     };
@@ -1707,16 +1740,21 @@ async function createServer() {
             : existing.activitiesLo,
         leaders: nextLeaders,
         minVolunteers:
-          typeof body.minVolunteers === 'number' && body.minVolunteers >= 1
+          typeof body.minVolunteers === 'number' && body.minVolunteers >= 0
             ? body.minVolunteers
             : existing.minVolunteers,
         maxVolunteers:
           typeof body.maxVolunteers === 'number' && body.maxVolunteers >= 1
-            ? Math.max(MIN_STANDARD_VOLUNTEERS_PER_SHIFT, body.maxVolunteers)
-            : Math.max(
-                MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-                existing.maxVolunteers,
-              ),
+            ? (body.category || existing.category) === 'registration'
+              ? body.maxVolunteers
+              : Math.max(MIN_STANDARD_VOLUNTEERS_PER_SHIFT, body.maxVolunteers)
+            : (body.category || existing.category) === 'registration' &&
+                existing.maxVolunteers >= 1
+              ? existing.maxVolunteers
+              : Math.max(
+                  MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+                  existing.maxVolunteers,
+                ),
         status:
           body.status === 'Pending' ||
           body.status === 'Complete' ||
@@ -1724,6 +1762,10 @@ async function createServer() {
             ? body.status
             : existing.status,
         notes: typeof body.notes === 'string' ? body.notes.trim() : existing.notes,
+        roleLabel:
+          typeof body.roleLabel === 'string'
+            ? body.roleLabel.trim() || undefined
+            : existing.roleLabel,
         isPrepWindow:
           typeof body.isPrepWindow === 'boolean'
             ? body.isPrepWindow

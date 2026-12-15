@@ -98,6 +98,7 @@ export interface ShiftSlot {
   activityIdeas: ActivityIdea[];
   status: ShiftStatus;
   notes?: string;
+  roleLabel?: string;
   deskType?: RegistrationDeskType;
   isPrepWindow?: boolean;
 }

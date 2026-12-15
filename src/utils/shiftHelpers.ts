@@ -578,10 +578,13 @@ export function getShiftCapacityState(shift: ShiftSlot): {
   hasLead: boolean;
   tagKey: 'full' | 'approvalRequired' | 'neededLead' | 'needed';
 } {
-  const standardLimit = Math.max(
-    MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-    shift.maxVolunteers || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-  );
+  const standardLimit =
+    shift.category === 'registration' && shift.maxVolunteers > 0
+      ? shift.maxVolunteers
+      : Math.max(
+          MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+          shift.maxVolunteers || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+        );
   const activeParticipants = shift.participants.filter(
     (p) => getParticipantApprovalStatus(p) === 'approved',
   );

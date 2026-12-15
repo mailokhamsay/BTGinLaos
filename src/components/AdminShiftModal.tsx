@@ -97,10 +97,12 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
     setLeadersText(shift?.leaders.join(', ') || '');
     setMinVolunteers(shift?.minVolunteers ?? 2);
     setMaxVolunteers(
-      Math.max(
-        MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-        shift?.maxVolunteers ?? MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-      ),
+      shift?.category === 'registration'
+        ? Math.max(1, shift.maxVolunteers ?? 1)
+        : Math.max(
+            MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+            shift?.maxVolunteers ?? MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+          ),
     );
     setStatus(shift?.status || 'Pending');
     setNotes(shift?.notes || '');
@@ -136,11 +138,16 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
           activities,
           activitiesLo,
           leaders,
-          minVolunteers: Number(minVolunteers) || 2,
-          maxVolunteers: Math.max(
-            MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-            Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-          ),
+          minVolunteers: Number.isFinite(Number(minVolunteers))
+            ? Math.max(0, Number(minVolunteers))
+            : 2,
+          maxVolunteers:
+            category === 'registration'
+              ? Math.max(1, Number(maxVolunteers) || 1)
+              : Math.max(
+                  MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+                  Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+                ),
           status,
           notes,
           isPrepWindow: category === 'activity' ? isPrepWindow : false,
@@ -157,11 +164,16 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
           activities,
           activitiesLo,
           leaders,
-          minVolunteers: Number(minVolunteers) || 2,
-          maxVolunteers: Math.max(
-            MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-            Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-          ),
+          minVolunteers: Number.isFinite(Number(minVolunteers))
+            ? Math.max(0, Number(minVolunteers))
+            : 2,
+          maxVolunteers:
+            category === 'registration'
+              ? Math.max(1, Number(maxVolunteers) || 1)
+              : Math.max(
+                  MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+                  Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+                ),
           status,
           notes,
           isPrepWindow: category === 'activity' ? isPrepWindow : false,
@@ -478,18 +490,22 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  Standard Volunteers (Min 5)
+                  {category === 'registration'
+                    ? 'Standard Volunteers (Min 1)'
+                    : 'Standard Volunteers (Min 5)'}
                 </label>
                 <input
                   type="number"
-                  min={MIN_STANDARD_VOLUNTEERS_PER_SHIFT}
+                  min={category === 'registration' ? 1 : MIN_STANDARD_VOLUNTEERS_PER_SHIFT}
                   max={30}
                   value={maxVolunteers}
                   onChange={(e) => setMaxVolunteers(Number(e.target.value))}
                   className="w-full min-h-[40px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono-tabular"
                 />
                 <p className="mt-1 text-[10px] text-slate-500">
-                  6+ needs Admin approval; Leads &amp; Core Team unlimited
+                  {category === 'registration'
+                    ? 'Extra volunteers above limit require Admin approval'
+                    : '6+ needs Admin approval; Leads & Core Team unlimited'}
                 </p>
               </div>
             </div>

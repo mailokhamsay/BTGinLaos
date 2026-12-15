@@ -405,6 +405,13 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         </span>
       );
     }
+    if (shift.roleLabel?.includes('BtG team')) {
+      return (
+        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F2942]">
+          {lang === 'lo' ? 'ທີມ BtG' : 'BtG Team'}
+        </span>
+      );
+    }
     if (cap.tagKey === 'neededLead') {
       return (
         <span className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700">
@@ -413,8 +420,12 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-800">
-        {copy.schedule.neededTag}
+      <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+        {shift.category === 'registration'
+          ? lang === 'lo'
+            ? 'ຍັງວ່າງ / Open'
+            : 'Open / ຍັງວ່າງ'
+          : copy.schedule.neededTag}
       </span>
     );
   };
@@ -1003,6 +1014,24 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         </div>
       )}
 
+      {category === 'registration' && (
+        <div className="rounded-xl border border-orange-200 bg-orange-50/70 px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-sm font-bold text-[#0F2942]">
+              ວັນອາທິດ / Sunday · 10 ມັງກອນ / January 2027
+            </p>
+            <p className="text-xs text-slate-600">
+              {lang === 'lo'
+                ? 'ຕາຕະລາງມື້ລົງທະບຽນ: 07:30 ປະຊຸມຊີ້ແຈງທີມ BtG · 08:00–12:00 (ຮອບເຊົ້າ) · 13:00–16:00 (ຮອບບ່າຍ)'
+                : 'Registration Day Schedule: 07:30 BtG Team Briefing · 08:00–12:00 Morning Shift · 13:00–16:00 Afternoon Shift'}
+            </p>
+          </div>
+          <span className="inline-flex items-center rounded-full border border-orange-300 bg-white px-3 py-1 text-xs font-semibold text-orange-800">
+            Mahosot Hospital · Registration Day
+          </span>
+        </div>
+      )}
+
       {/* Desktop Data Table mirroring Google Sheet Structure */}
       <div className="hidden lg:block overflow-x-auto rounded-2xl bg-white border border-slate-200">
         <table className="w-full border-collapse text-left text-sm">
@@ -1042,11 +1071,16 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     <div>{shift.timeRange}</div>
                     <div className="text-slate-400">{shift.period}</div>
                   </td>
-                  <td className="px-4 py-3.5 min-w-[210px]">
+                  <td className="px-4 py-3.5 min-w-[240px]">
                     <div className="font-semibold text-[#0F2942]">
                       {shift.activities.join(', ')}
                     </div>
                     <div className="text-xs text-slate-500">{shift.activitiesLo}</div>
+                    {shift.notes && (
+                      <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                        {shift.notes}
+                      </p>
+                    )}
 
                     {shift.activityIdeas.length > 0 && (
                       <ul className="mt-2 space-y-1 text-xs text-orange-800">
@@ -1094,8 +1128,18 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   <td className="px-4 py-3.5 text-xs font-semibold text-[#0F2942] whitespace-nowrap">
                     {distinctLangs.join(' / ') || 'LA'}
                   </td>
-                  <td className="px-4 py-3.5 text-xs text-slate-700">
-                    {distinctRoles.join(', ')}
+                  <td className="px-4 py-3.5 text-xs text-slate-700 whitespace-nowrap">
+                    <div className="font-semibold text-[#0F2942]">
+                      {shift.roleLabel ||
+                        (shift.category === 'registration'
+                          ? 'ອາສາສະໝັກ / Volunteer'
+                          : distinctRoles.join(', ') || 'ອາສາສະໝັກ / Volunteer')}
+                    </div>
+                    {shift.roleLabel && distinctRoles.length > 0 && (
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        {distinctRoles.join(', ')}
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-3.5 min-w-[230px]">
                     <div className="space-y-1.5">
@@ -1279,6 +1323,16 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     {shift.activities.join(', ')}
                   </h3>
                   <p className="text-xs text-slate-500">{shift.activitiesLo}</p>
+                  {shift.roleLabel && (
+                    <p className="mt-1 text-xs font-semibold text-orange-800">
+                      Role: {shift.roleLabel}
+                    </p>
+                  )}
+                  {shift.notes && (
+                    <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                      {shift.notes}
+                    </p>
+                  )}
                 </div>
                 <div className="text-right shrink-0">
                   <span className="font-mono-tabular text-sm font-bold text-[#0F2942]">

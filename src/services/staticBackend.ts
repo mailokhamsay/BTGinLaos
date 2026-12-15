@@ -265,12 +265,38 @@ function loadStore(): StaticStoreState {
     const raw = window.localStorage.getItem(STATIC_STORE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<StaticStoreState>;
+    const loadedSchedule =
+      Array.isArray(parsed.schedule) && parsed.schedule.length > 0
+        ? parsed.schedule
+        : fallback.schedule;
+    const legacyRegIds = new Set([
+      'reg-2027-01-10-regdesk',
+      'reg-2027-01-10-compdesk',
+      'reg-2027-01-10-discharged',
+      'reg-2027-01-10-nurses',
+      'reg-2027-01-10-exam',
+    ]);
+    const hasUpdatedReg = loadedSchedule.some(
+      (s) => s.id === 'reg-2027-01-10-briefing',
+    );
+    const schedule = hasUpdatedReg
+      ? loadedSchedule
+      : [
+          ...loadedSchedule.filter(
+            (s) =>
+              !legacyRegIds.has(s.id) ||
+              (Array.isArray(s.participants) && s.participants.length > 0),
+          ),
+          ...fallback.schedule.filter(
+            (s) => s.category === 'registration' && s.date === '2027-01-10',
+          ),
+        ].sort((a, b) =>
+          `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
+        );
+
     return {
       users: Array.isArray(parsed.users) ? parsed.users : fallback.users,
-      schedule:
-        Array.isArray(parsed.schedule) && parsed.schedule.length > 0
-          ? parsed.schedule
-          : fallback.schedule,
+      schedule,
       guidelines:
         Array.isArray(parsed.guidelines) && parsed.guidelines.length > 0
           ? parsed.guidelines
@@ -1827,11 +1853,16 @@ export const staticBackend = {
       activitiesLo:
         typeof payload.activitiesLo === 'string' ? payload.activitiesLo.trim() : '',
       leaders: normalizedLeaders,
-      minVolunteers: Math.max(1, Number(payload.minVolunteers) || 2),
-      maxVolunteers: Math.max(
-        MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-        Number(payload.maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-      ),
+      minVolunteers: Number.isFinite(Number(payload.minVolunteers))
+        ? Math.max(0, Number(payload.minVolunteers))
+        : 2,
+      maxVolunteers:
+        payload.category === 'registration'
+          ? Math.max(1, Number(payload.maxVolunteers) || 1)
+          : Math.max(
+              MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+              Number(payload.maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+            ),
       participants: leaderParticipants,
       activityIdeas: [],
       status:
@@ -1839,6 +1870,10 @@ export const staticBackend = {
           ? payload.status
           : 'Pending',
       notes: typeof payload.notes === 'string' ? payload.notes.trim() : undefined,
+      roleLabel:
+        typeof (payload as { roleLabel?: string }).roleLabel === 'string'
+          ? (payload as { roleLabel?: string }).roleLabel?.trim() || undefined
+          : undefined,
       isPrepWindow:
         payload.category === 'activity' && Boolean(payload.isPrepWindow)
           ? true
@@ -1904,13 +1939,18 @@ export const staticBackend = {
           : existing.activitiesLo,
       leaders: nextLeaders,
       minVolunteers:
-        typeof payload.minVolunteers === 'number' && payload.minVolunteers >= 1
+        typeof payload.minVolunteers === 'number' && payload.minVolunteers >= 0
           ? payload.minVolunteers
           : existing.minVolunteers,
       maxVolunteers:
         typeof payload.maxVolunteers === 'number' && payload.maxVolunteers >= 1
-          ? Math.max(MIN_STANDARD_VOLUNTEERS_PER_SHIFT, payload.maxVolunteers)
-          : Math.max(MIN_STANDARD_VOLUNTEERS_PER_SHIFT, existing.maxVolunteers),
+          ? (payload.category || existing.category) === 'registration'
+            ? payload.maxVolunteers
+            : Math.max(MIN_STANDARD_VOLUNTEERS_PER_SHIFT, payload.maxVolunteers)
+          : (payload.category || existing.category) === 'registration' &&
+              existing.maxVolunteers >= 1
+            ? existing.maxVolunteers
+            : Math.max(MIN_STANDARD_VOLUNTEERS_PER_SHIFT, existing.maxVolunteers),
       status:
         payload.status === 'Pending' ||
         payload.status === 'Complete' ||
@@ -1918,6 +1958,10 @@ export const staticBackend = {
           ? payload.status
           : existing.status,
       notes: typeof payload.notes === 'string' ? payload.notes.trim() : existing.notes,
+      roleLabel:
+        typeof payload.roleLabel === 'string'
+          ? payload.roleLabel.trim() || undefined
+          : existing.roleLabel,
       isPrepWindow:
         typeof payload.isPrepWindow === 'boolean'
           ? payload.isPrepWindow
