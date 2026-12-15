@@ -73,6 +73,7 @@ interface StaticStoreState {
   certificateApprovals: CertificateVerificationRecord[];
   notifications: ShiftNotification[];
   volunteerLeadGrants?: StoredStaticLeadGrant[];
+  migratedLeadGrantsToDirectory?: boolean;
   claimedLeadCodeHash: string | null;
   claimedResetCodeHash: string | null;
   adminMismatchAttempts?: Record<string, number>;
@@ -294,7 +295,7 @@ function loadStore(): StaticStoreState {
           `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
         );
 
-    return {
+    const loadedStore: StaticStoreState = {
       users: Array.isArray(parsed.users) ? parsed.users : fallback.users,
       schedule,
       guidelines:
@@ -317,6 +318,7 @@ function loadStore(): StaticStoreState {
               Boolean(g && g.id && g.fullName && g.phone && g.codeHash),
           )
         : [],
+      migratedLeadGrantsToDirectory: Boolean(parsed.migratedLeadGrantsToDirectory),
       claimedLeadCodeHash:
         typeof parsed.claimedLeadCodeHash === 'string'
           ? parsed.claimedLeadCodeHash
@@ -331,6 +333,23 @@ function loadStore(): StaticStoreState {
           ? parsed.adminMismatchAttempts
           : {},
     };
+
+    if (
+      !loadedStore.migratedLeadGrantsToDirectory &&
+      loadedStore.volunteerLeadGrants &&
+      loadedStore.volunteerLeadGrants.length > 0
+    ) {
+      for (const g of loadedStore.volunteerLeadGrants) {
+        syncLeadGrantToDirectory(loadedStore, {
+          fullName: g.fullName,
+          phone: g.phone,
+        });
+      }
+      loadedStore.migratedLeadGrantsToDirectory = true;
+      saveStore(loadedStore);
+    }
+
+    return loadedStore;
   } catch {
     return fallback;
   }
@@ -393,6 +412,116 @@ function sanitizeLeadGrant(
     updatedAt: grant.updatedAt,
     registeredUserId: registered?.id,
   };
+}
+
+function syncLeadGrantToDirectory(
+  store: StaticStoreState,
+  entry: {
+    fullName: string;
+    nickname?: string;
+    phone: string;
+    languages?: SpokenLanguages;
+    previousFullName?: string;
+    previousPhone?: string;
+  },
+): boolean {
+  const cleanName = entry.fullName.trim().replace(/\s+/g, ' ').slice(0, 100);
+  const cleanPhone = normalizePhone(entry.phone);
+  const pKey = phoneLookupKey(cleanPhone);
+  if (!cleanName || pKey.length < 7) return false;
+
+  const cleanNameLower = cleanName.toLowerCase();
+  const firstWordLower = cleanNameLower.split(/\s+/)[0] || '';
+  const prevPKey = entry.previousPhone ? phoneLookupKey(entry.previousPhone) : '';
+  const prevNameLower = entry.previousFullName
+    ? normalizeNameKey(entry.previousFullName)
+    : '';
+  const matchedUser = store.users.find((u) => phoneLookupKey(u.phone) === pKey);
+  const resolvedLang: SpokenLanguages | undefined =
+    entry.languages || matchedUser?.languages;
+  const hasExplicitNickname = typeof entry.nickname === 'string';
+  const explicitNickname = hasExplicitNickname
+    ? entry.nickname!.trim().replace(/\s+/g, ' ').slice(0, 60) || undefined
+    : undefined;
+  const fallbackNickname = matchedUser?.nickname?.trim() || undefined;
+
+  let idx = store.directory.leaders.findIndex(
+    (l) => phoneLookupKey(l.phone) === pKey,
+  );
+  if (idx === -1 && prevPKey.length >= 7) {
+    idx = store.directory.leaders.findIndex(
+      (l) => phoneLookupKey(l.phone) === prevPKey,
+    );
+  }
+  if (idx === -1) {
+    idx = store.directory.leaders.findIndex(
+      (l) => l.name.trim().toLowerCase() === cleanNameLower,
+    );
+  }
+  if (idx === -1 && prevNameLower) {
+    idx = store.directory.leaders.findIndex(
+      (l) => l.name.trim().toLowerCase() === prevNameLower,
+    );
+  }
+  if (idx === -1 && firstWordLower.length >= 2) {
+    idx = store.directory.leaders.findIndex((l) => {
+      const words = l.name.trim().toLowerCase().split(/\s+/);
+      return words.length === 1 && words[0] === firstWordLower;
+    });
+  }
+
+  if (idx !== -1) {
+    const existing = store.directory.leaders[idx];
+    const nextLang = resolvedLang || existing.languages || 'LA+EN';
+    const nextNickname = hasExplicitNickname
+      ? explicitNickname
+      : fallbackNickname || existing.nickname;
+    if (
+      existing.name === cleanName &&
+      existing.nickname === nextNickname &&
+      existing.phone === cleanPhone &&
+      existing.languages === nextLang
+    ) {
+      return false;
+    }
+    store.directory.leaders[idx] = {
+      ...existing,
+      name: cleanName,
+      nickname: nextNickname,
+      phone: cleanPhone,
+      languages: nextLang,
+    };
+    return true;
+  }
+
+  store.directory.leaders.push({
+    name: cleanName,
+    nickname: hasExplicitNickname ? explicitNickname : fallbackNickname,
+    roleTitleEn: 'Volunteer Lead',
+    roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
+    phone: cleanPhone,
+    languages: resolvedLang || 'LA+EN',
+  });
+  return true;
+}
+
+function removeLeadGrantFromDirectory(
+  store: StaticStoreState,
+  grant: { fullName: string; phone: string },
+): boolean {
+  const pKey = phoneLookupKey(grant.phone);
+  const nameLower = normalizeNameKey(grant.fullName);
+  const before = store.directory.leaders.length;
+  store.directory.leaders = store.directory.leaders.filter((l) => {
+    const isCoordinator =
+      l.roleTitleEn.toLowerCase().includes('coordinator') ||
+      l.name.trim().toLowerCase() === 'mailo';
+    if (isCoordinator) return true;
+    const matchesPhone = pKey.length >= 7 && phoneLookupKey(l.phone) === pKey;
+    const matchesName = Boolean(nameLower) && l.name.trim().toLowerCase() === nameLower;
+    return !matchesPhone && !matchesName;
+  });
+  return store.directory.leaders.length !== before;
 }
 
 function findLeadGrantForApplicant(
@@ -555,13 +684,15 @@ function recordShiftNotification(
     shiftTimeRange: shift.timeRange,
     shiftActivities: [...shift.activities],
     shiftLeaders: shift.leaders.map((l) => normalizeLeaderName(l)).filter(Boolean),
-    volunteerName: participant.name,
+    volunteerName: participant.nickname?.trim() || participant.name,
     volunteerPhone: participant.phone,
     volunteerRole: participant.role,
     participationMode: participant.participationMode,
     pendingAdminApproval: action === 'joined' ? pendingAdminApproval : undefined,
     summary: options?.summary,
-    actorName: options?.actor?.fullName,
+    actorName: options?.actor
+      ? options.actor.nickname?.trim() || options.actor.fullName
+      : undefined,
     actorRole: options?.actor?.preferredRole,
     targetUserIds: targets.targetUserIds,
     targetUserPhones: targets.targetUserPhones,
@@ -755,6 +886,7 @@ export const staticBackend = {
 
   async registerVolunteer(input: {
     fullName: string;
+    nickname?: string;
     phone: string;
     password: string;
     email?: string;
@@ -766,6 +898,7 @@ export const staticBackend = {
     const store = loadStore();
     const {
       fullName,
+      nickname,
       phone,
       password,
       email,
@@ -876,10 +1009,15 @@ export const staticBackend = {
       participationMode === 'online' || participationMode === 'core_team'
         ? participationMode
         : 'onsite';
+    const cleanNickname =
+      typeof nickname === 'string' && nickname.trim()
+        ? nickname.trim().replace(/\s+/g, ' ').slice(0, 60)
+        : undefined;
     const nowIso = new Date().toISOString();
     const user: StoredStaticUser = {
       id: makeId('vol-'),
       fullName: fullName.trim().slice(0, 100),
+      nickname: cleanNickname,
       phone: normalizePhone(phone),
       email:
         typeof email === 'string' && email.trim()
@@ -895,6 +1033,14 @@ export const staticBackend = {
     };
 
     store.users.push(user);
+    if (isLeadOrAdminRole(user.preferredRole)) {
+      syncLeadGrantToDirectory(store, {
+        fullName: user.fullName,
+        nickname: user.nickname,
+        phone: user.phone,
+        languages: user.languages,
+      });
+    }
     saveStore(store);
     const token = saveStaticSessionToken(user.id) || `static:${user.id}`;
     return { token, user: sanitizeUser(user) };
@@ -1091,6 +1237,7 @@ export const staticBackend = {
   async updateProfile(
     input: {
       fullName?: string;
+      nickname?: string;
       phone?: string;
       email?: string;
       languages?: SpokenLanguages;
@@ -1102,8 +1249,15 @@ export const staticBackend = {
   ): Promise<{ user: VolunteerUser }> {
     const store = loadStore();
     const user = requireAuthUser(store, tokenOverride);
+    const prevFullName = user.fullName;
+    const prevPhone = user.phone;
     if (typeof input.fullName === 'string' && input.fullName.trim().length >= 2) {
       user.fullName = input.fullName.trim().slice(0, 100);
+    }
+    if (typeof input.nickname === 'string') {
+      user.nickname = input.nickname.trim()
+        ? input.nickname.trim().replace(/\s+/g, ' ').slice(0, 60)
+        : undefined;
     }
     if (typeof input.phone === 'string' && phoneLookupKey(input.phone).length >= 7) {
       user.phone = normalizePhone(input.phone);
@@ -1214,12 +1368,24 @@ export const staticBackend = {
           ? {
               ...p,
               name: user.fullName,
+              nickname: user.nickname,
               email: user.email,
               languages: user.languages,
             }
           : p,
       ),
     }));
+
+    if (isLeadOrAdminRole(user.preferredRole)) {
+      syncLeadGrantToDirectory(store, {
+        fullName: user.fullName,
+        nickname: user.nickname,
+        phone: user.phone,
+        languages: user.languages,
+        previousFullName: prevFullName,
+        previousPhone: prevPhone,
+      });
+    }
 
     saveStore(store);
     return { user: sanitizeUser(user) };
@@ -1288,6 +1454,7 @@ export const staticBackend = {
       id: `${shift.id}-p-${makeId()}`,
       volunteerId: user.id,
       name: user.fullName,
+      nickname: user.nickname,
       phone: user.phone,
       email: user.email,
       languages: user.languages,
@@ -1383,7 +1550,7 @@ export const staticBackend = {
         }),
       };
       recordShiftNotification(store, 'participant_updated', store.schedule[idx], target, false, {
-        summary: `${target.name} withdrew their cancellation request and will keep this shift`,
+        summary: `${target.nickname?.trim() || target.name} withdrew their cancellation request and will keep this shift`,
         actor: user,
         targetParticipants: [target],
         targetTab: 'schedule',
@@ -1433,7 +1600,7 @@ export const staticBackend = {
         { ...target, cancelRequest },
         false,
         {
-          summary: `${target.name} requested shift cancellation (< 7 days) — Reason: "${cancelRequest.reason}" · Cover: ${cancelRequest.coverVolunteer}`,
+          summary: `${target.nickname?.trim() || target.name} requested shift cancellation (< 7 days) — Reason: "${cancelRequest.reason}" · Cover: ${cancelRequest.coverVolunteer}`,
           actor: user,
           targetParticipants: [target],
           targetTab: 'schedule',
@@ -1460,7 +1627,7 @@ export const staticBackend = {
       {
         summary: isOwner
           ? undefined
-          : `${user.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead'} (${user.fullName}) removed ${target.name} from this shift`,
+          : `${user.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead'} (${user.nickname?.trim() || user.fullName}) removed ${target.nickname?.trim() || target.name} from this shift`,
         actor: user,
         targetParticipants: [target],
         targetTab: 'schedule',
@@ -1659,7 +1826,7 @@ export const staticBackend = {
       updatedSlot,
       false,
       {
-        summary: `${user.fullName} updated their shift role/mode (${updatedSlot.role}, ${updatedSlot.participationMode || 'onsite'})`,
+        summary: `${user.nickname?.trim() || user.fullName} updated their shift role/mode (${updatedSlot.role}, ${updatedSlot.participationMode || 'onsite'})`,
         actor: user,
         targetParticipants: [updatedSlot],
         targetTab: 'schedule',
@@ -1711,10 +1878,10 @@ export const staticBackend = {
     recordCustomNotification(store, {
       action: 'shift_status_changed',
       shift: store.schedule[idx],
-      volunteerName: affected[0]?.name || user.fullName,
+      volunteerName: affected[0]?.nickname?.trim() || affected[0]?.name || user.nickname?.trim() || user.fullName,
       volunteerPhone: affected[0]?.phone || user.phone,
       volunteerRole: affected[0]?.role || user.preferredRole,
-      summary: `${actorLabel} (${user.fullName}) marked attendance status as "${status}"${
+      summary: `${actorLabel} (${user.nickname?.trim() || user.fullName}) marked attendance status as "${status}"${
         status === 'Complete' ? ' — check Certificate & Records' : ''
       }`,
       actor: user,
@@ -1745,7 +1912,7 @@ export const staticBackend = {
       id: makeId('idea-'),
       text: text.trim().slice(0, 240),
       authorName:
-        user?.fullName ||
+        (user ? user.nickname?.trim() || user.fullName : '') ||
         (typeof authorName === 'string' && authorName.trim()
           ? authorName.trim().slice(0, 60)
           : 'Volunteer'),
@@ -2068,6 +2235,7 @@ export const staticBackend = {
     shiftId: string,
     payload: {
       name: string;
+      nickname?: string;
       phone: string;
       email?: string;
       languages: SpokenLanguages;
@@ -2097,13 +2265,24 @@ export const staticBackend = {
     const isAdminActor = user.preferredRole === 'Admin';
     const needsApproval = !exempt && cap.needsAdminApproval && !isAdminActor;
 
+    const normalizedManualPhone =
+      payload.phone && payload.phone.trim()
+        ? normalizePhone(payload.phone)
+        : '020 00000000';
+    const matchedAccount = store.users.find(
+      (u) => phoneLookupKey(u.phone) === phoneLookupKey(normalizedManualPhone),
+    );
+    const cleanManualNickname =
+      typeof payload.nickname === 'string' && payload.nickname.trim()
+        ? payload.nickname.trim().replace(/\s+/g, ' ').slice(0, 60)
+        : matchedAccount?.nickname?.trim() || undefined;
+
     const newParticipant: ShiftParticipant = {
       id: `${shift.id}-m-${makeId()}`,
+      volunteerId: matchedAccount?.id,
       name: payload.name.trim().slice(0, 100),
-      phone:
-        payload.phone && payload.phone.trim()
-          ? normalizePhone(payload.phone)
-          : '020 00000000',
+      nickname: cleanManualNickname,
+      phone: normalizedManualPhone,
       email: payload.email?.trim() || undefined,
       languages: payload.languages,
       role: payload.role,
@@ -2134,6 +2313,9 @@ export const staticBackend = {
     };
     const actorLabel =
       user.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+    const actorDisplay = user.nickname?.trim() || user.fullName;
+    const participantDisplay =
+      newParticipant.nickname?.trim() || newParticipant.name;
     recordShiftNotification(
       store,
       'participant_added',
@@ -2141,7 +2323,7 @@ export const staticBackend = {
       newParticipant,
       needsApproval,
       {
-        summary: `${actorLabel} (${user.fullName}) added ${newParticipant.name} to this shift (${newParticipant.role})`,
+        summary: `${actorLabel} (${actorDisplay}) added ${participantDisplay} to this shift (${newParticipant.role})`,
         actor: user,
         targetParticipants: [newParticipant],
         targetTab: 'schedule',
@@ -2157,6 +2339,7 @@ export const staticBackend = {
     participantId: string,
     payload: {
       name?: string;
+      nickname?: string;
       phone?: string;
       email?: string;
       languages?: SpokenLanguages;
@@ -2186,6 +2369,10 @@ export const staticBackend = {
             typeof payload.name === 'string' && payload.name.trim()
               ? payload.name.trim()
               : p.name,
+          nickname:
+            typeof payload.nickname === 'string'
+              ? payload.nickname.trim().replace(/\s+/g, ' ').slice(0, 60) || undefined
+              : p.nickname,
           phone:
             typeof payload.phone === 'string' && payload.phone.trim()
               ? normalizePhone(payload.phone)
@@ -2215,7 +2402,7 @@ export const staticBackend = {
         updated,
         false,
         {
-          summary: `${actorLabel} (${user.fullName}) updated ${updated.name}'s shift slot`,
+          summary: `${actorLabel} (${user.nickname?.trim() || user.fullName}) updated ${updated.nickname?.trim() || updated.name}'s shift slot`,
           actor: user,
           targetParticipants: [updated],
           targetTab: updated.status === 'Complete' ? 'account' : 'schedule',
@@ -2277,8 +2464,8 @@ export const staticBackend = {
       {
         summary:
           decision === 'approve'
-            ? `Admin (${user.fullName}) approved ${target.name}'s extra volunteer spot (6th+)`
-            : `Admin (${user.fullName}) declined ${target.name}'s extra shift request — please choose another open shift`,
+            ? `Admin (${user.nickname?.trim() || user.fullName}) approved ${target.nickname?.trim() || target.name}'s extra volunteer spot (6th+)`
+            : `Admin (${user.nickname?.trim() || user.fullName}) declined ${target.nickname?.trim() || target.name}'s extra shift request — please choose another open shift`,
         actor: user,
         targetParticipants: [target],
         targetTab: 'schedule',
@@ -2338,8 +2525,8 @@ export const staticBackend = {
       {
         summary:
           decision === 'approve'
-            ? `${actorLabel} (${user.fullName}) verified coverage (${cancelReq.coverVolunteer}) & approved ${target.name}'s shift cancellation${cleanNote ? ` — ${cleanNote}` : ''}`
-            : `${actorLabel} (${user.fullName}) declined ${target.name}'s cancellation request — please attend or arrange verified coverage${cleanNote ? ` (${cleanNote})` : ''}`,
+            ? `${actorLabel} (${user.nickname?.trim() || user.fullName}) verified coverage (${cancelReq.coverVolunteer}) & approved ${target.nickname?.trim() || target.name}'s shift cancellation${cleanNote ? ` — ${cleanNote}` : ''}`
+            : `${actorLabel} (${user.nickname?.trim() || user.fullName}) declined ${target.nickname?.trim() || target.name}'s cancellation request — please attend or arrange verified coverage${cleanNote ? ` (${cleanNote})` : ''}`,
         actor: user,
         targetParticipants: [target],
         targetTab: 'schedule',
@@ -2383,13 +2570,19 @@ export const staticBackend = {
         s.activities.some((a) => a.toLowerCase() === task.toLowerCase()),
     );
 
+    const normalizedOnlinePhone =
+      payload.phone && payload.phone.trim()
+        ? normalizePhone(payload.phone)
+        : '020 00000000';
+    const matchedOnlineUser = store.users.find(
+      (u) => phoneLookupKey(u.phone) === phoneLookupKey(normalizedOnlinePhone),
+    );
     const newParticipant: ShiftParticipant = {
       id: makeId('online-vol-'),
+      volunteerId: matchedOnlineUser?.id,
       name: payload.name.trim().slice(0, 100),
-      phone:
-        payload.phone && payload.phone.trim()
-          ? normalizePhone(payload.phone)
-          : '020 00000000',
+      nickname: matchedOnlineUser?.nickname?.trim() || undefined,
+      phone: normalizedOnlinePhone,
       email: payload.email?.trim() || undefined,
       languages: payload.languages,
       role: 'Volunteer',
@@ -2442,7 +2635,7 @@ export const staticBackend = {
       newParticipant,
       false,
       {
-        summary: `${actorLabel} (${user.fullName}) recorded Online Volunteer "${newParticipant.name}" (${newParticipant.status})`,
+        summary: `${actorLabel} (${user.nickname?.trim() || user.fullName}) recorded Online Volunteer "${newParticipant.nickname?.trim() || newParticipant.name}" (${newParticipant.status})`,
         actor: user,
         targetParticipants: [newParticipant],
         targetTab: 'account',
@@ -2499,6 +2692,10 @@ export const staticBackend = {
     if (Array.isArray(payload.leaders)) {
       store.directory.leaders = payload.leaders.map((l) => ({
         name: normalizeLeaderName(String(l.name || '')),
+        nickname:
+          typeof l.nickname === 'string' && l.nickname.trim()
+            ? l.nickname.trim().replace(/\s+/g, ' ').slice(0, 60)
+            : undefined,
         roleTitleEn: String(l.roleTitleEn || 'Volunteer Lead'),
         roleTitleLo: String(l.roleTitleLo || 'ຜູ້ນຳອາສາສະໝັກ'),
         phone: normalizePhone(String(l.phone || '020 00000000')),
@@ -2662,9 +2859,18 @@ export const staticBackend = {
   },
 
   async adminSaveLeadGrant(
-    input: { fullName: string; phone: string; accessCode: string },
+    input: {
+      grantId?: string;
+      fullName: string;
+      phone: string;
+      accessCode: string;
+    },
     tokenOverride?: string | null,
-  ): Promise<{ grant: VolunteerLeadGrant; grants: VolunteerLeadGrant[] }> {
+  ): Promise<{
+    grant: VolunteerLeadGrant;
+    grants: VolunteerLeadGrant[];
+    directory: StaticSupportDirectoryState;
+  }> {
     const store = loadStore();
     const admin = requireAdminUser(store, tokenOverride);
     if (
@@ -2685,13 +2891,21 @@ export const staticBackend = {
     const pKey = phoneLookupKey(cleanPhone);
     const nowIso = new Date().toISOString();
     const grants = [...(store.volunteerLeadGrants || [])];
-    const existingIdx = grants.findIndex((g) => phoneLookupKey(g.phone) === pKey);
+    let existingIdx =
+      typeof input.grantId === 'string' && input.grantId.trim()
+        ? grants.findIndex((g) => g.id === input.grantId!.trim())
+        : -1;
+    if (existingIdx === -1) {
+      existingIdx = grants.findIndex((g) => phoneLookupKey(g.phone) === pKey);
+    }
     const codeHash = await hashSecret(input.accessCode.trim());
 
     let saved: StoredStaticLeadGrant;
+    let previousGrant: StoredStaticLeadGrant | undefined;
     if (existingIdx !== -1) {
+      previousGrant = grants[existingIdx];
       saved = {
-        ...grants[existingIdx],
+        ...previousGrant,
         fullName: cleanName,
         phone: cleanPhone,
         codeHash,
@@ -2712,6 +2926,13 @@ export const staticBackend = {
     }
 
     store.volunteerLeadGrants = grants;
+    syncLeadGrantToDirectory(store, {
+      fullName: saved.fullName,
+      phone: saved.phone,
+      previousFullName: previousGrant?.fullName,
+      previousPhone: previousGrant?.phone,
+    });
+    store.migratedLeadGrantsToDirectory = true;
     saveStore(store);
     return {
       grant: sanitizeLeadGrant(store, saved),
@@ -2720,23 +2941,34 @@ export const staticBackend = {
         .sort((a, b) =>
           (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
         ),
+      directory: store.directory,
     };
   },
 
   adminDeleteLeadGrant(
     grantId: string,
     tokenOverride?: string | null,
-  ): VolunteerLeadGrant[] {
+  ): { grants: VolunteerLeadGrant[]; directory: StaticSupportDirectoryState } {
     const store = loadStore();
     requireAdminUser(store, tokenOverride);
+    const removed = (store.volunteerLeadGrants || []).find((g) => g.id === grantId);
     const grants = (store.volunteerLeadGrants || []).filter((g) => g.id !== grantId);
     store.volunteerLeadGrants = grants;
+    if (removed) {
+      removeLeadGrantFromDirectory(store, {
+        fullName: removed.fullName,
+        phone: removed.phone,
+      });
+    }
     saveStore(store);
-    return grants
-      .map((g) => sanitizeLeadGrant(store, g))
-      .sort((a, b) =>
-        (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
-      );
+    return {
+      grants: grants
+        .map((g) => sanitizeLeadGrant(store, g))
+        .sort((a, b) =>
+          (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
+        ),
+      directory: store.directory,
+    };
   },
 
   adminLookupVolunteerProfile(

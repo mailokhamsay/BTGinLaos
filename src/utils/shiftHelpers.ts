@@ -79,6 +79,44 @@ export function normalizeCertificateNameKey(name: string): string {
   return name.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
+export function getDisplayName(
+  subject?: { nickname?: string | null; fullName?: string | null; name?: string | null } | null,
+  fallback = 'Volunteer',
+): string {
+  const nick = subject?.nickname?.trim();
+  if (nick) return nick;
+  const full = subject?.fullName?.trim();
+  if (full) return full;
+  const name = subject?.name?.trim();
+  if (name) return name;
+  return fallback;
+}
+
+export function resolveLeaderDisplayName(
+  leaderName: string,
+  leadersList?: Array<{ name: string; nickname?: string }>,
+): string {
+  const clean = leaderName.trim();
+  if (!clean) return 'Mailo';
+  if (!leadersList || leadersList.length === 0) return clean;
+  const cleanLower = clean.toLowerCase();
+  const cleanFirst = cleanLower.split(/\s+/)[0] || '';
+  const matched =
+    leadersList.find((l) => l.name.trim().toLowerCase() === cleanLower) ||
+    leadersList.find((l) => {
+      const lLower = l.name.trim().toLowerCase();
+      const lFirst = lLower.split(/\s+/)[0] || '';
+      return (
+        (cleanFirst.length >= 2 && lFirst === cleanFirst) ||
+        lLower === cleanFirst
+      );
+    });
+  if (matched) {
+    return matched.nickname?.trim() || matched.name.trim() || clean;
+  }
+  return clean;
+}
+
 export interface ProjectCertificateReleaseStatus {
   projectEnded: boolean;
   releaseDate: string;

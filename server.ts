@@ -106,6 +106,7 @@ interface PersistedStore {
   certificateApprovals: CertificateVerificationRecord[];
   notifications?: ShiftNotification[];
   volunteerLeadGrants?: StoredVolunteerLeadGrant[];
+  migratedLeadGrantsToDirectory?: boolean;
   claimedLeadCodeHash: string | null;
   claimedResetCodeHash: string | null;
 }
@@ -125,6 +126,7 @@ let claimedResetCodeHash: string | null = null;
 const certificateApprovalsStore = new Map<string, CertificateVerificationRecord>();
 let notificationsStore: ShiftNotification[] = [];
 let volunteerLeadGrantsStore: StoredVolunteerLeadGrant[] = [];
+let migratedLeadGrantsToDirectory = false;
 
 const resetAttemptTracker = new Map<
   string,
@@ -210,6 +212,7 @@ function saveStoreToDisk(): void {
       certificateApprovals: Array.from(certificateApprovalsStore.values()),
       notifications: notificationsStore,
       volunteerLeadGrants: volunteerLeadGrantsStore,
+      migratedLeadGrantsToDirectory,
       claimedLeadCodeHash,
       claimedResetCodeHash,
     };
@@ -288,6 +291,14 @@ function loadStoreFromDisk(): void {
           (g): g is StoredVolunteerLeadGrant =>
             Boolean(g && g.id && g.fullName && g.phone && g.codeHash),
         );
+      }
+      migratedLeadGrantsToDirectory = Boolean(parsed.migratedLeadGrantsToDirectory);
+      if (!migratedLeadGrantsToDirectory && volunteerLeadGrantsStore.length > 0) {
+        for (const g of volunteerLeadGrantsStore) {
+          syncLeadGrantToDirectory({ fullName: g.fullName, phone: g.phone });
+        }
+        migratedLeadGrantsToDirectory = true;
+        saveStoreToDisk();
       }
       if (typeof parsed.claimedLeadCodeHash === 'string' || parsed.claimedLeadCodeHash === null) {
         claimedLeadCodeHash = parsed.claimedLeadCodeHash ?? null;
@@ -602,13 +613,15 @@ function recordShiftNotification(
     shiftTimeRange: shift.timeRange,
     shiftActivities: [...shift.activities],
     shiftLeaders: shift.leaders.map((l) => normalizeLeaderName(l)).filter(Boolean),
-    volunteerName: participant.name,
+    volunteerName: participant.nickname?.trim() || participant.name,
     volunteerPhone: participant.phone,
     volunteerRole: participant.role,
     participationMode: participant.participationMode,
     pendingAdminApproval: action === 'joined' ? pendingAdminApproval : undefined,
     summary: options?.summary,
-    actorName: options?.actor?.fullName,
+    actorName: options?.actor
+      ? options.actor.nickname?.trim() || options.actor.fullName
+      : undefined,
     actorRole: options?.actor?.preferredRole,
     targetUserIds: targets.targetUserIds,
     targetUserPhones: targets.targetUserPhones,
@@ -758,6 +771,113 @@ function getNotificationsForViewer(user: StoredUser): {
 
 function normalizeNameKey(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function syncLeadGrantToDirectory(entry: {
+  fullName: string;
+  nickname?: string;
+  phone: string;
+  languages?: SpokenLanguages;
+  previousFullName?: string;
+  previousPhone?: string;
+}): boolean {
+  const cleanName = entry.fullName.trim().replace(/\s+/g, ' ').slice(0, 100);
+  const cleanPhone = normalizePhone(entry.phone);
+  const pKey = phoneLookupKey(cleanPhone);
+  if (!cleanName || pKey.length < 7) return false;
+
+  const cleanNameLower = cleanName.toLowerCase();
+  const firstWordLower = cleanNameLower.split(/\s+/)[0] || '';
+  const prevPKey = entry.previousPhone ? phoneLookupKey(entry.previousPhone) : '';
+  const prevNameLower = entry.previousFullName
+    ? normalizeNameKey(entry.previousFullName)
+    : '';
+  const matchedUser = usersByPhone.get(pKey);
+  const resolvedLang: SpokenLanguages | undefined =
+    entry.languages || matchedUser?.languages;
+  const hasExplicitNickname = typeof entry.nickname === 'string';
+  const explicitNickname = hasExplicitNickname
+    ? entry.nickname!.trim().replace(/\s+/g, ' ').slice(0, 60) || undefined
+    : undefined;
+  const fallbackNickname = matchedUser?.nickname?.trim() || undefined;
+
+  let idx = directoryStore.leaders.findIndex(
+    (l) => phoneLookupKey(l.phone) === pKey,
+  );
+  if (idx === -1 && prevPKey.length >= 7) {
+    idx = directoryStore.leaders.findIndex(
+      (l) => phoneLookupKey(l.phone) === prevPKey,
+    );
+  }
+  if (idx === -1) {
+    idx = directoryStore.leaders.findIndex(
+      (l) => l.name.trim().toLowerCase() === cleanNameLower,
+    );
+  }
+  if (idx === -1 && prevNameLower) {
+    idx = directoryStore.leaders.findIndex(
+      (l) => l.name.trim().toLowerCase() === prevNameLower,
+    );
+  }
+  if (idx === -1 && firstWordLower.length >= 2) {
+    idx = directoryStore.leaders.findIndex((l) => {
+      const words = l.name.trim().toLowerCase().split(/\s+/);
+      return words.length === 1 && words[0] === firstWordLower;
+    });
+  }
+
+  if (idx !== -1) {
+    const existing = directoryStore.leaders[idx];
+    const nextLang = resolvedLang || existing.languages || 'LA+EN';
+    const nextNickname = hasExplicitNickname
+      ? explicitNickname
+      : fallbackNickname || existing.nickname;
+    if (
+      existing.name === cleanName &&
+      existing.nickname === nextNickname &&
+      existing.phone === cleanPhone &&
+      existing.languages === nextLang
+    ) {
+      return false;
+    }
+    directoryStore.leaders[idx] = {
+      ...existing,
+      name: cleanName,
+      nickname: nextNickname,
+      phone: cleanPhone,
+      languages: nextLang,
+    };
+    return true;
+  }
+
+  directoryStore.leaders.push({
+    name: cleanName,
+    nickname: hasExplicitNickname ? explicitNickname : fallbackNickname,
+    roleTitleEn: 'Volunteer Lead',
+    roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
+    phone: cleanPhone,
+    languages: resolvedLang || 'LA+EN',
+  });
+  return true;
+}
+
+function removeLeadGrantFromDirectory(grant: {
+  fullName: string;
+  phone: string;
+}): boolean {
+  const pKey = phoneLookupKey(grant.phone);
+  const nameLower = normalizeNameKey(grant.fullName);
+  const before = directoryStore.leaders.length;
+  directoryStore.leaders = directoryStore.leaders.filter((l) => {
+    const isCoordinator =
+      l.roleTitleEn.toLowerCase().includes('coordinator') ||
+      l.name.trim().toLowerCase() === 'mailo';
+    if (isCoordinator) return true;
+    const matchesPhone = pKey.length >= 7 && phoneLookupKey(l.phone) === pKey;
+    const matchesName = Boolean(nameLower) && l.name.trim().toLowerCase() === nameLower;
+    return !matchesPhone && !matchesName;
+  });
+  return directoryStore.leaders.length !== before;
 }
 
 function sanitizeLeadGrant(grant: StoredVolunteerLeadGrant): VolunteerLeadGrant {
@@ -1014,6 +1134,7 @@ async function createServer() {
   app.post('/api/auth/register', (req: Request, res: Response) => {
     const {
       fullName,
+      nickname,
       phone,
       password,
       email,
@@ -1023,6 +1144,7 @@ async function createServer() {
       leadAccessCode,
     } = req.body as {
       fullName?: string;
+      nickname?: string;
       phone?: string;
       password?: string;
       email?: string;
@@ -1115,10 +1237,15 @@ async function createServer() {
       participationMode === 'online' || participationMode === 'core_team'
         ? participationMode
         : 'onsite';
+    const cleanNickname =
+      typeof nickname === 'string' && nickname.trim()
+        ? nickname.trim().replace(/\s+/g, ' ').slice(0, 60)
+        : undefined;
     const nowIso = new Date().toISOString();
     const user: StoredUser = {
       id: `vol-${crypto.randomUUID()}`,
       fullName: fullName.trim().slice(0, 100),
+      nickname: cleanNickname,
       phone: normalizePhone(phone),
       email:
         typeof email === 'string' && email.trim()
@@ -1135,6 +1262,14 @@ async function createServer() {
 
     usersByPhone.set(key, user);
     usersById.set(user.id, user);
+    if (isLeadOrAdminRole(user.preferredRole)) {
+      syncLeadGrantToDirectory({
+        fullName: user.fullName,
+        nickname: user.nickname,
+        phone: user.phone,
+        languages: user.languages,
+      });
+    }
     saveStoreToDisk();
 
     const token = signToken({
@@ -1410,6 +1545,7 @@ async function createServer() {
     const user = req.authUser!;
     const {
       fullName,
+      nickname,
       phone,
       email,
       languages,
@@ -1418,6 +1554,7 @@ async function createServer() {
       leadAccessCode,
     } = req.body as {
       fullName?: string;
+      nickname?: string;
       phone?: string;
       email?: string;
       languages?: SpokenLanguages;
@@ -1485,7 +1622,15 @@ async function createServer() {
       }
     }
 
+    const prevFullName = user.fullName;
+    const prevPhone = user.phone;
+
     user.fullName = nextFullName;
+    if (typeof nickname === 'string') {
+      user.nickname = nickname.trim()
+        ? nickname.trim().replace(/\s+/g, ' ').slice(0, 60)
+        : undefined;
+    }
     if (nextPhone !== user.phone) {
       user.phone = nextPhone;
       usersByPhone.set(phoneLookupKey(user.phone), user);
@@ -1522,6 +1667,7 @@ async function createServer() {
           ? {
               ...p,
               name: user.fullName,
+              nickname: user.nickname,
               email: user.email,
               languages: user.languages,
             }
@@ -1529,8 +1675,19 @@ async function createServer() {
       ),
     }));
 
+    if (isLeadOrAdminRole(user.preferredRole)) {
+      syncLeadGrantToDirectory({
+        fullName: user.fullName,
+        nickname: user.nickname,
+        phone: user.phone,
+        languages: user.languages,
+        previousFullName: prevFullName,
+        previousPhone: prevPhone,
+      });
+    }
+
     saveStoreToDisk();
-    res.json({ user: sanitizeUser(user) });
+    res.json({ user: sanitizeUser(user), directory: directoryStore });
   });
 
   // Get schedule, directory, guidelines, and verified certificate records
@@ -1620,6 +1777,7 @@ async function createServer() {
       return {
         id: `${newShiftId}-lead-${idx + 1}`,
         name,
+        nickname: dir?.nickname,
         phone: dir?.phone || '02098007890',
         email: `${name.toLowerCase()}@btglaos.org`,
         languages: dir?.languages || 'LA+EN',
@@ -1930,9 +2088,10 @@ async function createServer() {
         return;
       }
 
-      const { name, phone, email, languages, role, status, participationMode } =
+      const { name, nickname, phone, email, languages, role, status, participationMode } =
         req.body as {
           name?: string;
+          nickname?: string;
           phone?: string;
           email?: string;
           languages?: SpokenLanguages;
@@ -1972,10 +2131,20 @@ async function createServer() {
       const isAdminActor = req.authUser?.preferredRole === 'Admin';
       const needsApproval = !exempt && cap.needsAdminApproval && !isAdminActor;
 
+      const normalizedManualPhone =
+        typeof phone === 'string' && phone.trim() ? normalizePhone(phone) : '020 00000000';
+      const matchedAccount = usersByPhone.get(phoneLookupKey(normalizedManualPhone));
+      const cleanManualNickname =
+        typeof nickname === 'string' && nickname.trim()
+          ? nickname.trim().replace(/\s+/g, ' ').slice(0, 60)
+          : matchedAccount?.nickname?.trim() || undefined;
+
       const newParticipant: ShiftParticipant = {
         id: `${shift.id}-m-${crypto.randomUUID().slice(0, 6)}`,
+        volunteerId: matchedAccount?.id,
         name: name.trim().slice(0, 100),
-        phone: typeof phone === 'string' && phone.trim() ? normalizePhone(phone) : '020 00000000',
+        nickname: cleanManualNickname,
+        phone: normalizedManualPhone,
         email: typeof email === 'string' && email.trim() ? email.trim() : undefined,
         languages:
           languages === 'LA+EN' || languages === 'EN' ? languages : 'LA',
@@ -2009,13 +2178,17 @@ async function createServer() {
 
       const actorLabel =
         req.authUser!.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+      const actorDisplay =
+        req.authUser!.nickname?.trim() || req.authUser!.fullName;
+      const participantDisplay =
+        newParticipant.nickname?.trim() || newParticipant.name;
       recordShiftNotification(
         'participant_added',
         scheduleStore[idx],
         newParticipant,
         needsApproval,
         {
-          summary: `${actorLabel} (${req.authUser!.fullName}) added ${newParticipant.name} to this shift (${newParticipant.role})`,
+          summary: `${actorLabel} (${actorDisplay}) added ${participantDisplay} to this shift (${newParticipant.role})`,
           actor: req.authUser,
           targetParticipants: [newParticipant],
           targetTab: 'schedule',
@@ -2091,8 +2264,8 @@ async function createServer() {
         {
           summary:
             decision === 'approve'
-              ? `Admin (${req.authUser!.fullName}) approved ${target.name}'s extra volunteer spot (6th+)`
-              : `Admin (${req.authUser!.fullName}) declined ${target.name}'s extra shift request — please choose another open shift`,
+              ? `Admin (${req.authUser!.nickname?.trim() || req.authUser!.fullName}) approved ${target.nickname?.trim() || target.name}'s extra volunteer spot (6th+)`
+              : `Admin (${req.authUser!.nickname?.trim() || req.authUser!.fullName}) declined ${target.nickname?.trim() || target.name}'s extra shift request — please choose another open shift`,
           actor: req.authUser,
           targetParticipants: [target],
           targetTab: 'schedule',
@@ -2172,8 +2345,8 @@ async function createServer() {
         {
           summary:
             decision === 'approve'
-              ? `${actorLabel} (${req.authUser!.fullName}) verified coverage (${cancelReq.coverVolunteer}) & approved ${target.name}'s shift cancellation${cleanNote ? ` — ${cleanNote}` : ''}`
-              : `${actorLabel} (${req.authUser!.fullName}) declined ${target.name}'s cancellation request — please attend or arrange verified coverage${cleanNote ? ` (${cleanNote})` : ''}`,
+              ? `${actorLabel} (${req.authUser!.nickname?.trim() || req.authUser!.fullName}) verified coverage (${cancelReq.coverVolunteer}) & approved ${target.nickname?.trim() || target.name}'s shift cancellation${cleanNote ? ` — ${cleanNote}` : ''}`
+              : `${actorLabel} (${req.authUser!.nickname?.trim() || req.authUser!.fullName}) declined ${target.nickname?.trim() || target.name}'s cancellation request — please attend or arrange verified coverage${cleanNote ? ` (${cleanNote})` : ''}`,
           actor: req.authUser,
           targetParticipants: [target],
           targetTab: 'schedule',
@@ -2223,6 +2396,10 @@ async function createServer() {
           return {
             ...p,
             name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : p.name,
+            nickname:
+              typeof body.nickname === 'string'
+                ? body.nickname.trim().replace(/\s+/g, ' ').slice(0, 60) || undefined
+                : p.nickname,
             phone: typeof body.phone === 'string' && body.phone.trim() ? normalizePhone(body.phone) : p.phone,
             email: typeof body.email === 'string' ? body.email.trim() || undefined : p.email,
             languages:
@@ -2271,6 +2448,10 @@ async function createServer() {
       if (updatedParticipant) {
         const actorLabel =
           req.authUser!.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+        const actorDisplay =
+          req.authUser!.nickname?.trim() || req.authUser!.fullName;
+        const participantDisplay =
+          updatedParticipant.nickname?.trim() || updatedParticipant.name;
         const changeDetails: string[] = [];
         if (typeof body.status === 'string') changeDetails.push(`status -> ${updatedParticipant.status}`);
         if (typeof body.role === 'string') changeDetails.push(`role -> ${updatedParticipant.role}`);
@@ -2283,7 +2464,7 @@ async function createServer() {
           updatedParticipant,
           false,
           {
-            summary: `${actorLabel} (${req.authUser!.fullName}) updated ${updatedParticipant.name}'s shift slot${
+            summary: `${actorLabel} (${actorDisplay}) updated ${participantDisplay}'s shift slot${
               changeDetails.length > 0 ? ` (${changeDetails.join(', ')})` : ''
             }`,
             actor: req.authUser,
@@ -2341,13 +2522,19 @@ async function createServer() {
           s.activities.some((a) => a.toLowerCase() === task.toLowerCase()),
       );
 
+      const normalizedOnlinePhone =
+        typeof phone === 'string' && phone.trim()
+          ? normalizePhone(phone)
+          : '020 00000000';
+      const matchedOnlineUser = usersByPhone.get(
+        phoneLookupKey(normalizedOnlinePhone),
+      );
       const newParticipant: ShiftParticipant = {
         id: `online-vol-${crypto.randomUUID().slice(0, 8)}`,
+        volunteerId: matchedOnlineUser?.id,
         name: name.trim().slice(0, 100),
-        phone:
-          typeof phone === 'string' && phone.trim()
-            ? normalizePhone(phone)
-            : '020 00000000',
+        nickname: matchedOnlineUser?.nickname?.trim() || undefined,
+        phone: normalizedOnlinePhone,
         email: typeof email === 'string' && email.trim() ? email.trim() : undefined,
         languages:
           languages === 'LA+EN' || languages === 'EN' ? languages : 'LA',
@@ -2393,13 +2580,17 @@ async function createServer() {
       }
       const actorLabel =
         req.authUser!.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
+      const actorDisplay =
+        req.authUser!.nickname?.trim() || req.authUser!.fullName;
+      const onlineDisplay =
+        newParticipant.nickname?.trim() || newParticipant.name;
       recordShiftNotification(
         'participant_added',
         scheduleStore[targetIndex],
         newParticipant,
         false,
         {
-          summary: `${actorLabel} (${req.authUser!.fullName}) recorded Online Volunteer "${newParticipant.name}" (${effectiveStatus})`,
+          summary: `${actorLabel} (${actorDisplay}) recorded Online Volunteer "${onlineDisplay}" (${effectiveStatus})`,
           actor: req.authUser,
           targetParticipants: [newParticipant],
           targetTab: 'account',
@@ -2442,7 +2633,7 @@ async function createServer() {
           removedParticipant,
           false,
           {
-            summary: `${actorLabel} (${req.authUser!.fullName}) removed ${removedParticipant.name} from this shift`,
+            summary: `${actorLabel} (${req.authUser!.nickname?.trim() || req.authUser!.fullName}) removed ${removedParticipant.nickname?.trim() || removedParticipant.name} from this shift`,
             actor: req.authUser,
             targetParticipants: [removedParticipant],
             targetTab: 'schedule',
@@ -2468,6 +2659,10 @@ async function createServer() {
       if (Array.isArray(leaders)) {
         directoryStore.leaders = leaders.map((l) => ({
           name: normalizeLeaderName(String(l.name || '')),
+          nickname:
+            typeof l.nickname === 'string' && l.nickname.trim()
+              ? l.nickname.trim().replace(/\s+/g, ' ').slice(0, 60)
+              : undefined,
           roleTitleEn: String(l.roleTitleEn || 'Volunteer Lead'),
           roleTitleLo: String(l.roleTitleLo || 'ຜູ້ນຳອາສາສະໝັກ'),
           phone: normalizePhone(String(l.phone || '020 00000000')),
@@ -2535,7 +2730,8 @@ async function createServer() {
   });
 
   app.post('/api/admin/lead-grants', requireAdmin, (req: AuthedRequest, res: Response) => {
-    const { fullName, phone, accessCode } = req.body as {
+    const { grantId, fullName, phone, accessCode } = req.body as {
+      grantId?: string;
       fullName?: string;
       phone?: string;
       accessCode?: string;
@@ -2560,14 +2756,22 @@ async function createServer() {
     const cleanPhone = normalizePhone(phone);
     const pKey = phoneLookupKey(cleanPhone);
     const nowIso = new Date().toISOString();
-    const existingIdx = volunteerLeadGrantsStore.findIndex(
-      (g) => phoneLookupKey(g.phone) === pKey,
-    );
+    let existingIdx =
+      typeof grantId === 'string' && grantId.trim()
+        ? volunteerLeadGrantsStore.findIndex((g) => g.id === grantId.trim())
+        : -1;
+    if (existingIdx === -1) {
+      existingIdx = volunteerLeadGrantsStore.findIndex(
+        (g) => phoneLookupKey(g.phone) === pKey,
+      );
+    }
 
     let savedGrant: StoredVolunteerLeadGrant;
+    let previousGrant: StoredVolunteerLeadGrant | undefined;
     if (existingIdx !== -1) {
+      previousGrant = volunteerLeadGrantsStore[existingIdx];
       savedGrant = {
-        ...volunteerLeadGrantsStore[existingIdx],
+        ...previousGrant,
         fullName: cleanName,
         phone: cleanPhone,
         codeHash: hashSecret(accessCode.trim()),
@@ -2587,29 +2791,43 @@ async function createServer() {
       volunteerLeadGrantsStore.unshift(savedGrant);
     }
 
+    syncLeadGrantToDirectory({
+      fullName: savedGrant.fullName,
+      phone: savedGrant.phone,
+      previousFullName: previousGrant?.fullName,
+      previousPhone: previousGrant?.phone,
+    });
+    migratedLeadGrantsToDirectory = true;
+
     saveStoreToDisk();
     res.json({
       grant: sanitizeLeadGrant(savedGrant),
       grants: volunteerLeadGrantsStore
         .map(sanitizeLeadGrant)
         .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt)),
+      directory: directoryStore,
     });
   });
 
   app.delete('/api/admin/lead-grants/:grantId', requireAdmin, (req: AuthedRequest, res: Response) => {
     const { grantId } = req.params;
-    const before = volunteerLeadGrantsStore.length;
-    volunteerLeadGrantsStore = volunteerLeadGrantsStore.filter((g) => g.id !== grantId);
-    if (volunteerLeadGrantsStore.length === before) {
+    const removed = volunteerLeadGrantsStore.find((g) => g.id === grantId);
+    if (!removed) {
       res.status(404).json({ error: 'Authorized Volunteer Leader entry not found.' });
       return;
     }
+    volunteerLeadGrantsStore = volunteerLeadGrantsStore.filter((g) => g.id !== grantId);
+    removeLeadGrantFromDirectory({
+      fullName: removed.fullName,
+      phone: removed.phone,
+    });
     saveStoreToDisk();
     res.json({
       ok: true,
       grants: volunteerLeadGrantsStore
         .map(sanitizeLeadGrant)
         .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt)),
+      directory: directoryStore,
     });
   });
 
@@ -2933,6 +3151,7 @@ async function createServer() {
       id: `${shift.id}-p-${crypto.randomUUID().slice(0, 8)}`,
       volunteerId: user.id,
       name: user.fullName,
+      nickname: user.nickname,
       phone: user.phone,
       email: user.email,
       languages: user.languages,
@@ -3031,7 +3250,7 @@ async function createServer() {
           target,
           false,
           {
-            summary: `${target.name} withdrew their cancellation request and will keep this shift`,
+            summary: `${target.nickname?.trim() || target.name} withdrew their cancellation request and will keep this shift`,
             actor: user,
             targetParticipants: [target],
             targetTab: 'schedule',
@@ -3087,7 +3306,7 @@ async function createServer() {
         { ...target, cancelRequest },
         false,
         {
-          summary: `${target.name} requested shift cancellation (< 7 days) — Reason: "${cancelRequest.reason}" · Cover: ${cancelRequest.coverVolunteer}`,
+          summary: `${target.nickname?.trim() || target.name} requested shift cancellation (< 7 days) — Reason: "${cancelRequest.reason}" · Cover: ${cancelRequest.coverVolunteer}`,
           actor: user,
           targetParticipants: [target],
           targetTab: 'schedule',
@@ -3116,7 +3335,7 @@ async function createServer() {
       {
         summary: isOwner
           ? undefined
-          : `${user.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead'} (${user.fullName}) removed ${target.name} from this shift`,
+          : `${user.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead'} (${user.nickname?.trim() || user.fullName}) removed ${target.nickname?.trim() || target.name} from this shift`,
         actor: user,
         targetParticipants: [target],
         targetTab: 'schedule',
@@ -3338,7 +3557,7 @@ async function createServer() {
       updatedSlot,
       false,
       {
-        summary: `${user.fullName} updated their shift role/mode (${updatedSlot.role}, ${updatedSlot.participationMode || 'onsite'})`,
+        summary: `${user.nickname?.trim() || user.fullName} updated their shift role/mode (${updatedSlot.role}, ${updatedSlot.participationMode || 'onsite'})`,
         actor: user,
         targetParticipants: [updatedSlot],
         targetTab: 'schedule',
@@ -3399,10 +3618,10 @@ async function createServer() {
     recordCustomNotification({
       action: 'shift_status_changed',
       shift: scheduleStore[idx],
-      volunteerName: affected[0]?.name || user.fullName,
+      volunteerName: affected[0]?.nickname?.trim() || affected[0]?.name || user.nickname?.trim() || user.fullName,
       volunteerPhone: affected[0]?.phone || user.phone,
       volunteerRole: affected[0]?.role || user.preferredRole,
-      summary: `${actorLabel} (${user.fullName}) marked attendance status as "${status}"${
+      summary: `${actorLabel} (${user.nickname?.trim() || user.fullName}) marked attendance status as "${status}"${
         status === 'Complete' ? ' — check Certificate & Records' : ''
       }`,
       actor: user,
@@ -3441,7 +3660,9 @@ async function createServer() {
       id: `idea-${crypto.randomUUID().slice(0, 8)}`,
       text: text.trim().slice(0, 240),
       authorName:
-        req.authUser?.fullName ||
+        (req.authUser
+          ? req.authUser.nickname?.trim() || req.authUser.fullName
+          : '') ||
         (typeof authorName === 'string' && authorName.trim()
           ? authorName.trim().slice(0, 60)
           : 'Volunteer'),

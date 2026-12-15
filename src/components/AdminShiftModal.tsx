@@ -13,6 +13,7 @@ import {
 } from '../types/volunteer.ts';
 import { apiService } from '../services/apiService.ts';
 import {
+  getDisplayName,
   getParticipantApprovalStatus,
   getShiftCapacityState,
   MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
@@ -72,6 +73,7 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
 
   // Manual volunteer add form
   const [volName, setVolName] = useState('');
+  const [volNickname, setVolNickname] = useState('');
   const [volPhone, setVolPhone] = useState('');
   const [volEmail, setVolEmail] = useState('');
   const [volLang, setVolLang] = useState<SpokenLanguages>('LA+EN');
@@ -195,6 +197,7 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
     try {
       const updated = await apiService.adminAddParticipant(shift.id, {
         name: volName.trim(),
+        nickname: volNickname.trim() || undefined,
         phone: volPhone.trim() || '020 00000000',
         email: volEmail.trim() || undefined,
         languages: volLang,
@@ -204,6 +207,7 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
       });
       onSaved(updated);
       setVolName('');
+      setVolNickname('');
       setVolPhone('');
       setVolEmail('');
     } catch (err) {
@@ -603,7 +607,9 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                     className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
                   >
                     <div>
-                      <span className="font-semibold text-[#0F2942]">{p.name}</span>{' '}
+                      <span className="font-semibold text-[#0F2942]">
+                        {getDisplayName(p)}
+                      </span>{' '}
                       <span className="text-slate-500">
                         · {p.role} · {modeText} · {p.languages} ·{' '}
                         <span className="font-mono-tabular">{p.phone}</span>
@@ -638,7 +644,7 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                         </>
                       )}
                       <select
-                        aria-label={`Mode for ${p.name}`}
+                        aria-label={`Mode for ${getDisplayName(p)}`}
                         value={
                           p.participationMode ||
                           (shift.category === 'online' ? 'online' : 'onsite')
@@ -655,7 +661,7 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                         <option value="core_team">BTG Core Team</option>
                       </select>
                       <select
-                        aria-label={`Status for ${p.name}`}
+                        aria-label={`Status for ${getDisplayName(p)}`}
                         value={p.status}
                         onChange={(e) =>
                           handleUpdateParticipant(p, {
@@ -694,7 +700,14 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                     type="text"
                     value={volName}
                     onChange={(e) => setVolName(e.target.value)}
-                    placeholder="Full Name (Exact Certificate Name)"
+                    placeholder="English Full Name (Certificate)"
+                    className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={volNickname}
+                    onChange={(e) => setVolNickname(e.target.value)}
+                    placeholder="Nickname (optional)"
                     className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
                   />
                   <input

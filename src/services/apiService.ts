@@ -390,6 +390,7 @@ export const apiService = {
   async registerVolunteer(
     input: {
       fullName: string;
+      nickname?: string;
       phone: string;
       password: string;
       email?: string;
@@ -423,6 +424,7 @@ export const apiService = {
         action: 'registerVolunteer',
         id: data.user.id,
         fullName: data.user.fullName,
+        nickname: data.user.nickname || '',
         phone: data.user.phone,
         email: data.user.email || '',
         languages: data.user.languages,
@@ -555,6 +557,7 @@ export const apiService = {
 
   async updateProfile(input: {
     fullName?: string;
+    nickname?: string;
     phone?: string;
     email?: string;
     languages?: SpokenLanguages;
@@ -885,6 +888,7 @@ export const apiService = {
     shiftId: string,
     payload: {
       name: string;
+      nickname?: string;
       phone: string;
       email?: string;
       languages: SpokenLanguages;
@@ -915,6 +919,7 @@ export const apiService = {
     participantId: string,
     payload: {
       name?: string;
+      nickname?: string;
       phone?: string;
       email?: string;
       languages?: SpokenLanguages;
@@ -1122,13 +1127,19 @@ export const apiService = {
   },
 
   async adminSaveLeadGrant(input: {
+    grantId?: string;
     fullName: string;
     phone: string;
     accessCode: string;
-  }): Promise<{ grant: VolunteerLeadGrant; grants: VolunteerLeadGrant[] }> {
+  }): Promise<{
+    grant: VolunteerLeadGrant;
+    grants: VolunteerLeadGrant[];
+    directory?: SupportDirectoryState;
+  }> {
     const res = await tryBackendJson<{
       grant: VolunteerLeadGrant;
       grants: VolunteerLeadGrant[];
+      directory?: SupportDirectoryState;
     }>(
       '/api/admin/lead-grants',
       {
@@ -1142,8 +1153,14 @@ export const apiService = {
     return staticBackend.adminSaveLeadGrant(input, memorySessionToken);
   },
 
-  async adminDeleteLeadGrant(grantId: string): Promise<VolunteerLeadGrant[]> {
-    const res = await tryBackendJson<{ grants: VolunteerLeadGrant[] }>(
+  async adminDeleteLeadGrant(grantId: string): Promise<{
+    grants: VolunteerLeadGrant[];
+    directory?: SupportDirectoryState;
+  }> {
+    const res = await tryBackendJson<{
+      grants: VolunteerLeadGrant[];
+      directory?: SupportDirectoryState;
+    }>(
       `/api/admin/lead-grants/${encodeURIComponent(grantId)}`,
       {
         method: 'DELETE',
@@ -1151,7 +1168,12 @@ export const apiService = {
       },
       'Failed to revoke Volunteer Leader access code',
     );
-    if (res.kind === 'ok') return res.data.grants || [];
+    if (res.kind === 'ok') {
+      return {
+        grants: res.data.grants || [],
+        directory: res.data.directory,
+      };
+    }
     return staticBackend.adminDeleteLeadGrant(grantId, memorySessionToken);
   },
 

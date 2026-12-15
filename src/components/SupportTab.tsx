@@ -23,7 +23,11 @@ import {
   WHATSAPP_GROUP_INVITE_URL,
 } from '../data/initialSchedule.ts';
 import { UI_COPY } from '../data/translations.ts';
-import { formatWhatsAppNumber, isLeadOrAdminRole } from '../utils/shiftHelpers.ts';
+import {
+  formatWhatsAppNumber,
+  isLeadOrAdminRole,
+  resolveLeaderDisplayName,
+} from '../utils/shiftHelpers.ts';
 import { type SupportDirectoryState } from '../services/apiService.ts';
 import { SupportChatbot } from './SupportChatbot.tsx';
 
@@ -58,6 +62,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
   const [draftHospitalNameEn, setDraftHospitalNameEn] = useState(hospitalContact.nameEn);
   const [draftLeaders, setDraftLeaders] = useState<LeaderContact[]>(leaders);
   const [newLeaderName, setNewLeaderName] = useState('');
+  const [newLeaderNickname, setNewLeaderNickname] = useState('');
   const [newLeaderPhone, setNewLeaderPhone] = useState('');
   const [newLeaderLang, setNewLeaderLang] = useState<SpokenLanguages>('LA+EN');
   const [busy, setBusy] = useState(false);
@@ -131,16 +136,40 @@ export const SupportTab: React.FC<SupportTabProps> = ({
       ? selectedLeadName
       : todaysLeads[0];
 
+  const resolveDirectoryLeaderName = (leadName: string): string =>
+    resolveLeaderDisplayName(leadName, leaders);
+
   const resolveLeaderPhone = (name: string): string => {
     const clean = name.trim().toLowerCase();
-    const matched = leaders.find((l) => l.name.trim().toLowerCase() === clean);
+    const cleanFirst = clean.split(/\s+/)[0] || '';
+    const matched =
+      leaders.find(
+        (l) =>
+          l.name.trim().toLowerCase() === clean ||
+          (l.nickname?.trim().toLowerCase() || '') === clean,
+      ) ||
+      leaders.find((l) => {
+        const lLower = l.name.trim().toLowerCase();
+        const lFirst = lLower.split(/\s+/)[0] || '';
+        return (
+          (cleanFirst.length >= 2 && lFirst === cleanFirst) ||
+          lLower === cleanFirst
+        );
+      });
     return matched?.phone || getLeaderPhone(name);
   };
   const activeLeadPhone = resolveLeaderPhone(activeLeadName);
 
   const mailoContact = useMemo(
     () =>
-      leaders.find((l) => l.name.toLowerCase() === 'mailo') || {
+      leaders.find((l) => {
+        const lower = l.name.trim().toLowerCase();
+        return (
+          lower === 'mailo' ||
+          lower.startsWith('mailo ') ||
+          l.roleTitleEn.toLowerCase().includes('coordinator')
+        );
+      }) || {
         name: 'Mailo',
         roleTitleEn: 'Volunteer Coordinator',
         roleTitleLo: 'ຜູ້ປະສານງານອາສາສະໝັກ',
@@ -186,6 +215,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
       ...prev,
       {
         name: newLeaderName.trim(),
+        nickname: newLeaderNickname.trim() || undefined,
         roleTitleEn: 'Volunteer Lead',
         roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
         phone: newLeaderPhone.trim(),
@@ -193,6 +223,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
       },
     ]);
     setNewLeaderName('');
+    setNewLeaderNickname('');
     setNewLeaderPhone('');
   };
 
@@ -375,7 +406,21 @@ export const SupportTab: React.FC<SupportTabProps> = ({
                         ),
                       )
                     }
-                    className="w-24 min-h-[34px] rounded border border-slate-300 bg-white px-2 text-xs font-semibold"
+                    placeholder="Full Name"
+                    className="w-28 min-h-[34px] rounded border border-slate-300 bg-white px-2 text-xs font-semibold"
+                  />
+                  <input
+                    type="text"
+                    value={lead.nickname || ''}
+                    onChange={(e) =>
+                      setDraftLeaders((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, nickname: e.target.value } : item,
+                        ),
+                      )
+                    }
+                    placeholder="Nickname"
+                    className="w-24 min-h-[34px] rounded border border-slate-300 bg-white px-2 text-xs"
                   />
                   <input
                     type="text"
@@ -407,7 +452,14 @@ export const SupportTab: React.FC<SupportTabProps> = ({
                 type="text"
                 value={newLeaderName}
                 onChange={(e) => setNewLeaderName(e.target.value)}
-                placeholder="New Leader Name"
+                placeholder="New Leader Full Name"
+                className="min-h-[36px] rounded-lg border border-slate-300 px-3 py-1 text-xs"
+              />
+              <input
+                type="text"
+                value={newLeaderNickname}
+                onChange={(e) => setNewLeaderNickname(e.target.value)}
+                placeholder="Nickname (optional)"
                 className="min-h-[36px] rounded-lg border border-slate-300 px-3 py-1 text-xs"
               />
               <input
@@ -481,7 +533,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
                 Volunteer Coordinator & Admin
               </p>
               <h3 className="mt-1 text-lg font-bold text-[#0F2942]">
-                {mailoContact.name}
+                {mailoContact.nickname?.trim() || mailoContact.name}
               </h3>
               <p className="text-xs text-slate-600">
                 ຜູ້ປະສານງານອາສາສະໝັກ ({mailoContact.languages})
@@ -556,7 +608,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
               </p>
 
               <h3 className="mt-1.5 text-lg font-bold text-[#0F2942]">
-                {todaysLeads.join(' & ')}
+                {todaysLeads.map(resolveDirectoryLeaderName).join(' & ')}
               </h3>
 
               {dailyLeaderWindow.activeShifts.length > 0 && (
@@ -568,7 +620,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
                       </span>{' '}
                       · {shift.activities.join(', ')}
                       {dailyLeaderWindow.activeShifts.length > 1 && shift.leaders.length > 0
-                        ? ` · ${shift.leaders.join(', ')}`
+                        ? ` · ${shift.leaders.map(resolveDirectoryLeaderName).join(', ')}`
                         : ''}
                     </p>
                   ))}
@@ -596,7 +648,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
                             : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
                         }`}
                       >
-                        {leadName}
+                        {resolveDirectoryLeaderName(leadName)}
                       </button>
                     );
                   })}
@@ -604,7 +656,9 @@ export const SupportTab: React.FC<SupportTabProps> = ({
               )}
 
               <p className="mt-2 font-mono-tabular text-base font-bold text-[#0F2942]">
-                {todaysLeads.length > 1 ? `${activeLeadName}: ` : ''}
+                {todaysLeads.length > 1
+                  ? `${resolveDirectoryLeaderName(activeLeadName)}: `
+                  : ''}
                 {activeLeadPhone}
               </p>
             </div>
@@ -637,7 +691,9 @@ export const SupportTab: React.FC<SupportTabProps> = ({
                 className="flex items-center justify-between gap-3 rounded-xl bg-[#FAF9F6] border border-slate-200 px-4 py-3"
               >
                 <div>
-                  <p className="text-sm font-bold text-[#0F2942]">{lead.name}</p>
+                  <p className="text-sm font-bold text-[#0F2942]">
+                    {lead.nickname?.trim() || lead.name}
+                  </p>
                   <p className="text-xs text-slate-500">
                     {lead.languages} · <span className="font-mono-tabular">{lead.phone}</span>
                   </p>

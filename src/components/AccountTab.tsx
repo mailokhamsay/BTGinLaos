@@ -21,6 +21,7 @@ import {
 import {
   CertificateType,
   CertificateVerificationRecord,
+  LeaderContact,
   ParticipationMode,
   RegistrationDeskType,
   ShiftNotification,
@@ -34,7 +35,11 @@ import {
   VolunteerRole,
   VolunteerUser,
 } from '../types/volunteer.ts';
-import { apiService, isStaticHostMode } from '../services/apiService.ts';
+import {
+  apiService,
+  isStaticHostMode,
+  type SupportDirectoryState,
+} from '../services/apiService.ts';
 import {
   googleWorkspaceSignIn,
   isWorkspaceAuthEnabled,
@@ -46,6 +51,7 @@ import {
   buildShiftConfirmationWhatsAppLink,
   buildShiftLeadAndAdminWhatsAppLinks,
   getCertificateTypeLabel,
+  getDisplayName,
   getNotificationBadgeMeta,
   getParticipantApprovalStatus,
   getProjectCertificateReleaseStatus,
@@ -55,6 +61,7 @@ import {
   isShiftWithin72Hours,
   isShiftWithinOneWeek,
   normalizeCertificateNameKey,
+  resolveLeaderDisplayName,
   WHATSAPP_GROUP_INVITE_URL,
 } from '../utils/shiftHelpers.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
@@ -65,6 +72,7 @@ interface AccountTabProps {
   lang: UILanguage;
   currentUser: VolunteerUser | null;
   shifts: ShiftSlot[];
+  directoryLeaders?: LeaderContact[];
   certificateRecords: CertificateVerificationRecord[];
   notifications?: ShiftNotification[];
   unreadNotificationCount?: number;
@@ -104,6 +112,7 @@ interface AccountTabProps {
     note?: string;
     source?: 'shift' | 'manual';
   }) => Promise<void>;
+  onDirectoryUpdated?: (directory: SupportDirectoryState) => void;
   onNavigateSchedule: () => void;
 }
 
@@ -111,6 +120,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   lang,
   currentUser,
   shifts,
+  directoryLeaders = [],
   certificateRecords,
   notifications = [],
   unreadNotificationCount = 0,
@@ -124,6 +134,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   onEditShift,
   onShiftSaved,
   onVerifyCertificate,
+  onDirectoryUpdated,
   onNavigateSchedule,
 }) => {
   const copy = UI_COPY[lang];
@@ -134,6 +145,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
   // Form states
   const [fullName, setFullName] = useState('');
+  const [nickname, setNickname] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [email, setEmail] = useState('');
@@ -168,6 +180,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [confirmNewPasswordInput, setConfirmNewPasswordInput] = useState('');
   const [editName, setEditName] = useState('');
+  const [editNickname, setEditNickname] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editLang, setEditLang] = useState<SpokenLanguages>('LA+EN');
@@ -180,6 +193,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [recordedUsers, setRecordedUsers] = useState<VolunteerUser[]>([]);
   const [showRecordedUsers, setShowRecordedUsers] = useState(false);
   const [leadGrants, setLeadGrants] = useState<VolunteerLeadGrant[]>([]);
+  const [editingGrantId, setEditingGrantId] = useState<string | null>(null);
   const [leadGrantName, setLeadGrantName] = useState('');
   const [leadGrantPhone, setLeadGrantPhone] = useState('');
   const [leadGrantCode, setLeadGrantCode] = useState('');
@@ -256,6 +270,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   useEffect(() => {
     if (currentUser) {
       setEditName(currentUser.fullName);
+      setEditNickname(currentUser.nickname || '');
       setEditPhone(currentUser.phone);
       setEditEmail(currentUser.email || '');
       setEditLang(currentUser.languages);
@@ -443,6 +458,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       const res = await apiService.registerVolunteer(
         {
           fullName,
+          nickname: nickname.trim() || undefined,
           phone,
           password,
           email: email || undefined,
@@ -474,6 +490,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     try {
       const res = await apiService.updateProfile({
         fullName: editName,
+        nickname: editNickname.trim(),
         phone: editPhone,
         email: editEmail,
         languages: editLang,
@@ -616,16 +633,21 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     try {
       const savedName = leadGrantName.trim();
       const res = await apiService.adminSaveLeadGrant({
+        grantId: editingGrantId || undefined,
         fullName: savedName,
         phone: leadGrantPhone.trim(),
         accessCode: leadGrantCode.trim(),
       });
       setLeadGrants(res.grants);
+      if (res.directory) {
+        onDirectoryUpdated?.(res.directory);
+      }
+      setEditingGrantId(null);
       setLeadGrantName('');
       setLeadGrantPhone('');
       setLeadGrantCode('');
       setSuccessMsg(
-        `Authorized Volunteer Leader code saved for ${savedName}. Share their individual Coordinator / Admin Access Code so they can register and reset forgotten passwords.`,
+        `Authorized Volunteer Leader code saved for ${savedName} and synced to Direct Contact to Volunteer Leaders. Share their individual Coordinator / Admin Access Code so they can register and reset forgotten passwords.`,
       );
     } catch (err) {
       setErrorMsg(
@@ -644,10 +666,19 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      const grants = await apiService.adminDeleteLeadGrant(revokeGrantTarget.id);
-      setLeadGrants(grants);
+      const res = await apiService.adminDeleteLeadGrant(revokeGrantTarget.id);
+      setLeadGrants(res.grants);
+      if (res.directory) {
+        onDirectoryUpdated?.(res.directory);
+      }
+      if (editingGrantId === revokeGrantTarget.id) {
+        setEditingGrantId(null);
+        setLeadGrantName('');
+        setLeadGrantPhone('');
+        setLeadGrantCode('');
+      }
       setSuccessMsg(
-        `Removed Volunteer Leader authorization for ${revokeGrantTarget.fullName}.`,
+        `Removed Volunteer Leader authorization for ${revokeGrantTarget.fullName} and updated Direct Contact to Volunteer Leaders.`,
       );
       setRevokeGrantTarget(null);
     } catch (err) {
@@ -802,7 +833,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     setLastShiftAlert(null);
     try {
       const res = await onCancelShift(cancelTarget);
-      const leadList = cancelTarget.leaders.join(', ') || 'Admin';
+      const leadList =
+        cancelTarget.leaders
+          .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
+          .join(', ') || 'Admin';
       if (res && res.pendingCancelApproval) {
         setSuccessMsg(
           `Cancellation request submitted for ${cancelTarget.date} (${cancelTarget.timeRange}) — waiting for Admin or Shift Lead (${leadList}) verification & approval.`,
@@ -832,7 +866,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     setLastShiftAlert(null);
     try {
       const res = await onCancelShift(cancelRequestTarget, payload);
-      const leadList = cancelRequestTarget.leaders.join(', ') || 'Admin';
+      const leadList =
+        cancelRequestTarget.leaders
+          .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
+          .join(', ') || 'Admin';
       setSuccessMsg(
         res && res.pendingCancelApproval
           ? `Cancellation request sent for ${cancelRequestTarget.date} (${cancelRequestTarget.timeRange}) — Admin or Shift Lead (${leadList}) will verify coverage & reason before approving.`
@@ -918,7 +955,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         onShiftSaved(res.sourceShift);
       }
       onShiftSaved(res.shift);
-      const targetLeads = res.shift.leaders.join(', ') || 'Admin';
+      const targetLeads =
+        res.shift.leaders
+          .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
+          .join(', ') || 'Admin';
       setSuccessMsg(
         res.moved
           ? res.pendingAdminApproval
@@ -956,8 +996,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       await onDecideApproval(shift, participant.id, decision);
       setSuccessMsg(
         decision === 'approve'
-          ? `Approved ${participant.name} as an extra volunteer for ${shift.date} (${shift.timeRange}).`
-          : `Declined extra spot request for ${participant.name} on ${shift.date}.`,
+          ? `Approved ${getDisplayName(participant)} as an extra volunteer for ${shift.date} (${shift.timeRange}).`
+          : `Declined extra spot request for ${getDisplayName(participant)} on ${shift.date}.`,
       );
     } catch (err) {
       setErrorMsg(
@@ -981,8 +1021,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       await onDecideCancelRequest(shift, participant.id, decision);
       setSuccessMsg(
         decision === 'approve'
-          ? `Verified & approved cancellation for ${participant.name} on ${shift.date} (${shift.timeRange}).`
-          : `Declined cancellation request for ${participant.name} on ${shift.date}. Volunteer remains scheduled.`,
+          ? `Verified & approved cancellation for ${getDisplayName(participant)} on ${shift.date} (${shift.timeRange}).`
+          : `Declined cancellation request for ${getDisplayName(participant)} on ${shift.date}. Volunteer remains scheduled.`,
       );
     } catch (err) {
       setErrorMsg(
@@ -1440,23 +1480,45 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             </form>
           ) : (
             <form onSubmit={handleRegisterSubmit} className="mt-5 space-y-4">
-              <div>
-                <label
-                  htmlFor="reg-name"
-                  className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                >
-                  {copy.account.fullNameLabel}
-                </label>
-                <input
-                  id="reg-name"
-                  type="text"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="e.g. Somphone Keovongsa"
-                  className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                />
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="reg-name"
+                    className="block text-xs font-semibold text-[#0F2942] mb-1.5"
+                  >
+                    {copy.account.fullNameLabel}
+                  </label>
+                  <input
+                    id="reg-name"
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="e.g. Somphone Keovongsa (English)"
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="reg-nickname"
+                    className="block text-xs font-semibold text-[#0F2942] mb-1.5"
+                  >
+                    {copy.account.nicknameLabel}
+                  </label>
+                  <input
+                    id="reg-nickname"
+                    type="text"
+                    required
+                    value={nickname}
+                    onChange={(e) => setNickname(e.target.value)}
+                    placeholder="e.g. Som"
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
+                  />
+                </div>
               </div>
+              <p className="-mt-2 text-xs text-slate-500">
+                {copy.account.nicknameNote}
+              </p>
 
               <div>
                 <label
@@ -1790,7 +1852,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             const { adminLink, leadLinks } =
               buildShiftLeadAndAdminWhatsAppLinks(
                 lastShiftAlert.shift,
-                currentUser.fullName,
+                getDisplayName(currentUser),
                 lastShiftAlert.action,
                 Boolean(lastShiftAlert.pendingAdminApproval),
               );
@@ -1853,8 +1915,16 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 : ''}
             </p>
             <h1 className="mt-1 text-2xl font-bold text-[#0F2942]">
-              {currentUser.fullName}
+              {getDisplayName(currentUser)}
             </h1>
+            <p className="mt-0.5 text-xs text-slate-500">
+              {lang === 'lo'
+                ? 'ຊື່-ນາມສະກຸນພາສາອັງກິດ (ສຳລັບໃບຢັ້ງຢືນ): '
+                : 'English Full Name (Certificate): '}
+              <span className="font-semibold text-[#0F2942]">
+                {currentUser.fullName}
+              </span>
+            </p>
             <p className="mt-1 font-mono-tabular text-sm text-slate-600">
               {currentUser.phone}
               {currentUser.email ? ` · ${currentUser.email}` : ''}
@@ -1864,7 +1934,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           <div className="flex flex-wrap items-center gap-2.5">
             <a
               href={buildShiftConfirmationWhatsAppLink(
-                currentUser.fullName,
+                getDisplayName(currentUser),
                 currentUser.phone,
                 myShifts,
               )}
@@ -1925,6 +1995,19 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 required
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+                {copy.account.nicknameLabel}
+              </label>
+              <input
+                type="text"
+                value={editNickname}
+                onChange={(e) => setEditNickname(e.target.value)}
+                placeholder="e.g. Som"
                 className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -2132,8 +2215,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 Profile &amp; Shift Recheck (Before Verify &amp; Unlock)
               </p>
               <h2 className="mt-1 text-xl font-bold text-[#0F2942]">
-                {inspectedProfile.profile?.fullName ||
-                  inspectedProfile.summary.fullName}
+                {inspectedProfile.profile?.nickname?.trim()
+                  ? `${inspectedProfile.profile.nickname} (${inspectedProfile.profile.fullName})`
+                  : inspectedProfile.profile?.fullName ||
+                    inspectedProfile.summary.fullName}
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
                 {inspectedProfile.profile
@@ -2169,11 +2254,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs">
             <div>
               <span className="block text-[11px] text-slate-500">
-                Full Name (Profile / Certificate)
+                English Full Name (Certificate){inspectedProfile.profile?.nickname ? ' · Nickname' : ''}
               </span>
               <span className="font-semibold text-[#0F2942]">
                 {inspectedProfile.profile?.fullName ||
                   inspectedProfile.summary.fullName}
+                {inspectedProfile.profile?.nickname
+                  ? ` · ${inspectedProfile.profile.nickname}`
+                  : ''}
               </span>
             </div>
             <div>
@@ -2384,19 +2472,35 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F2942]"
               />
             </div>
-            <button
-              type="submit"
-              disabled={
-                busy ||
-                leadGrantName.trim().length < 2 ||
-                leadGrantPhone.trim().length < 7 ||
-                leadGrantCode.trim().length < 4
-              }
-              className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-orange-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-orange-800 disabled:opacity-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Authorize Volunteer Leader
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={
+                  busy ||
+                  leadGrantName.trim().length < 2 ||
+                  leadGrantPhone.trim().length < 7 ||
+                  leadGrantCode.trim().length < 4
+                }
+                className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-orange-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-orange-800 disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {editingGrantId ? 'Save Updated Leader' : 'Authorize Volunteer Leader'}
+              </button>
+              {editingGrantId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingGrantId(null);
+                    setLeadGrantName('');
+                    setLeadGrantPhone('');
+                    setLeadGrantCode('');
+                  }}
+                  className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
           </form>
 
           {leadGrants.length === 0 ? (
@@ -2447,6 +2551,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                           <button
                             type="button"
                             onClick={() => {
+                              setEditingGrantId(grant.id);
                               setLeadGrantName(grant.fullName);
                               setLeadGrantPhone(grant.phone);
                               setLeadGrantCode('');
@@ -2554,7 +2659,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                        <th className="px-3 py-2">Full Name</th>
+                        <th className="px-3 py-2">Nickname / Full Name</th>
                         <th className="px-3 py-2">Phone / Email</th>
                         <th className="px-3 py-2">Role &amp; Mode</th>
                         <th className="px-3 py-2">Last Login</th>
@@ -2564,7 +2669,12 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       {recordedUsers.map((u) => (
                         <tr key={u.id}>
                           <td className="px-3 py-2 font-semibold text-[#0F2942]">
-                            {u.fullName}
+                            <div>{getDisplayName(u)}</div>
+                            {u.nickname?.trim() && (
+                              <div className="text-[11px] font-normal text-slate-500">
+                                {u.fullName}
+                              </div>
+                            )}
                           </td>
                           <td className="px-3 py-2 font-mono-tabular text-slate-600">
                             {u.phone}
@@ -2713,7 +2823,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   <div className="space-y-1 max-w-2xl">
                     <div>
                       <span className="font-bold text-[#0F2942]">
-                        {participant.name}
+                        {getDisplayName(participant)}
                       </span>{' '}
                       <span className="text-slate-600">
                         ({participant.role} · {participant.languages} · {participant.phone})
@@ -2796,7 +2906,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
               >
                 <div>
-                  <span className="font-bold text-[#0F2942]">{participant.name}</span>{' '}
+                  <span className="font-bold text-[#0F2942]">
+                    {getDisplayName(participant)}
+                  </span>{' '}
                   <span className="text-slate-600">
                     ({participant.role} · {participant.languages} · {participant.phone})
                   </span>
@@ -2902,7 +3014,12 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         {n.actorName
                           ? `From ${n.actorRole || 'Team'}: ${n.actorName} · `
                           : ''}
-                        Shift Lead(s): {n.shiftLeaders.join(', ') || 'Admin'}
+                        Shift Lead(s):{' '}
+                        {n.shiftLeaders
+                          .map((l) =>
+                            resolveLeaderDisplayName(l, directoryLeaders),
+                          )
+                          .join(', ') || 'Admin'}
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
@@ -3020,7 +3137,12 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       {shift.activities.join(', ')}
                     </p>
                     <p className="text-xs text-slate-500">
-                      Leads: {shift.leaders.join(', ')}
+                      Leads:{' '}
+                      {shift.leaders
+                        .map((l) =>
+                          resolveLeaderDisplayName(l, directoryLeaders),
+                        )
+                        .join(', ')}
                     </p>
                     {isPendingCancel && mySlot?.cancelRequest && (
                       <p className="mt-1 text-xs text-amber-900">
@@ -3044,7 +3166,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         <a
                           href={buildEmergencyLeadWhatsAppLink(
                             shift,
-                            currentUser.fullName,
+                            getDisplayName(currentUser),
                           )}
                           target="_blank"
                           rel="noreferrer"
@@ -3079,7 +3201,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                           <a
                             href={buildEmergencyLeadWhatsAppLink(
                               shift,
-                              currentUser.fullName,
+                              getDisplayName(currentUser),
                             )}
                             target="_blank"
                             rel="noreferrer"

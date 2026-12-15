@@ -15,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  LeaderContact,
   ParticipationMode,
   ShiftCategory,
   ShiftNotification,
@@ -29,6 +30,7 @@ import { UI_COPY } from '../data/translations.ts';
 import {
   buildEmergencyLeadWhatsAppLink,
   buildShiftLeadAndAdminWhatsAppLinks,
+  getDisplayName,
   getNotificationBadgeMeta,
   getParticipantApprovalStatus,
   getParticipantMode,
@@ -37,6 +39,7 @@ import {
   isLeadOrAdminRole,
   isShiftWithin72Hours,
   isShiftWithinOneWeek,
+  resolveLeaderDisplayName,
   WHATSAPP_GROUP_INVITE_URL,
 } from '../utils/shiftHelpers.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
@@ -46,6 +49,7 @@ interface ScheduleTabProps {
   lang: UILanguage;
   shifts: ShiftSlot[];
   currentUser: VolunteerUser | null;
+  directoryLeaders?: LeaderContact[];
   followedShiftIds?: string[];
   onToggleFollowShift?: (shiftId: string) => void;
   notifications?: ShiftNotification[];
@@ -85,6 +89,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   lang,
   shifts,
   currentUser,
+  directoryLeaders = [],
   followedShiftIds = [],
   onToggleFollowShift,
   notifications = [],
@@ -147,15 +152,17 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         ...s.activities,
         s.activitiesLo,
         ...s.leaders,
+        ...s.leaders.map((l) => resolveLeaderDisplayName(l, directoryLeaders)),
         ...s.participants.map(
-          (p) => `${p.name} ${p.role} ${getParticipantMode(p, s)}`,
+          (p) =>
+            `${p.nickname || ''} ${p.name} ${p.role} ${getParticipantMode(p, s)}`,
         ),
       ]
         .join(' ')
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [shifts, category, statusFilter, langFilter, modeFilter, search]);
+  }, [shifts, category, statusFilter, langFilter, modeFilter, search, directoryLeaders]);
 
   const pendingApprovals = useMemo(() => {
     const items: Array<{ shift: ShiftSlot; participant: ShiftParticipant }> = [];
@@ -207,7 +214,10 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     setFeedback(null);
     try {
       const pendingAdminApproval = await onJoinShift(shift);
-      const leadList = shift.leaders.join(', ') || 'Admin';
+      const leadList =
+        shift.leaders
+          .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
+          .join(', ') || 'Admin';
       if (pendingAdminApproval) {
         setFeedback({
           type: 'ok',
@@ -257,8 +267,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         type: 'ok',
         text:
           decision === 'approve'
-            ? `Approved ${participant.name} as an extra volunteer for ${shift.date} (${shift.timeRange}).`
-            : `Declined extra spot request for ${participant.name} on ${shift.date}.`,
+            ? `Approved ${getDisplayName(participant)} as an extra volunteer for ${shift.date} (${shift.timeRange}).`
+            : `Declined extra spot request for ${getDisplayName(participant)} on ${shift.date}.`,
       });
     } catch (err) {
       setFeedback({
@@ -284,8 +294,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         type: 'ok',
         text:
           decision === 'approve'
-            ? `Verified & approved cancellation for ${participant.name} on ${shift.date} (${shift.timeRange}).`
-            : `Declined cancellation request for ${participant.name} on ${shift.date}. Volunteer remains scheduled.`,
+            ? `Verified & approved cancellation for ${getDisplayName(participant)} on ${shift.date} (${shift.timeRange}).`
+            : `Declined cancellation request for ${getDisplayName(participant)} on ${shift.date}. Volunteer remains scheduled.`,
       });
     } catch (err) {
       setFeedback({
@@ -754,7 +764,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 const { adminLink, leadLinks } =
                   buildShiftLeadAndAdminWhatsAppLinks(
                     feedback.shift,
-                    currentUser.fullName,
+                    getDisplayName(currentUser),
                     feedback.action,
                     Boolean(feedback.pendingAdminApproval),
                   );
@@ -849,7 +859,10 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     </span>
                     <span className="ml-2 text-[11px] text-slate-400">
                       {n.actorName ? `From ${n.actorName} · ` : ''}
-                      Lead(s): {n.shiftLeaders.join(', ') || 'Admin'}
+                      Lead(s):{' '}
+                      {n.shiftLeaders
+                        .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
+                        .join(', ') || 'Admin'}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -903,7 +916,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   <div className="space-y-1 max-w-2xl">
                     <div>
                       <span className="font-bold text-[#0F2942]">
-                        {participant.name}
+                        {getDisplayName(participant)}
                       </span>{' '}
                       <span className="text-slate-600">
                         ({participant.role} · {participant.languages} · {participant.phone})
@@ -980,7 +993,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
               >
                 <div>
-                  <span className="font-bold text-[#0F2942]">{participant.name}</span>{' '}
+                  <span className="font-bold text-[#0F2942]">
+                    {getDisplayName(participant)}
+                  </span>{' '}
                   <span className="text-slate-600">
                     ({participant.role} · {participant.languages} · {participant.phone})
                   </span>
@@ -1156,7 +1171,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                         return (
                           <div key={p.id} className="text-xs leading-snug">
                             <span className="font-semibold text-[#0F2942]">
-                              {p.name}
+                              {getDisplayName(p)}
                             </span>{' '}
                             <span className="text-slate-500">
                               ({p.role} ·{' '}
@@ -1367,7 +1382,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     <div key={p.id} className="space-y-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-medium text-[#0F2942]">
-                          {p.name}{' '}
+                          {getDisplayName(p)}{' '}
                           <span className="text-slate-500">
                             ({p.role} · {modeLabel} · {p.languages})
                           </span>

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   CertificateVerificationRecord,
+  LeaderContact,
   ShiftSlot,
   ShiftStatus,
   UILanguage,
@@ -24,10 +25,12 @@ import {
 import { UI_COPY } from '../data/translations.ts';
 import {
   aggregateVolunteerCertificates,
+  getDisplayName,
   getParticipantApprovalStatus,
   getShiftCapacityState,
   isLeadOrAdminRole,
   isShiftWithin72Hours,
+  resolveLeaderDisplayName,
 } from '../utils/shiftHelpers.ts';
 
 import { ConfirmDialog } from './ConfirmDialog.tsx';
@@ -37,6 +40,7 @@ interface OverviewTabProps {
   shifts: ShiftSlot[];
   certificateRecords?: CertificateVerificationRecord[];
   currentUser: VolunteerUser | null;
+  directoryLeaders?: LeaderContact[];
   followedShiftIds?: string[];
   onToggleFollowShift?: (shiftId: string) => void;
   onNavigateTab: (tab: 'schedule' | 'guidelines' | 'support' | 'account') => void;
@@ -80,6 +84,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   shifts,
   certificateRecords = [],
   currentUser,
+  directoryLeaders = [],
   followedShiftIds = [],
   onToggleFollowShift,
   onNavigateTab,
@@ -145,6 +150,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     const userDigits = currentUser.phone.replace(/\D/g, '');
     const userNameLower = currentUser.fullName.trim().toLowerCase();
     const userFirstLower = userNameLower.split(/\s+/)[0] || '';
+    const userNickLower = currentUser.nickname?.trim().toLowerCase() || '';
 
     const matched = shifts
       .map((shift) => {
@@ -159,6 +165,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             const lLower = l.trim().toLowerCase();
             return (
               lLower === userNameLower ||
+              (userNickLower.length >= 2 && lLower === userNickLower) ||
               (userFirstLower.length >= 2 && lLower === userFirstLower)
             );
           });
@@ -231,6 +238,77 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       .forEach((s) => set.add(s.date));
     return Array.from(set).sort();
   }, [activityShifts]);
+
+  const missionDateHeadline = useMemo(() => {
+    const LAO_MONTHS = [
+      'ມັງກອນ',
+      'ກຸມພາ',
+      'ມີນາ',
+      'ເມສາ',
+      'ພຶດສະພາ',
+      'ມິຖຸນາ',
+      'ກໍລະກົດ',
+      'ສິງຫາ',
+      'ກັນຍາ',
+      'ຕຸລາ',
+      'ພະຈິກ',
+      'ທັນວາ',
+    ];
+    const validIso = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
+    const onSiteMissionDates = shifts
+      .filter((s) => !s.isPrepWindow && s.category !== 'online' && validIso(s.date))
+      .map((s) => s.date)
+      .sort();
+    const fallbackDates = shifts
+      .filter((s) => validIso(s.date))
+      .map((s) => s.date)
+      .sort();
+    const dates = onSiteMissionDates.length > 0 ? onSiteMissionDates : fallbackDates;
+
+    const startIso = dates[0] || '2027-01-09';
+    const endIso = dates[dates.length - 1] || startIso;
+    const startDt = new Date(`${startIso}T12:00:00Z`);
+    const endDt = new Date(`${endIso}T12:00:00Z`);
+
+    if (Number.isNaN(startDt.getTime()) || Number.isNaN(endDt.getTime())) {
+      return lang === 'lo'
+        ? `ໂຄງການຜ່າຕັດ ${startIso} – ${endIso}`
+        : `${startIso} – ${endIso} Surgical Mission`;
+    }
+
+    const startYear = startDt.getUTCFullYear();
+    const endYear = endDt.getUTCFullYear();
+
+    if (lang === 'lo') {
+      const startDay = startDt.getUTCDate();
+      const startMonth = LAO_MONTHS[startDt.getUTCMonth()] || '';
+      const endDay = endDt.getUTCDate();
+      const endMonth = LAO_MONTHS[endDt.getUTCMonth()] || '';
+      if (startIso === endIso) {
+        return `ໂຄງການຜ່າຕັດ ${startDay} ${startMonth} ${startYear}`;
+      }
+      if (startYear === endYear) {
+        return `ໂຄງການຜ່າຕັດ ${startDay} ${startMonth} – ${endDay} ${endMonth} ${endYear}`;
+      }
+      return `ໂຄງການຜ່າຕັດ ${startDay} ${startMonth} ${startYear} – ${endDay} ${endMonth} ${endYear}`;
+    }
+
+    const formatEnShort = (dt: Date, includeYear: boolean) =>
+      dt.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        ...(includeYear ? { year: 'numeric' } : {}),
+        timeZone: 'UTC',
+      });
+
+    if (startIso === endIso) {
+      return `${formatEnShort(startDt, true)} Surgical Mission`;
+    }
+    if (startYear === endYear) {
+      return `${formatEnShort(startDt, false)} – ${formatEnShort(endDt, true)} Surgical Mission`;
+    }
+    return `${formatEnShort(startDt, true)} – ${formatEnShort(endDt, true)} Surgical Mission`;
+  }, [shifts, lang]);
 
   const prepDates = useMemo(() => {
     const set = new Set<string>();
@@ -420,9 +498,14 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                               : 'text-xs text-slate-600'
                           }
                         >
-                          Leads: {shift.leaders.join(', ')}
+                          Leads:{' '}
+                          {shift.leaders
+                            .map((l) =>
+                              resolveLeaderDisplayName(l, directoryLeaders),
+                            )
+                            .join(', ')}
                           {shift.participants.length > 0
-                            ? ` · ${shift.participants.map((p) => p.name).join(', ')}`
+                            ? ` · ${shift.participants.map((p) => getDisplayName(p)).join(', ')}`
                             : ''}
                         </p>
                       </div>
@@ -528,7 +611,19 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 Mahosot Hospital · Zone A · Room 9/10
               </p>
               <p className="mt-1 text-base font-semibold">
-                Jan 9 – Jan 29, 2027 Surgical Mission
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('schedule')}
+                  className="inline-flex items-center gap-1.5 text-left text-white hover:text-orange-200 underline decoration-white/45 underline-offset-4 transition-colors cursor-pointer"
+                  title={
+                    lang === 'lo'
+                      ? 'ກົດເພື່ອເປີດຕາຕະລາງອາສາ'
+                      : 'Open Volunteer Schedule'
+                  }
+                >
+                  <span>{missionDateHeadline}</span>
+                  <ArrowRight className="h-4 w-4 shrink-0" />
+                </button>
               </p>
             </div>
             <div className="flex items-center gap-1.5 pb-1 shrink-0">
@@ -780,7 +875,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                           {shift.activities.join(', ')}
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          Leads: {shift.leaders.join(', ') || 'Admin'} ·{' '}
+                          Leads:{' '}
+                          {shift.leaders
+                            .map((l) =>
+                              resolveLeaderDisplayName(l, directoryLeaders),
+                            )
+                            .join(', ') || 'Admin'}{' '}
+                          ·{' '}
                           <span className="font-mono-tabular font-semibold text-[#0F2942]">
                             {cap.regularCount}/{cap.standardLimit} Vol
                           </span>
@@ -1019,7 +1120,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   <span className="truncate">
                     <span className="font-medium">Volunteers: </span>
                     {shift.participants.length > 0
-                      ? shift.participants.map((p) => p.name).join(', ')
+                      ? shift.participants.map((p) => getDisplayName(p)).join(', ')
                       : '0'}
                   </span>
                   <div className="flex items-center gap-2 shrink-0">
@@ -1147,7 +1248,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         <div className="mt-1.5 flex items-center justify-between gap-2 text-slate-600">
                           <span className="inline-flex items-center gap-1 truncate">
                             <Users className="h-3.5 w-3.5 text-orange-600 shrink-0" />
-                            {shift.leaders.join(', ')}
+                            {shift.leaders
+                              .map((l) =>
+                                resolveLeaderDisplayName(l, directoryLeaders),
+                              )
+                              .join(', ')}
                           </span>
                           <span className="font-mono-tabular shrink-0">
                             {(() => {

@@ -25,7 +25,11 @@ import {
   UILanguage,
   VolunteerUser,
 } from './types/volunteer.ts';
-import { getNotificationBadgeMeta } from './utils/shiftHelpers.ts';
+import {
+  getDisplayName,
+  getNotificationBadgeMeta,
+  resolveLeaderDisplayName,
+} from './utils/shiftHelpers.ts';
 import {
   apiService,
   loadAppsScriptConfig,
@@ -335,7 +339,7 @@ export default function App() {
     const updated = await apiService.addActivityIdea(
       shift,
       ideaText,
-      currentUser?.fullName,
+      getDisplayName(currentUser, currentUser?.fullName),
       config.webAppUrl || undefined,
     );
     replaceShiftInState(updated);
@@ -411,7 +415,9 @@ export default function App() {
     },
     {
       id: 'account',
-      label: currentUser ? `${currentUser.fullName.split(' ')[0]}` : copy.tabs.account,
+      label: currentUser
+        ? currentUser.nickname?.trim() || currentUser.fullName.split(' ')[0]
+        : copy.tabs.account,
       shortLabel: lang === 'lo' ? 'ບັນຊີ' : currentUser ? 'Profile' : 'Apply',
       icon: UserCircle2,
     },
@@ -565,7 +571,15 @@ export default function App() {
                                     {n.actorName
                                       ? `From ${n.actorRole || 'Team'}: ${n.actorName} · `
                                       : ''}
-                                    Lead(s): {n.shiftLeaders.join(', ') || 'Admin'}
+                                    Lead(s):{' '}
+                                    {n.shiftLeaders
+                                      .map((l) =>
+                                        resolveLeaderDisplayName(
+                                          l,
+                                          directory?.leaders,
+                                        ),
+                                      )
+                                      .join(', ') || 'Admin'}
                                   </p>
                                 </button>
                               );
@@ -759,6 +773,7 @@ export default function App() {
                 shifts={shifts}
                 certificateRecords={certificateRecords}
                 currentUser={currentUser}
+                directoryLeaders={directory?.leaders}
                 followedShiftIds={followedShiftIds}
                 onToggleFollowShift={handleToggleFollowShift}
                 onNavigateTab={(tab) => setActiveTab(tab)}
@@ -785,6 +800,7 @@ export default function App() {
                 lang={lang}
                 shifts={shifts}
                 currentUser={currentUser}
+                directoryLeaders={directory?.leaders}
                 followedShiftIds={followedShiftIds}
                 onToggleFollowShift={handleToggleFollowShift}
                 notifications={notifications}
@@ -838,6 +854,7 @@ export default function App() {
                 lang={lang}
                 currentUser={currentUser}
                 shifts={shifts}
+                directoryLeaders={directory?.leaders}
                 certificateRecords={certificateRecords}
                 notifications={notifications}
                 unreadNotificationCount={unreadNotificationCount}
@@ -859,6 +876,7 @@ export default function App() {
                   refreshNotifications();
                 }}
                 onVerifyCertificate={handleVerifyCertificate}
+                onDirectoryUpdated={setDirectory}
                 onNavigateSchedule={() => setActiveTab('schedule')}
               />
             )}

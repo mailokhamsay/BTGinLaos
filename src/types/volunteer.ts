@@ -28,6 +28,7 @@ export type RegistrationDeskType =
 export interface VolunteerUser {
   id: string;
   fullName: string;
+  nickname?: string;
   phone: string; // e.g., 020 22054619
   email?: string;
   languages: SpokenLanguages;
@@ -61,6 +62,7 @@ export interface ShiftParticipant {
   id: string;
   volunteerId?: string;
   name: string;
+  nickname?: string;
   phone: string;
   email?: string;
   languages: SpokenLanguages;
@@ -148,6 +150,7 @@ export interface VolunteerCertificateSummary {
 
 export interface LeaderContact {
   name: string;
+  nickname?: string;
   roleTitleEn: string;
   roleTitleLo: string;
   phone: string;
