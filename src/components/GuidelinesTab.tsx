@@ -20,14 +20,25 @@ import {
 import { UI_COPY } from '../data/translations.ts';
 import { listDriveFiles } from '../services/workspaceService.ts';
 import { isLeadOrAdminRole } from '../utils/shiftHelpers.ts';
-import { SupportChatbot } from './SupportChatbot.tsx';
+import { type SupportDirectoryState } from '../services/apiService.ts';
+
+const DEFAULT_GOOGLE_MAPS_URL =
+  'https://www.google.com/maps/search/?api=1&query=Mahosot+Hospital+Vientiane+Laos';
+
+function isSafeHttpUrl(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  return trimmed.startsWith('https://') || trimmed.startsWith('http://');
+}
 
 interface GuidelinesTabProps {
   lang: UILanguage;
   currentUser: VolunteerUser | null;
   guidelines: GuidelineSection[];
+  directory?: SupportDirectoryState;
   workspaceToken: string | null;
   onSaveGuidelines: (next: GuidelineSection[]) => Promise<void>;
+  onSaveDirectory: (next: Partial<SupportDirectoryState>) => Promise<void>;
   onOpenSettings: () => void;
 }
 
@@ -35,13 +46,25 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
   lang,
   currentUser,
   guidelines,
+  directory,
   workspaceToken,
   onSaveGuidelines,
+  onSaveDirectory,
   onOpenSettings,
 }) => {
   const copy = UI_COPY[lang];
   const isAdminOrLead = isLeadOrAdminRole(currentUser?.preferredRole);
   const activeSections = guidelines.length ? guidelines : GUIDELINE_SECTIONS;
+
+  const customMapUrl = isSafeHttpUrl(directory?.hospitalMapUrl)
+    ? directory!.hospitalMapUrl!.trim()
+    : '';
+  const googleMapsUrl = isSafeHttpUrl(directory?.googleMapsUrl)
+    ? directory!.googleMapsUrl!.trim()
+    : DEFAULT_GOOGLE_MAPS_URL;
+  const customDriveDocsUrl = isSafeHttpUrl(directory?.driveDocsUrl)
+    ? directory!.driveDocsUrl!.trim()
+    : '';
 
   const [openBriefId, setOpenBriefId] = useState<string | null>('reg-desk');
   const [mapModalOpen, setMapModalOpen] = useState(false);
@@ -50,12 +73,88 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
   const [driveLoading, setDriveLoading] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
 
+  // Admin inline link editor state
+  const [editLinksOpen, setEditLinksOpen] = useState(false);
+  const [draftMapUrl, setDraftMapUrl] = useState(customMapUrl);
+  const [draftGoogleMapsUrl, setDraftGoogleMapsUrl] = useState(googleMapsUrl);
+  const [draftDriveDocsUrl, setDraftDriveDocsUrl] = useState(customDriveDocsUrl);
+  const [linksBusy, setLinksBusy] = useState(false);
+  const [linksError, setLinksError] = useState<string | null>(null);
+  const [linksSavedMsg, setLinksSavedMsg] = useState<string | null>(null);
+
   // Admin inline edit state
   const [editMode, setEditMode] = useState(false);
   const [newItemSectionId, setNewItemSectionId] = useState<string | null>(null);
   const [newItemEn, setNewItemEn] = useState('');
   const [newItemLo, setNewItemLo] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const openLinksEditor = () => {
+    setDraftMapUrl(customMapUrl);
+    setDraftGoogleMapsUrl(googleMapsUrl);
+    setDraftDriveDocsUrl(customDriveDocsUrl);
+    setLinksError(null);
+    setLinksSavedMsg(null);
+    setEditLinksOpen(true);
+  };
+
+  const handleSaveLinks = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedMap = draftMapUrl.trim();
+    const trimmedGoogle = draftGoogleMapsUrl.trim();
+    const trimmedDrive = draftDriveDocsUrl.trim();
+
+    if (trimmedMap && !isSafeHttpUrl(trimmedMap)) {
+      setLinksError(
+        lang === 'lo'
+          ? 'ລິ້ງແຜນທີ່ຕ້ອງຂຶ້ນຕົ້ນດ້ວຍ https:// ຫຼື http://'
+          : 'Map link must start with https:// or http://',
+      );
+      return;
+    }
+    if (trimmedGoogle && !isSafeHttpUrl(trimmedGoogle)) {
+      setLinksError(
+        lang === 'lo'
+          ? 'ລິ້ງ Google Maps ຕ້ອງຂຶ້ນຕົ້ນດ້ວຍ https:// ຫຼື http://'
+          : 'Google Maps link must start with https:// or http://',
+      );
+      return;
+    }
+    if (trimmedDrive && !isSafeHttpUrl(trimmedDrive)) {
+      setLinksError(
+        lang === 'lo'
+          ? 'ລິ້ງ Google Drive ຕ້ອງຂຶ້ນຕົ້ນດ້ວຍ https:// ຫຼື http://'
+          : 'Google Drive link must start with https:// or http://',
+      );
+      return;
+    }
+
+    setLinksBusy(true);
+    setLinksError(null);
+    try {
+      await onSaveDirectory({
+        hospitalMapUrl: trimmedMap,
+        googleMapsUrl: trimmedGoogle || DEFAULT_GOOGLE_MAPS_URL,
+        driveDocsUrl: trimmedDrive,
+      });
+      setLinksSavedMsg(
+        lang === 'lo'
+          ? 'ບັນທຶກການອັບເດດລິ້ງແຜນທີ່ ແລະ ເອກະສານແລ້ວ.'
+          : 'Map & Google Drive links updated.',
+      );
+      setEditLinksOpen(false);
+    } catch (err) {
+      setLinksError(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດບັນທຶກລິ້ງໄດ້.'
+            : 'Failed to save links.',
+      );
+    } finally {
+      setLinksBusy(false);
+    }
+  };
 
   const handleOpenDriveDocs = async () => {
     setDriveModalOpen(true);
@@ -131,6 +230,12 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
 
   return (
     <div className="space-y-6">
+      {linksSavedMsg && (
+        <div className="rounded-xl border border-[#FB5A0A]/30 bg-[#FB5A0A]/10 px-4 py-2.5 text-xs sm:text-sm font-medium text-[#111111]">
+          {linksSavedMsg}
+        </div>
+      )}
+
       {/* Top Quick Action Cards */}
       <div className="grid gap-4 md:grid-cols-2">
         <div className="rounded-2xl bg-white border border-neutral-200 p-6 flex flex-col justify-between gap-4">
@@ -149,16 +254,38 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setMapModalOpen(true)}
-              className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-[#FB5A0A] px-4 py-2 text-sm font-semibold text-white hover:bg-[#E04D05] whitespace-nowrap shrink-0"
-            >
-              <MapPin className="h-4 w-4" />
-              {copy.guidelines.seeMap}
-            </button>
+            {customMapUrl ? (
+              <a
+                href={customMapUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-[#FB5A0A] px-4 py-2 text-sm font-semibold text-white hover:bg-[#E04D05] whitespace-nowrap shrink-0"
+              >
+                <MapPin className="h-4 w-4" />
+                {copy.guidelines.seeMap}
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setMapModalOpen(true)}
+                className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-[#FB5A0A] px-4 py-2 text-sm font-semibold text-white hover:bg-[#E04D05] whitespace-nowrap shrink-0"
+              >
+                <MapPin className="h-4 w-4" />
+                {copy.guidelines.seeMap}
+              </button>
+            )}
+            {customMapUrl && (
+              <button
+                type="button"
+                onClick={() => setMapModalOpen(true)}
+                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
+              >
+                {lang === 'lo' ? 'ແຜນຜັງຊັ້ນ 4' : '4F Floor Plan'}
+              </button>
+            )}
             <a
-              href="https://www.google.com/maps/search/?api=1&query=Mahosot+Hospital+Vientiane+Laos"
+              href={googleMapsUrl}
               target="_blank"
               rel="noreferrer"
               className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-sm font-medium text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
@@ -166,6 +293,16 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
               Google Maps
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
+            {isAdminOrLead && (
+              <button
+                type="button"
+                onClick={openLinksEditor}
+                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FB5A0A]/20 whitespace-nowrap shrink-0"
+              >
+                <Edit3 className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                {lang === 'lo' ? 'ແກ້ໄຂລິ້ງ' : 'Edit Link'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -186,18 +323,157 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <button
-              type="button"
-              onClick={handleOpenDriveDocs}
-              className="min-h-[42px] inline-flex items-center gap-2 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
-            >
-              <FolderOpen className="h-4 w-4 text-[#FB5A0A]" />
-              {lang === 'lo' ? 'ເອກະສານ Google Drive' : 'Drive Documents'}
-            </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {customDriveDocsUrl ? (
+              <a
+                href={customDriveDocsUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="min-h-[42px] inline-flex items-center gap-2 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:border-[#FB5A0A] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
+              >
+                <FolderOpen className="h-4 w-4 text-[#FB5A0A]" />
+                {lang === 'lo' ? 'ເອກະສານ Google Drive' : 'Drive Documents'}
+                <ExternalLink className="h-3.5 w-3.5 text-neutral-500" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={handleOpenDriveDocs}
+                className="min-h-[42px] inline-flex items-center gap-2 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
+              >
+                <FolderOpen className="h-4 w-4 text-[#FB5A0A]" />
+                {lang === 'lo' ? 'ເອກະສານ Google Drive' : 'Drive Documents'}
+              </button>
+            )}
+            {customDriveDocsUrl && workspaceToken && (
+              <button
+                type="button"
+                onClick={handleOpenDriveDocs}
+                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-medium text-neutral-700 hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
+              >
+                {lang === 'lo' ? 'ເປີດລາຍການໄຟລ໌' : 'Browse Files'}
+              </button>
+            )}
+            {isAdminOrLead && (
+              <button
+                type="button"
+                onClick={openLinksEditor}
+                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FB5A0A]/20 whitespace-nowrap shrink-0"
+              >
+                <Edit3 className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                {lang === 'lo' ? 'ແກ້ໄຂລິ້ງ' : 'Edit Link'}
+              </button>
+            )}
           </div>
         </div>
       </div>
+
+      {/* Admin Inline Editor for Map & Google Drive Links */}
+      {editLinksOpen && isAdminOrLead && (
+        <form
+          onSubmit={handleSaveLinks}
+          className="rounded-2xl bg-white border border-[#FB5A0A]/40 p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-4 border-b border-neutral-200 pb-3">
+            <h2 className="text-sm sm:text-base font-bold text-[#111111]">
+              {lang === 'lo'
+                ? 'ແກ້ໄຂ ແລະ ອັບເດດລິ້ງແຜນທີ່ ແລະ Google Drive'
+                : 'Edit & Update Hospital Map & Google Drive Links'}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setEditLinksOpen(false)}
+              className="text-xs font-medium text-neutral-600 hover:text-[#111111]"
+            >
+              {copy.common.cancel}
+            </button>
+          </div>
+
+          {linksError && (
+            <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+              {linksError}
+            </p>
+          )}
+
+          <div className="grid gap-4 md:grid-cols-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#111111] mb-1">
+                {lang === 'lo'
+                  ? 'ລິ້ງປຸ່ມ "ເບິ່ງແຜນທີ່" (ທາງເລືອກ)'
+                  : 'See Map Button Link (optional)'}
+              </label>
+              <input
+                type="url"
+                value={draftMapUrl}
+                onChange={(e) => setDraftMapUrl(e.target.value)}
+                placeholder="https://..."
+                className="w-full min-h-[38px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              />
+              <p className="mt-1 text-[11px] text-neutral-500">
+                {lang === 'lo'
+                  ? 'ປະວ່າງໄວ້ເພື່ອໃຊ້ແຜນຜັງຊັ້ນ 4 ໃນແອັບ.'
+                  : 'Leave blank to open the built-in 4F floor plan modal.'}
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#111111] mb-1">
+                {lang === 'lo' ? 'ລິ້ງ Google Maps' : 'Google Maps Link'}
+              </label>
+              <input
+                type="url"
+                value={draftGoogleMapsUrl}
+                onChange={(e) => setDraftGoogleMapsUrl(e.target.value)}
+                placeholder="https://maps.google.com/..."
+                className="w-full min-h-[38px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#111111] mb-1">
+                {lang === 'lo'
+                  ? 'ລິ້ງເອກະສານ Google Drive'
+                  : 'Google Drive Documents Link'}
+              </label>
+              <input
+                type="url"
+                value={draftDriveDocsUrl}
+                onChange={(e) => setDraftDriveDocsUrl(e.target.value)}
+                placeholder="https://drive.google.com/..."
+                className="w-full min-h-[38px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              />
+              <p className="mt-1 text-[11px] text-neutral-500">
+                {lang === 'lo'
+                  ? 'ເປີດລິ້ງໂຟນເດີ ຫຼື ເອກະສານໂດຍກົງເມື່ອກົດ.'
+                  : 'Opens this shared folder or document directly when clicked.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditLinksOpen(false)}
+              className="min-h-[38px] rounded-lg border border-neutral-300 px-3.5 py-1.5 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA]"
+            >
+              {copy.common.cancel}
+            </button>
+            <button
+              type="submit"
+              disabled={linksBusy}
+              className="min-h-[38px] rounded-lg bg-[#FB5A0A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#E04D05] disabled:opacity-60"
+            >
+              {linksBusy
+                ? lang === 'lo'
+                  ? 'ກຳລັງບັນທຶກ...'
+                  : 'Saving...'
+                : lang === 'lo'
+                  ? 'ບັນທຶກລິ້ງ'
+                  : 'Save Links'}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Volunteer Guidelines Header */}
       <div className="rounded-2xl bg-white border border-neutral-200 p-6">
@@ -230,9 +506,6 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
           )}
         </div>
       </div>
-
-      {/* Volunteer Help & Guidelines Assistant */}
-      <SupportChatbot lang={lang} />
 
       {/* Structured Sections — strictly follows active UI language */}
       <div className="grid gap-6 lg:grid-cols-2">

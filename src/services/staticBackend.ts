@@ -54,6 +54,9 @@ export interface StaticSupportDirectoryState {
     phone: string;
   };
   whatsappInviteUrl: string;
+  hospitalMapUrl?: string;
+  googleMapsUrl?: string;
+  driveDocsUrl?: string;
 }
 
 interface StoredStaticUser extends VolunteerUser {
@@ -3202,6 +3205,27 @@ export const staticBackend = {
       payload.whatsappInviteUrl.trim().startsWith('https://')
     ) {
       store.directory.whatsappInviteUrl = payload.whatsappInviteUrl.trim();
+    }
+    const sanitizeOptionalHttpUrl = (val: unknown): string | undefined => {
+      if (typeof val !== 'string') return undefined;
+      const trimmed = val.trim().slice(0, 1000);
+      if (!trimmed) return '';
+      if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+        return trimmed;
+      }
+      return undefined;
+    };
+    const cleanHospitalMapUrl = sanitizeOptionalHttpUrl(payload.hospitalMapUrl);
+    if (cleanHospitalMapUrl !== undefined) {
+      store.directory.hospitalMapUrl = cleanHospitalMapUrl || undefined;
+    }
+    const cleanGoogleMapsUrl = sanitizeOptionalHttpUrl(payload.googleMapsUrl);
+    if (cleanGoogleMapsUrl !== undefined) {
+      store.directory.googleMapsUrl = cleanGoogleMapsUrl || undefined;
+    }
+    const cleanDriveDocsUrl = sanitizeOptionalHttpUrl(payload.driveDocsUrl);
+    if (cleanDriveDocsUrl !== undefined) {
+      store.directory.driveDocsUrl = cleanDriveDocsUrl || undefined;
     }
     saveStore(store);
     return store.directory;

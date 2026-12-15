@@ -48,6 +48,7 @@ import { ScheduleTab } from './components/ScheduleTab.tsx';
 import { GuidelinesTab } from './components/GuidelinesTab.tsx';
 import { SupportTab } from './components/SupportTab.tsx';
 import { AccountTab } from './components/AccountTab.tsx';
+import { SupportChatbot } from './components/SupportChatbot.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { AdminShiftModal } from './components/AdminShiftModal.tsx';
 import { ConfirmDialog } from './components/ConfirmDialog.tsx';
@@ -1161,8 +1162,10 @@ export default function App() {
                 lang={lang}
                 currentUser={currentUser}
                 guidelines={guidelines}
+                directory={directory}
                 workspaceToken={workspaceToken}
                 onSaveGuidelines={handleSaveGuidelines}
+                onSaveDirectory={handleSaveDirectory}
                 onOpenSettings={() => setSettingsOpen(true)}
               />
             )}
@@ -1235,6 +1238,9 @@ export default function App() {
           )}
         </div>
       </footer>
+
+      {/* Compact Floating Popup Chatbot (Hidden by default) */}
+      <SupportChatbot lang={lang} />
 
       {/* Floating Undo Toast */}
       {(undoToast || undoFeedback) && (

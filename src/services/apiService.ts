@@ -245,6 +245,9 @@ export interface SupportDirectoryState {
     phone: string;
   };
   whatsappInviteUrl: string;
+  hospitalMapUrl?: string;
+  googleMapsUrl?: string;
+  driveDocsUrl?: string;
 }
 
 export const apiService = {

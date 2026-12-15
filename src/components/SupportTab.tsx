@@ -35,7 +35,6 @@ import {
   resolveLeaderDisplayName,
 } from '../utils/shiftHelpers.ts';
 import { type SupportDirectoryState } from '../services/apiService.ts';
-import { SupportChatbot } from './SupportChatbot.tsx';
 
 interface SupportTabProps {
   lang: UILanguage;
@@ -562,69 +561,6 @@ export const SupportTab: React.FC<SupportTabProps> = ({
         </div>
 
         <div className="grid gap-4 md:grid-cols-3">
-          {/* Coordinator Card */}
-          <div className="rounded-2xl bg-white border border-neutral-200 p-5 flex flex-col justify-between gap-4">
-            <div>
-              <p className="text-xs font-semibold text-[#FB5A0A]">
-                {lang === 'lo'
-                  ? 'ຜູ້ປະສານງານອາສາສະໝັກ ແລະ ຜູ້ດູແລລະບົບ'
-                  : 'Volunteer Coordinator & Admin'}
-              </p>
-              <h3 className="mt-1 text-lg font-bold text-[#111111]">
-                {mailoContact.nickname?.trim() || mailoContact.name}
-              </h3>
-              <p className="text-xs text-neutral-700">
-                {lang === 'lo' ? mailoContact.roleTitleLo : mailoContact.roleTitleEn} (
-                {getSpokenLangLabel(mailoContact.languages, lang)})
-              </p>
-              <p className="mt-2 font-mono-tabular text-base font-bold text-[#111111]">
-                {mailoContact.phone}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <a
-                href={`tel:${mailoContact.phone.replace(/\s+/g, '')}`}
-                className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA]"
-              >
-                <Phone className="h-3.5 w-3.5" />
-                {copy.support.callNow}
-              </a>
-              <a
-                href={`https://wa.me/${formatWhatsAppNumber(mailoContact.phone)}`}
-                target="_blank"
-                rel="noreferrer"
-                className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#FB5A0A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
-              >
-                <MessageCircle className="h-3.5 w-3.5" />
-                {copy.support.whatsappChat}
-              </a>
-            </div>
-          </div>
-
-          {/* Hospital Contact */}
-          <div className="rounded-2xl bg-white border border-neutral-200 p-5 flex flex-col justify-between gap-4">
-            <div>
-              <p className="text-xs font-semibold text-[#FB5A0A]">
-                {lang === 'lo' ? 'ຕິດຕໍ່ໂຕະປະຊາສຳພັນໂຮງໝໍ' : 'Hospital Desk Contact'}
-              </p>
-              <h3 className="mt-1 text-lg font-bold text-[#111111]">
-                {lang === 'lo' ? hospitalContact.nameLo : hospitalContact.nameEn}
-              </h3>
-              <p className="mt-2 font-mono-tabular text-base font-bold text-[#111111]">
-                {hospitalContact.phone}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <a
-                href={`tel:${hospitalContact.phone.replace(/\s+/g, '')}`}
-                className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA]"
-              >
-                <Phone className="h-3.5 w-3.5" />
-                {copy.support.callNow}
-              </a>
-            </div>
-          </div>
-
           {/* Assigned Lead for Daily / Next Shift (5:00 PM Today – 4:59 PM Tomorrow) */}
           <div className="rounded-2xl bg-white border border-neutral-200 p-5 flex flex-col justify-between gap-4">
             <div>
@@ -749,6 +685,69 @@ export const SupportTab: React.FC<SupportTabProps> = ({
               </a>
             </div>
           </div>
+
+          {/* Hospital Contact */}
+          <div className="rounded-2xl bg-white border border-neutral-200 p-5 flex flex-col justify-between gap-4">
+            <div>
+              <p className="text-xs font-semibold text-[#FB5A0A]">
+                {lang === 'lo' ? 'ຕິດຕໍ່ໂຕະປະຊາສຳພັນໂຮງໝໍ' : 'Hospital Desk Contact'}
+              </p>
+              <h3 className="mt-1 text-lg font-bold text-[#111111]">
+                {lang === 'lo' ? hospitalContact.nameLo : hospitalContact.nameEn}
+              </h3>
+              <p className="mt-2 font-mono-tabular text-base font-bold text-[#111111]">
+                {hospitalContact.phone}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <a
+                href={`tel:${hospitalContact.phone.replace(/\s+/g, '')}`}
+                className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA]"
+              >
+                <Phone className="h-3.5 w-3.5" />
+                {copy.support.callNow}
+              </a>
+            </div>
+          </div>
+
+          {/* Coordinator Card */}
+          <div className="rounded-2xl bg-white border border-neutral-200 p-5 flex flex-col justify-between gap-4">
+            <div>
+              <p className="text-xs font-semibold text-[#FB5A0A]">
+                {lang === 'lo'
+                  ? 'ຜູ້ປະສານງານອາສາສະໝັກ ແລະ ຜູ້ດູແລລະບົບ'
+                  : 'Volunteer Coordinator & Admin'}
+              </p>
+              <h3 className="mt-1 text-lg font-bold text-[#111111]">
+                {mailoContact.nickname?.trim() || mailoContact.name}
+              </h3>
+              <p className="text-xs text-neutral-700">
+                {lang === 'lo' ? mailoContact.roleTitleLo : mailoContact.roleTitleEn} (
+                {getSpokenLangLabel(mailoContact.languages, lang)})
+              </p>
+              <p className="mt-2 font-mono-tabular text-base font-bold text-[#111111]">
+                {mailoContact.phone}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <a
+                href={`tel:${mailoContact.phone.replace(/\s+/g, '')}`}
+                className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA]"
+              >
+                <Phone className="h-3.5 w-3.5" />
+                {copy.support.callNow}
+              </a>
+              <a
+                href={`https://wa.me/${formatWhatsAppNumber(mailoContact.phone)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#FB5A0A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                {copy.support.whatsappChat}
+              </a>
+            </div>
+          </div>
         </div>
 
         {showAllLeaders && (
@@ -781,9 +780,6 @@ export const SupportTab: React.FC<SupportTabProps> = ({
           </div>
         )}
       </section>
-
-      {/* 3. Volunteer Help & Support Assistant */}
-      <SupportChatbot lang={lang} />
     </div>
   );
 };

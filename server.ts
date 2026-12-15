@@ -90,6 +90,9 @@ interface SupportDirectoryState {
     phone: string;
   };
   whatsappInviteUrl: string;
+  hospitalMapUrl?: string;
+  googleMapsUrl?: string;
+  driveDocsUrl?: string;
 }
 
 interface StoredVolunteerLeadGrant {
@@ -3172,8 +3175,24 @@ async function createServer() {
     '/api/admin/directory',
     requireLeadOrAdmin,
     (req: AuthedRequest, res: Response) => {
-      const { leaders, hospitalContact, whatsappInviteUrl } =
-        req.body as Partial<SupportDirectoryState>;
+      const {
+        leaders,
+        hospitalContact,
+        whatsappInviteUrl,
+        hospitalMapUrl,
+        googleMapsUrl,
+        driveDocsUrl,
+      } = req.body as Partial<SupportDirectoryState>;
+
+      const sanitizeOptionalHttpUrl = (val: unknown): string | undefined => {
+        if (typeof val !== 'string') return undefined;
+        const trimmed = val.trim().slice(0, 1000);
+        if (!trimmed) return '';
+        if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+          return trimmed;
+        }
+        return undefined;
+      };
 
       if (Array.isArray(leaders)) {
         directoryStore.leaders = leaders.map((l) => ({
@@ -3200,6 +3219,18 @@ async function createServer() {
         whatsappInviteUrl.trim().startsWith('https://')
       ) {
         directoryStore.whatsappInviteUrl = whatsappInviteUrl.trim();
+      }
+      const cleanHospitalMapUrl = sanitizeOptionalHttpUrl(hospitalMapUrl);
+      if (cleanHospitalMapUrl !== undefined) {
+        directoryStore.hospitalMapUrl = cleanHospitalMapUrl || undefined;
+      }
+      const cleanGoogleMapsUrl = sanitizeOptionalHttpUrl(googleMapsUrl);
+      if (cleanGoogleMapsUrl !== undefined) {
+        directoryStore.googleMapsUrl = cleanGoogleMapsUrl || undefined;
+      }
+      const cleanDriveDocsUrl = sanitizeOptionalHttpUrl(driveDocsUrl);
+      if (cleanDriveDocsUrl !== undefined) {
+        directoryStore.driveDocsUrl = cleanDriveDocsUrl || undefined;
       }
       saveStoreToDisk();
 
