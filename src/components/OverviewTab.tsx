@@ -429,48 +429,46 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
   return (
     <div className="space-y-8">
-      {/* Multi-Year & Program Cycle Filter Bar (Hide / View) */}
-      <div className="rounded-2xl bg-white border border-neutral-200 px-5 py-3 flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#111111]">
-            <CalendarIcon className="h-4 w-4 text-[#FB5A0A]" />
-            <span>
-              {lang === 'lo'
-                ? 'ຕົວກອງປີ ແລະ ຮອບໂຄງການ'
-                : 'Year & Program Cycle View'}
-            </span>
+      {/* Compact Welcome Strip + Small Secondary Year/Cycle Toggle */}
+      <div className="rounded-xl bg-white border border-neutral-200 px-3.5 py-2 flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs sm:text-[13px] font-medium text-[#111111] leading-snug">
+            {lang === 'lo'
+              ? 'ຮ່ວມກັບພວກເຮົາໃນການສ້າງຄວາມສຸກ, ຄວາມອົບອຸ່ນ ແລະ ຮອຍຍິ້ມໃຫ້ແກ່ຄົນເຈັບເດັກນ້ອຍຢູ່ໂຮງໝໍມະໂຫສົດ ກັບ Bridge the Gap ໃນລາວ, ໃນເດືອນມັງກອນ 2027.'
+              : 'Join us in bringing joy, comfort, and smiles to young patients at Mahosot Hospital with Bridge the Gap in Laos, running in January 2027.'}
+          </p>
+
+          <div className="flex items-center gap-1.5 shrink-0">
             {(yearFilter !== 'ALL' || cycleFilter !== 'ALL') && (
-              <span className="rounded-md bg-[#FB5A0A]/10 border border-[#FB5A0A]/30 px-2 py-0.5 text-[11px] font-semibold text-[#111111]">
+              <span className="rounded bg-[#FB5A0A]/10 border border-[#FB5A0A]/30 px-1.5 py-0.5 text-[10px] font-semibold text-[#111111]">
                 {yearFilter !== 'ALL' ? yearFilter : copy.common.allYears} ·{' '}
                 {cycleFilter !== 'ALL'
                   ? formatCycleLabel(cycleFilter, lang)
                   : copy.common.allCycles}
               </span>
             )}
+            <button
+              type="button"
+              onClick={() => setShowFilterBar((prev) => !prev)}
+              aria-expanded={showFilterBar}
+              className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-[#FCFCFA] px-2 py-1 text-[11px] font-medium text-neutral-600 hover:border-[#FB5A0A] hover:text-[#FB5A0A] transition-colors whitespace-nowrap"
+            >
+              <CalendarIcon className="h-3 w-3 text-[#FB5A0A]" />
+              <span>
+                {lang === 'lo' ? 'ປີ / ຮອບ' : 'Year / Cycle'}
+              </span>
+              {showFilterBar ? (
+                <EyeOff className="h-3 w-3" />
+              ) : (
+                <Eye className="h-3 w-3" />
+              )}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowFilterBar((prev) => !prev)}
-            aria-expanded={showFilterBar}
-            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1 text-xs font-semibold text-[#111111] hover:border-[#FB5A0A] hover:text-[#FB5A0A] transition-colors"
-          >
-            {showFilterBar ? (
-              <>
-                <EyeOff className="h-3.5 w-3.5" />
-                {lang === 'lo' ? 'ເຊື່ອງ' : 'Hide'}
-              </>
-            ) : (
-              <>
-                <Eye className="h-3.5 w-3.5" />
-                {lang === 'lo' ? 'ສະແດງ' : 'View'}
-              </>
-            )}
-          </button>
         </div>
 
         {showFilterBar && (
-          <div className="flex flex-wrap items-center gap-2.5 border-t border-neutral-200 pt-3">
-            <label className="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-neutral-100 pt-2">
+            <label className="flex items-center gap-1.5 text-[11px] font-medium text-neutral-600">
               <span>{copy.common.yearFilterLabel}</span>
               <select
                 aria-label={copy.common.yearFilterLabel}
@@ -481,7 +479,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   setCycleFilter('ALL');
                   setSelectedDate(null);
                 }}
-                className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                className="min-h-[28px] rounded-md border border-neutral-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
               >
                 <option value="ALL">{copy.common.allYears}</option>
                 {availableYears.map((yr) => (
@@ -492,7 +490,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               </select>
             </label>
 
-            <label className="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
+            <label className="flex items-center gap-1.5 text-[11px] font-medium text-neutral-600">
               <span>{copy.common.cycleFilterLabel}</span>
               <select
                 aria-label={copy.common.cycleFilterLabel}
@@ -501,7 +499,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   setCycleFilter(e.target.value);
                   setSelectedDate(null);
                 }}
-                className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                className="min-h-[28px] rounded-md border border-neutral-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
               >
                 <option value="ALL">{copy.common.allCycles}</option>
                 {availableCycles.map((cycle) => (
