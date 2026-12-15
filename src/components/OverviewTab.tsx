@@ -458,7 +458,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       {/* Compact Welcome Strip + Small Secondary Year/Cycle Toggle */}
       <div className="rounded-xl bg-white border border-neutral-200 px-3.5 py-2 flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs sm:text-[13px] font-medium text-[#111111] leading-snug">
+          <p className="text-xs sm:text-[13px] font-semibold text-[#DC2626] leading-snug">
             {lang === 'lo'
               ? 'ຮ່ວມກັບພວກເຮົາໃນການສ້າງຄວາມສຸກ, ຄວາມອົບອຸ່ນ ແລະ ຮອຍຍິ້ມໃຫ້ແກ່ຄົນເຈັບເດັກນ້ອຍຢູ່ໂຮງໝໍມະໂຫສົດ ກັບ Bridge the Gap ໃນລາວ, ໃນເດືອນມັງກອນ 2027.'
               : 'Join us in bringing joy, comfort, and smiles to young patients at Mahosot Hospital with Bridge the Gap in Laos, running in January 2027.'}

@@ -274,6 +274,28 @@ function loadStoreFromDisk(): void {
         } else {
           scheduleStore = parsed.schedule;
         }
+        let migratedMorningTimes = false;
+        scheduleStore = scheduleStore.map((s) => {
+          if (
+            s.category === 'activity' &&
+            s.period === 'Morning' &&
+            (s.timeRange === '08:30 - 11:30' || s.startTime === '08:30')
+          ) {
+            migratedMorningTimes = true;
+            return {
+              ...s,
+              timeRange: '09:30 - 11:30',
+              startTime: '09:30',
+            };
+          }
+          return s;
+        });
+        if (migratedMorningTimes) {
+          scheduleStore.sort((a, b) =>
+            `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
+          );
+          saveStoreToDisk();
+        }
       }
       if (Array.isArray(parsed.guidelines) && parsed.guidelines.length > 0) {
         guidelinesStore = parsed.guidelines;

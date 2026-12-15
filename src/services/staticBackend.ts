@@ -285,7 +285,7 @@ function loadStore(): StaticStoreState {
     const hasUpdatedReg = loadedSchedule.some(
       (s) => s.id === 'reg-2027-01-10-briefing',
     );
-    const schedule = hasUpdatedReg
+    const baseSchedule = hasUpdatedReg
       ? loadedSchedule
       : [
           ...loadedSchedule.filter(
@@ -296,9 +296,19 @@ function loadStore(): StaticStoreState {
           ...fallback.schedule.filter(
             (s) => s.category === 'registration' && s.date === '2027-01-10',
           ),
-        ].sort((a, b) =>
-          `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
-        );
+        ];
+
+    const schedule = baseSchedule
+      .map((s) =>
+        s.category === 'activity' &&
+        s.period === 'Morning' &&
+        (s.timeRange === '08:30 - 11:30' || s.startTime === '08:30')
+          ? { ...s, timeRange: '09:30 - 11:30', startTime: '09:30' }
+          : s,
+      )
+      .sort((a, b) =>
+        `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
+      );
 
     const loadedStore: StaticStoreState = {
       users: Array.isArray(parsed.users) ? parsed.users : fallback.users,
