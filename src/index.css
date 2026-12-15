@@ -4,9 +4,11 @@
   :root {
     --font-sans: "Plus Jakarta Sans", "Noto Sans Lao", system-ui, -apple-system, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-    --btg-orange: #ea580c;
-    --btg-orange-dark: #c2410c;
-    --btg-navy: #0f2942;
+    --btg-orange: #FB5A0A;
+    --btg-orange-dark: #E04D05;
+    --btg-ink: #111111;
+    --btg-surface: #FFFFFF;
+    --btg-surface-warm: #FCFCFA;
   }
 
   html {
@@ -15,8 +17,8 @@
   }
 
   body {
-    background-color: #faf9f6;
-    color: #0f2942;
+    background-color: #FCFCFA;
+    color: #111111;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
@@ -44,7 +46,7 @@
   border: 1px solid #cbd5e1;
   border-radius: 8px;
   box-sizing: border-box;
-  color: #1e293b;
+  color: #111111;
   cursor: pointer;
   font-family: var(--font-sans);
   font-size: 14px;
@@ -66,11 +68,11 @@
 
 .gsi-material-button:hover {
   background-color: #fff7ed;
-  border-color: #fb923c;
+  border-color: #FB5A0A;
 }
 
 .gsi-material-button:focus-visible {
-  outline: 2px solid #ea580c;
+  outline: 2px solid #FB5A0A;
   outline-offset: 2px;
 }
 
@@ -98,6 +100,11 @@
   font-family: "Alex Brush", "Brush Script MT", cursive;
 }
 
+/* Schedule Print View: hidden on screen, revealed only when printing schedule */
+.print-schedule-view {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -117,17 +124,20 @@
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
+    color: #000000 !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
-  body * {
+
+  /* Certificate printing mode (default) */
+  body:not([data-print-target="schedule"]) * {
     visibility: hidden;
   }
-  .print-certificate-stack,
-  .print-certificate-stack * {
+  body:not([data-print-target="schedule"]) .print-certificate-stack,
+  body:not([data-print-target="schedule"]) .print-certificate-stack * {
     visibility: visible;
   }
-  .print-certificate-stack {
+  body:not([data-print-target="schedule"]) .print-certificate-stack {
     position: absolute;
     left: 0;
     top: 0;
@@ -136,7 +146,7 @@
     padding: 0 !important;
     background: #ffffff !important;
   }
-  .print-cert-page {
+  body:not([data-print-target="schedule"]) .print-cert-page {
     display: block !important;
     width: 210mm !important;
     height: 297mm !important;
@@ -149,10 +159,46 @@
     page-break-after: always;
     break-after: page;
   }
-  .print-cert-page:last-child {
+  body:not([data-print-target="schedule"]) .print-cert-page:last-child {
     page-break-after: auto;
     break-after: auto;
   }
+
+  /* Schedule PDF / Print mode */
+  body[data-print-target="schedule"] * {
+    visibility: hidden;
+  }
+  body[data-print-target="schedule"] .print-schedule-view,
+  body[data-print-target="schedule"] .print-schedule-view * {
+    visibility: visible;
+  }
+  body[data-print-target="schedule"] .print-schedule-view {
+    display: block !important;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    padding: 12mm !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  body[data-print-target="schedule"] .print-schedule-view table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 9pt;
+  }
+  body[data-print-target="schedule"] .print-schedule-view th,
+  body[data-print-target="schedule"] .print-schedule-view td {
+    border: 1px solid #d4d4d8;
+    padding: 5px 7px;
+    text-align: left;
+    vertical-align: top;
+  }
+  body[data-print-target="schedule"] .print-schedule-view th {
+    background: #f4f4f5 !important;
+    font-weight: 700;
+  }
+
   .no-print {
     display: none !important;
   }

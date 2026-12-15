@@ -24,7 +24,7 @@ export const GUIDELINE_SECTIONS: GuidelineSection[] = [
       {
         id: 'arr-1',
         en: 'Arrive 15 minutes before your shift starts to prepare supplies and brief with your shift lead.',
-        lo: 'ກະລຸນາມາກ່ອນໂມງເລີ່ມ 15 ນາທີ ເພື່ອກະກຽມອຸປະກອນ ແລະ ລົມກັບຜູ້ນຳກະ.',
+        lo: 'ກະລຸນາມາກ່ອນໂມງເລີ່ມ 15 ນາທີ ເພື່ອກະກຽມອຸປະກອນ ແລະ ປະສານງານກັບຜູ້ນຳຮອບອາສາ.',
       },
       {
         id: 'arr-2',
@@ -70,7 +70,7 @@ export const GUIDELINE_SECTIONS: GuidelineSection[] = [
   {
     id: 'ideas',
     titleEn: '03. Activity Ideas',
-    titleLo: '03. ໄອເດຍກິດຈະກຳສຳລັບເດັກ',
+    titleLo: '03. ແນວຄວາມຄິດກິດຈະກຳສຳລັບເດັກ',
     subtitleEn: 'Adapt energy levels to post-surgery comfort and age groups',
     subtitleLo: 'ປັບກິດຈະກຳໃຫ້ເໝາະສົມກັບອາຍຸ ແລະ ສະພາບຮ່າງກາຍຂອງເດັກຫຼັງຜ່າຕັດ',
     items: [

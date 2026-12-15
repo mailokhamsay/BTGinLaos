@@ -2,6 +2,7 @@ import {
   AppsScriptConfig,
   CertificateType,
   CertificateVerificationRecord,
+  DuplicateCheckResult,
   LeaderContact,
   ParticipationMode,
   RegistrationDeskType,
@@ -385,6 +386,71 @@ export const apiService = {
       appsScriptConnected,
       appsScriptRowCount,
     };
+  },
+
+  async checkDuplicateVolunteer(input: {
+    fullName?: string;
+    nickname?: string;
+    phone?: string;
+    email?: string;
+    excludeUserId?: string;
+  }): Promise<DuplicateCheckResult> {
+    const res = await tryBackendJson<DuplicateCheckResult>(
+      '/api/auth/check-duplicates',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify(input),
+      },
+      'Failed to check duplicate volunteers',
+    );
+    if (res.kind === 'ok') return res.data;
+    return staticBackend.checkDuplicateVolunteer(input, memorySessionToken);
+  },
+
+  async mergeVolunteerProfile(input: {
+    targetUserId: string;
+    fullName?: string;
+    nickname?: string;
+    phone?: string;
+    email?: string;
+    languages?: SpokenLanguages;
+    preferredRole?: VolunteerRole;
+    participationMode?: ParticipationMode;
+    verificationPassword?: string;
+    resetCode?: string;
+    newPassword?: string;
+    leadAccessCode?: string;
+  }): Promise<{
+    token?: string;
+    user: VolunteerUser;
+    merged: boolean;
+    selfSignedIn: boolean;
+  }> {
+    const res = await tryBackendJson<{
+      token?: string;
+      user: VolunteerUser;
+      merged: boolean;
+      selfSignedIn: boolean;
+    }>(
+      '/api/auth/merge-profile',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify(input),
+      },
+      'Failed to merge volunteer profile',
+    );
+    const data =
+      res.kind === 'ok'
+        ? res.data
+        : await staticBackend.mergeVolunteerProfile(input, memorySessionToken);
+    if (data.token) {
+      setMemorySessionToken(data.token);
+    }
+    return data;
   },
 
   async registerVolunteer(
@@ -815,6 +881,11 @@ export const apiService = {
     maxVolunteers: number;
     status: ShiftStatus;
     notes?: string;
+    notesLo?: string;
+    roleLabel?: string;
+    roleLabelLo?: string;
+    cohortYear?: number;
+    programCycle?: string;
     isPrepWindow?: boolean;
   }): Promise<ShiftSlot> {
     const res = await tryBackendJson<{ shift: ShiftSlot }>(
@@ -859,6 +930,20 @@ export const apiService = {
     if (res.kind === 'no_backend') {
       staticBackend.adminDeleteShift(shiftId, memorySessionToken);
     }
+  },
+
+  async adminRestoreShifts(shifts: ShiftSlot[]): Promise<ShiftSlot[]> {
+    const res = await tryBackendJson<{ shifts: ShiftSlot[] }>(
+      '/api/admin/shifts/restore',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ shifts }),
+      },
+      'Failed to restore shifts',
+    );
+    if (res.kind === 'ok') return res.data.shifts;
+    return staticBackend.adminRestoreShifts(shifts, memorySessionToken);
   },
 
   async adminRemoveCalendarDate(

@@ -25,14 +25,24 @@ import {
 import { UI_COPY } from '../data/translations.ts';
 import {
   aggregateVolunteerCertificates,
+  formatCycleLabel,
+  formatDateWithYear,
+  formatMonthShort,
+  formatWeekdayShort,
+  getAvailableCycles,
+  getAvailableYears,
   getDisplayName,
   getParticipantApprovalStatus,
+  getRoleLabel,
+  getShiftActivitiesText,
   getShiftCapacityState,
+  getShiftCycleKey,
+  getShiftYear,
+  getStatusLabel,
   isLeadOrAdminRole,
   isShiftWithin72Hours,
   resolveLeaderDisplayName,
 } from '../utils/shiftHelpers.ts';
-
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 
 interface OverviewTabProps {
@@ -54,27 +64,36 @@ interface OverviewTabProps {
 const HERO_PHOTOS = [
   {
     src: './assets/aistudio/DSC06318_8d707207.jpg',
-    alt: 'Bridge the Gap volunteers and families coloring together on Registration Day at Mahosot Hospital',
+    altEn:
+      'Bridge the Gap volunteers and families coloring together on Registration Day at Mahosot Hospital',
+    altLo: 'ອາສາສະໝັກ Bridge the Gap ແລະ ຄອບຄົວແຕ້ມຮູບຮ່ວມກັນໃນມື້ລົງທະບຽນ ຢູ່ໂຮງໝໍມະໂຫສົດ',
     positionClass: 'object-[50%_58%]',
   },
   {
     src: './assets/aistudio/Btg26-11_4477c8df.jpg',
-    alt: 'Volunteer and child coloring together on the play mat at Mahosot Hospital Zone A',
+    altEn:
+      'Volunteer and child coloring together on the play mat at Mahosot Hospital Zone A',
+    altLo: 'ອາສາສະໝັກ ແລະ ເດັກນ້ອຍແຕ້ມຮູບຮ່ວມກັນຢູ່ເສື່ອຫຼິ້ນ ໂຊນ A ໂຮງໝໍມະໂຫສົດ',
     positionClass: 'object-[50%_45%]',
   },
   {
     src: './assets/aistudio/WhatsApp_Image_2025-01-20_at_14.48.47_2f0690d2.jpeg',
-    alt: 'Smiling Bridge the Gap volunteers and children doing origami together in the Mahosot Hospital ward',
+    altEn:
+      'Smiling Bridge the Gap volunteers and children doing origami together in the Mahosot Hospital ward',
+    altLo: 'ອາສາສະໝັກ Bridge the Gap ແລະ ເດັກນ້ອຍພັບເຈ້ຍຮ່ວມກັນໃນຕຶກຜ່າຕັດໂຮງໝໍມະໂຫສົດ',
     positionClass: 'object-[50%_30%]',
   },
   {
     src: './assets/aistudio/Btg26-5_d5fdad95.jpg',
-    alt: 'Child coloring happily on the woven play mat at Mahosot Hospital Zone A',
+    altEn: 'Child coloring happily on the woven play mat at Mahosot Hospital Zone A',
+    altLo: 'ເດັກນ້ອຍແຕ້ມຮູບຢ່າງມີຄວາມສຸກຢູ່ໂຊນ A ໂຮງໝໍມະໂຫສົດ',
     positionClass: 'object-[50%_42%]',
   },
   {
     src: './assets/aistudio/Btg26-8_068e6a6f.jpg',
-    alt: 'Bridge the Gap volunteers playing building blocks and reading with pediatric patients at Mahosot Hospital',
+    altEn:
+      'Bridge the Gap volunteers playing building blocks and reading with pediatric patients at Mahosot Hospital',
+    altLo: 'ອາສາສະໝັກ Bridge the Gap ຫຼິ້ນບລັອກ ແລະ ອ່ານປຶ້ມກັບເດັກນ້ອຍຢູ່ໂຮງໝໍມະໂຫສົດ',
     positionClass: 'object-[50%_40%]',
   },
 ];
@@ -106,7 +125,29 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
-  const [calendarScope, setCalendarScope] = useState<'jan2027' | 'prep'>('jan2027');
+  // Multi-year & Program Cycle selectors
+  const availableYears = useMemo(() => getAvailableYears(shifts), [shifts]);
+  const [yearFilter, setYearFilter] = useState<'ALL' | number>('ALL');
+  const availableCycles = useMemo(
+    () =>
+      getAvailableCycles(
+        yearFilter === 'ALL'
+          ? shifts
+          : shifts.filter((s) => getShiftYear(s) === yearFilter),
+      ),
+    [shifts, yearFilter],
+  );
+  const [cycleFilter, setCycleFilter] = useState<'ALL' | string>('ALL');
+
+  const scopedShifts = useMemo(() => {
+    return shifts.filter((s) => {
+      if (yearFilter !== 'ALL' && getShiftYear(s) !== yearFilter) return false;
+      if (cycleFilter !== 'ALL' && getShiftCycleKey(s) !== cycleFilter) return false;
+      return true;
+    });
+  }, [shifts, yearFilter, cycleFilter]);
+
+  const [calendarScope, setCalendarScope] = useState<'project' | 'prep'>('project');
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [draggedShiftId, setDraggedShiftId] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -120,8 +161,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   } | null>(null);
 
   const activityShifts = useMemo(
-    () => shifts.filter((s) => s.category === 'activity'),
-    [shifts],
+    () => scopedShifts.filter((s) => s.category === 'activity'),
+    [scopedShifts],
   );
 
   const { todayLaos, tomorrowLaos } = useMemo(() => {
@@ -152,7 +193,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     const userFirstLower = userNameLower.split(/\s+/)[0] || '';
     const userNickLower = currentUser.nickname?.trim().toLowerCase() || '';
 
-    const matched = shifts
+    const matched = scopedShifts
       .map((shift) => {
         const myParticipant = shift.participants.find(
           (p) =>
@@ -189,12 +230,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
     const upcoming = matched.filter((m) => m.shift.date >= todayLaos);
     return upcoming.length > 0 ? upcoming : matched;
-  }, [shifts, currentUser, isLead, todayLaos]);
+  }, [scopedShifts, currentUser, isLead, todayLaos]);
 
   const followingShiftItems = useMemo(() => {
     const myIds = new Set(myUpcomingShifts.map((m) => m.shift.id));
     const followedSet = new Set(followedShiftIds);
-    const sorted = [...shifts].sort((a, b) =>
+    const sorted = [...scopedShifts].sort((a, b) =>
       `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
     );
     const upcoming = sorted.filter((s) => s.date >= todayLaos);
@@ -214,22 +255,23 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       shift,
       isFollowed: followedSet.has(shift.id),
     }));
-  }, [shifts, myUpcomingShifts, followedShiftIds, todayLaos]);
+  }, [scopedShifts, myUpcomingShifts, followedShiftIds, todayLaos]);
 
   const totalStats = useMemo(() => {
     let filled = 0;
     let needed = 0;
-    for (const s of shifts) {
+    for (const s of scopedShifts) {
       const cap = getShiftCapacityState(s);
       filled += cap.totalActiveCount;
       needed += Math.max(0, cap.standardLimit - cap.regularCount);
     }
     const eligibleCertificates = aggregateVolunteerCertificates(
-      shifts,
+      scopedShifts,
       certificateRecords,
+      yearFilter === 'ALL' ? undefined : yearFilter,
     ).filter((c) => c.verified).length;
     return { filled, needed, eligibleCertificates };
-  }, [shifts, certificateRecords]);
+  }, [scopedShifts, certificateRecords, yearFilter]);
 
   const projectDates = useMemo(() => {
     const set = new Set<string>();
@@ -240,75 +282,32 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   }, [activityShifts]);
 
   const missionDateHeadline = useMemo(() => {
-    const LAO_MONTHS = [
-      'ມັງກອນ',
-      'ກຸມພາ',
-      'ມີນາ',
-      'ເມສາ',
-      'ພຶດສະພາ',
-      'ມິຖຸນາ',
-      'ກໍລະກົດ',
-      'ສິງຫາ',
-      'ກັນຍາ',
-      'ຕຸລາ',
-      'ພະຈິກ',
-      'ທັນວາ',
-    ];
     const validIso = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
-    const onSiteMissionDates = shifts
+    const onSiteMissionDates = scopedShifts
       .filter((s) => !s.isPrepWindow && s.category !== 'online' && validIso(s.date))
       .map((s) => s.date)
       .sort();
-    const fallbackDates = shifts
+    const fallbackDates = scopedShifts
       .filter((s) => validIso(s.date))
       .map((s) => s.date)
       .sort();
     const dates = onSiteMissionDates.length > 0 ? onSiteMissionDates : fallbackDates;
 
-    const startIso = dates[0] || '2027-01-09';
-    const endIso = dates[dates.length - 1] || startIso;
-    const startDt = new Date(`${startIso}T12:00:00Z`);
-    const endDt = new Date(`${endIso}T12:00:00Z`);
-
-    if (Number.isNaN(startDt.getTime()) || Number.isNaN(endDt.getTime())) {
-      return lang === 'lo'
-        ? `ໂຄງການຜ່າຕັດ ${startIso} – ${endIso}`
-        : `${startIso} – ${endIso} Surgical Mission`;
+    if (dates.length === 0) {
+      return lang === 'lo' ? 'ຕາຕະລາງໂຄງການຜ່າຕັດ' : 'Surgical Mission Schedule';
     }
 
-    const startYear = startDt.getUTCFullYear();
-    const endYear = endDt.getUTCFullYear();
-
-    if (lang === 'lo') {
-      const startDay = startDt.getUTCDate();
-      const startMonth = LAO_MONTHS[startDt.getUTCMonth()] || '';
-      const endDay = endDt.getUTCDate();
-      const endMonth = LAO_MONTHS[endDt.getUTCMonth()] || '';
-      if (startIso === endIso) {
-        return `ໂຄງການຜ່າຕັດ ${startDay} ${startMonth} ${startYear}`;
-      }
-      if (startYear === endYear) {
-        return `ໂຄງການຜ່າຕັດ ${startDay} ${startMonth} – ${endDay} ${endMonth} ${endYear}`;
-      }
-      return `ໂຄງການຜ່າຕັດ ${startDay} ${startMonth} ${startYear} – ${endDay} ${endMonth} ${endYear}`;
-    }
-
-    const formatEnShort = (dt: Date, includeYear: boolean) =>
-      dt.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        ...(includeYear ? { year: 'numeric' } : {}),
-        timeZone: 'UTC',
-      });
-
+    const startIso = dates[0];
+    const endIso = dates[dates.length - 1];
     if (startIso === endIso) {
-      return `${formatEnShort(startDt, true)} Surgical Mission`;
+      return lang === 'lo'
+        ? `ໂຄງການຜ່າຕັດ ${formatDateWithYear(startIso, 'lo')}`
+        : `${formatDateWithYear(startIso, 'en')} Surgical Mission`;
     }
-    if (startYear === endYear) {
-      return `${formatEnShort(startDt, false)} – ${formatEnShort(endDt, true)} Surgical Mission`;
-    }
-    return `${formatEnShort(startDt, true)} – ${formatEnShort(endDt, true)} Surgical Mission`;
-  }, [shifts, lang]);
+    return lang === 'lo'
+      ? `ໂຄງການຜ່າຕັດ ${formatDateWithYear(startIso, 'lo')} – ${formatDateWithYear(endIso, 'lo')}`
+      : `${formatDateWithYear(startIso, 'en')} – ${formatDateWithYear(endIso, 'en')} Surgical Mission`;
+  }, [scopedShifts, lang]);
 
   const prepDates = useMemo(() => {
     const set = new Set<string>();
@@ -318,13 +317,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     return Array.from(set).sort();
   }, [activityShifts]);
 
-  const visibleDates = calendarScope === 'jan2027' ? projectDates : prepDates;
+  const visibleDates = calendarScope === 'project' ? projectDates : prepDates;
   const activeSelectedDate =
     selectedDate && visibleDates.includes(selectedDate) ? selectedDate : null;
 
   const filteredCalendarShifts = useMemo(() => {
     const base = activityShifts.filter((s) =>
-      calendarScope === 'jan2027' ? !s.isPrepWindow : Boolean(s.isPrepWindow),
+      calendarScope === 'project' ? !s.isPrepWindow : Boolean(s.isPrepWindow),
     );
     if (!activeSelectedDate) return base;
     return base.filter((s) => s.date === activeSelectedDate);
@@ -339,7 +338,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       setPendingDeleteShift(null);
     } catch (err) {
       setCalendarError(
-        err instanceof Error ? err.message : 'Failed to remove shift from calendar.',
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດລຶບຮອບອາສາອອກຈາກປະຕິທິນໄດ້.'
+            : 'Failed to remove shift from calendar.',
       );
     } finally {
       setCalendarBusy(false);
@@ -358,7 +361,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       setPendingRemoveDate(null);
     } catch (err) {
       setCalendarError(
-        err instanceof Error ? err.message : 'Failed to remove date from calendar.',
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດລຶບວັນທີອອກຈາກປະຕິທິນໄດ້.'
+            : 'Failed to remove date from calendar.',
       );
     } finally {
       setCalendarBusy(false);
@@ -366,8 +373,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   };
 
   const kanbanShifts = useMemo(
-    () => shifts.filter((s) => s.category === 'activity' || s.category === 'online'),
-    [shifts],
+    () =>
+      scopedShifts.filter((s) => s.category === 'activity' || s.category === 'online'),
+    [scopedShifts],
   );
 
   const kanbanGroups = useMemo(() => {
@@ -387,48 +395,108 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     try {
       await onUpdateShiftStatus(shift, targetStatus);
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : 'Status update failed.');
+      setStatusError(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດອັບເດດສະຖານະໄດ້.'
+            : 'Status update failed.',
+      );
     }
   };
 
+  const volUnit = lang === 'lo' ? 'ອາສາ' : 'Vol';
+
   return (
-    <div className="space-y-10">
+    <div className="space-y-8">
+      {/* Multi-Year & Program Cycle Filter Bar */}
+      <div className="rounded-2xl bg-white border border-neutral-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs font-semibold text-[#111111]">
+          <CalendarIcon className="h-4 w-4 text-[#FB5A0A]" />
+          <span>
+            {lang === 'lo'
+              ? 'ເລືອກປີ ແລະ ຮອບໂຄງການ:'
+              : 'Year & Program Cycle View:'}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <label className="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
+            <span>{copy.common.yearFilterLabel}</span>
+            <select
+              aria-label={copy.common.yearFilterLabel}
+              value={yearFilter}
+              onChange={(e) => {
+                const v = e.target.value;
+                setYearFilter(v === 'ALL' ? 'ALL' : Number(v));
+                setCycleFilter('ALL');
+                setSelectedDate(null);
+              }}
+              className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+            >
+              <option value="ALL">{copy.common.allYears}</option>
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
+            <span>{copy.common.cycleFilterLabel}</span>
+            <select
+              aria-label={copy.common.cycleFilterLabel}
+              value={cycleFilter}
+              onChange={(e) => {
+                setCycleFilter(e.target.value);
+                setSelectedDate(null);
+              }}
+              className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+            >
+              <option value="ALL">{copy.common.allCycles}</option>
+              {availableCycles.map((cycle) => (
+                <option key={cycle} value={cycle}>
+                  {formatCycleLabel(cycle, lang)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
+
       {/* 1. Upcoming & Live Updates Hero Split */}
       <section className="grid gap-6 lg:grid-cols-12 items-stretch">
-        <div className="lg:col-span-7 flex flex-col justify-between rounded-2xl bg-white border border-slate-200 p-6 sm:p-8">
+        <div className="lg:col-span-7 flex flex-col justify-between rounded-2xl bg-white border border-neutral-200 p-6 sm:p-8">
           <div>
-            <p className="text-xs font-semibold text-orange-700">
+            <p className="text-xs font-semibold text-[#FB5A0A]">
               {copy.locationBadge}
             </p>
-            <h1 className="mt-2 text-lg sm:text-xl font-bold tracking-tight text-[#0F2942]">
+            <h1 className="mt-2 text-lg sm:text-xl font-bold tracking-tight text-[#111111]">
               {copy.projectTitle}
             </h1>
 
-            <div className="mt-4 rounded-xl bg-amber-300 border-2 border-orange-600 px-5 py-4 shadow-sm">
-              <p className="text-lg sm:text-xl font-extrabold text-red-700 leading-snug">
+            <div className="mt-4 rounded-xl bg-[#FB5A0A]/10 border-2 border-[#FB5A0A] px-5 py-4">
+              <p className="text-base sm:text-lg font-extrabold text-[#111111] leading-snug">
                 {copy.banner.reminder}
-              </p>
-              <p className="mt-1 text-base sm:text-lg font-bold text-[#0F2942] leading-snug">
-                {copy.banner.reminderBilingual}
               </p>
             </div>
 
             <div className="mt-6">
               <div className="flex items-center justify-between gap-4">
-                <h2 className="text-sm font-semibold text-[#0F2942]">
+                <h2 className="text-sm font-semibold text-[#111111]">
                   {copy.banner.nextShifts}
                 </h2>
                 <button
                   type="button"
                   onClick={() => onNavigateTab('schedule')}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-orange-700 hover:text-orange-800 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FB5A0A] hover:text-[#E04D05] whitespace-nowrap shrink-0"
                 >
                   {copy.banner.viewAll}
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
 
-              <div className="mt-3 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-[#FAF9F6] overflow-hidden">
+              <div className="mt-3 divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-[#FCFCFA] overflow-hidden">
                 {nextImmediateShifts.map((shift) => {
                   const cap = getShiftCapacityState(shift);
                   const locked = isShiftWithin72Hours(shift);
@@ -438,7 +506,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       key={shift.id}
                       className={`flex flex-wrap items-center justify-between gap-3 ${
                         isTomorrow
-                          ? 'bg-amber-50 border-l-4 border-l-orange-600 px-5 py-4 sm:py-5'
+                          ? 'bg-[#FB5A0A]/8 border-l-4 border-l-[#FB5A0A] px-5 py-4 sm:py-5'
                           : 'px-4 py-2.5 text-sm'
                       }`}
                     >
@@ -446,28 +514,28 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         <div
                           className={`flex flex-wrap items-center gap-2 ${
                             isTomorrow
-                              ? 'text-xs sm:text-sm text-slate-700'
-                              : 'text-xs text-slate-500'
+                              ? 'text-xs sm:text-sm text-neutral-800'
+                              : 'text-xs text-neutral-600'
                           }`}
                         >
                           {isTomorrow && (
-                            <span className="inline-flex items-center rounded-md bg-orange-600 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">
-                              {lang === 'lo' ? 'ມື້ອື່ນ · Tomorrow' : 'Tomorrow · ມື້ອື່ນ'}
+                            <span className="inline-flex items-center rounded-md bg-[#FB5A0A] px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">
+                              {lang === 'lo' ? 'ມື້ອື່ນ' : 'Tomorrow'}
                             </span>
                           )}
                           <span
                             className={`font-mono-tabular ${
                               isTomorrow
-                                ? 'text-sm sm:text-base font-bold text-[#0F2942]'
-                                : 'font-semibold text-[#0F2942]'
+                                ? 'text-sm sm:text-base font-bold text-[#111111]'
+                                : 'font-semibold text-[#111111]'
                             }`}
                           >
-                            {shift.date}
+                            {formatDateWithYear(shift.date, lang)} ({shift.date})
                           </span>
                           <span aria-hidden="true">·</span>
                           <span
                             className={`font-mono-tabular ${
-                              isTomorrow ? 'font-semibold text-[#0F2942]' : ''
+                              isTomorrow ? 'font-semibold text-[#111111]' : ''
                             }`}
                           >
                             {shift.timeRange}
@@ -475,9 +543,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                           {locked && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1 font-medium text-amber-800">
+                              <span className="inline-flex items-center gap-1 font-medium text-[#FB5A0A]">
                                 <Lock className="h-3 w-3" />
-                                {'< 72h Locked'}
+                                {copy.schedule.lockedBadge}
                               </span>
                             </>
                           )}
@@ -485,25 +553,26 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         <p
                           className={`mt-1 truncate ${
                             isTomorrow
-                              ? 'text-base sm:text-lg font-extrabold text-[#0F2942]'
-                              : 'font-semibold text-[#0F2942]'
+                              ? 'text-base sm:text-lg font-extrabold text-[#111111]'
+                              : 'font-semibold text-[#111111]'
                           }`}
                         >
-                          {shift.activities.join(', ')}
+                          {getShiftActivitiesText(shift, lang)}
                         </p>
                         <p
                           className={
                             isTomorrow
-                              ? 'mt-0.5 text-xs sm:text-sm font-medium text-slate-700'
-                              : 'text-xs text-slate-600'
+                              ? 'mt-0.5 text-xs sm:text-sm font-medium text-neutral-700'
+                              : 'text-xs text-neutral-600'
                           }
                         >
-                          Leads:{' '}
+                          {lang === 'lo' ? 'ຜູ້ນຳ:' : 'Leads:'}{' '}
                           {shift.leaders
                             .map((l) =>
                               resolveLeaderDisplayName(l, directoryLeaders),
                             )
-                            .join(', ')}
+                            .join(', ') ||
+                            (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}
                           {shift.participants.length > 0
                             ? ` · ${shift.participants.map((p) => getDisplayName(p)).join(', ')}`
                             : ''}
@@ -513,24 +582,28 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         <span
                           className={`font-mono-tabular font-bold ${
                             isTomorrow
-                              ? 'text-lg sm:text-xl font-extrabold text-orange-700'
-                              : 'text-sm text-[#0F2942]'
+                              ? 'text-lg sm:text-xl font-extrabold text-[#FB5A0A]'
+                              : 'text-sm text-[#111111]'
                           }`}
                         >
-                          {cap.regularCount}/{cap.standardLimit} Vol
+                          {cap.regularCount}/{cap.standardLimit} {volUnit}
                         </span>
                         <p
                           className={
                             isTomorrow
-                              ? 'text-xs sm:text-sm font-semibold text-orange-900'
-                              : 'text-xs text-slate-500'
+                              ? 'text-xs sm:text-sm font-semibold text-[#111111]'
+                              : 'text-xs text-neutral-600'
                           }
                         >
                           {cap.needsAdminApproval
-                            ? '6+ Admin Approval'
-                            : `${cap.standardLimit - cap.regularCount} open`}
+                            ? lang === 'lo'
+                              ? 'ຄົນທີ 6+ ຕ້ອງອະນຸມັດ'
+                              : '6+ Admin Approval'
+                            : lang === 'lo'
+                              ? `ຍັງວ່າງ ${cap.standardLimit - cap.regularCount}`
+                              : `${cap.standardLimit - cap.regularCount} open`}
                           {cap.unlimitedCount > 0
-                            ? ` · +${cap.unlimitedCount} Lead/Core (∞)`
+                            ? ` · +${cap.unlimitedCount} ${lang === 'lo' ? 'ທີມຫຼັກ (∞)' : 'Lead/Core (∞)'}`
                             : ''}
                         </p>
                       </div>
@@ -542,21 +615,23 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
 
           {/* Summary KPI Strip */}
-          <div className="mt-6 grid grid-cols-2 sm:grid-cols-4 gap-4 border-t border-slate-100 pt-5">
+          <div className="mt-6 grid grid-cols-2 sm:grid-cols-4 gap-4 border-t border-neutral-200 pt-5">
             <div>
-              <p className="text-xs text-slate-500">{copy.banner.slotsFilled}</p>
-              <p className="mt-0.5 font-mono-tabular text-2xl font-bold text-[#0F2942]">
+              <p className="text-xs text-neutral-600">{copy.banner.slotsFilled}</p>
+              <p className="mt-0.5 font-mono-tabular text-2xl font-bold text-[#111111]">
                 {totalStats.filled}
               </p>
             </div>
             <div>
-              <p className="text-xs text-slate-500">{copy.banner.slotsNeeded}</p>
-              <p className="mt-0.5 font-mono-tabular text-2xl font-bold text-orange-700">
+              <p className="text-xs text-neutral-600">{copy.banner.slotsNeeded}</p>
+              <p className="mt-0.5 font-mono-tabular text-2xl font-bold text-[#FB5A0A]">
                 {totalStats.needed}
               </p>
             </div>
             <div>
-              <p className="text-xs text-slate-500">Certificates Ready</p>
+              <p className="text-xs text-neutral-600">
+                {lang === 'lo' ? 'ໃບຢັ້ງຢືນພ້ອມອອກ' : 'Certificates Ready'}
+              </p>
               <p className="mt-0.5 font-mono-tabular text-2xl font-bold text-emerald-800">
                 {totalStats.eligibleCertificates}
               </p>
@@ -565,22 +640,30 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigateTab('account')}
-                className="min-h-[42px] w-full sm:w-auto rounded-lg bg-orange-700 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-800 transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[42px] w-full sm:w-auto rounded-lg bg-[#FB5A0A] px-4 py-2 text-sm font-semibold text-white hover:bg-[#E04D05] transition-colors whitespace-nowrap shrink-0"
               >
-                {currentUser ? copy.account.myShiftsTitle : 'Apply / Certificates'}
+                {currentUser
+                  ? copy.account.myShiftsTitle
+                  : lang === 'lo'
+                    ? 'ສະໝັກ / ໃບຢັ້ງຢືນ'
+                    : 'Apply / Certificates'}
               </button>
             </div>
           </div>
         </div>
 
         {/* Hero Photo Panel */}
-        <div className="lg:col-span-5 relative overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 aspect-[3/2] lg:aspect-auto min-h-[260px] lg:min-h-[340px] group">
+        <div className="lg:col-span-5 relative overflow-hidden rounded-2xl border border-neutral-200 bg-neutral-100 aspect-[3/2] lg:aspect-auto min-h-[260px] lg:min-h-[340px] group">
           <img
             src={HERO_PHOTOS[heroPhotoIdx].src}
-            alt={HERO_PHOTOS[heroPhotoIdx].alt}
+            alt={
+              lang === 'lo'
+                ? HERO_PHOTOS[heroPhotoIdx].altLo
+                : HERO_PHOTOS[heroPhotoIdx].altEn
+            }
             className={`h-full w-full object-cover ${HERO_PHOTOS[heroPhotoIdx].positionClass} brightness-[1.02] contrast-[1.03] saturate-[1.04] lg:absolute lg:inset-0 transition-all duration-300`}
           />
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-[#0F2942]/85 via-[#0F2942]/35 to-transparent" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
           <div className="absolute top-3 right-3 flex items-center gap-1.5 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
             <button
               type="button"
@@ -589,8 +672,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   (prev) => (prev - 1 + HERO_PHOTOS.length) % HERO_PHOTOS.length,
                 )
               }
-              aria-label="Previous photo"
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-900/55 text-white hover:bg-slate-900/80 backdrop-blur-xs"
+              aria-label={lang === 'lo' ? 'ຮູບກ່ອນໜ້າ' : 'Previous photo'}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white hover:bg-black/80 backdrop-blur-xs"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
@@ -599,8 +682,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               onClick={() =>
                 setHeroPhotoIdx((prev) => (prev + 1) % HERO_PHOTOS.length)
               }
-              aria-label="Next photo"
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-900/55 text-white hover:bg-slate-900/80 backdrop-blur-xs"
+              aria-label={lang === 'lo' ? 'ຮູບຖັດໄປ' : 'Next photo'}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white hover:bg-black/80 backdrop-blur-xs"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
@@ -608,7 +691,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           <div className="absolute bottom-0 left-0 right-0 p-5 text-white flex items-end justify-between gap-3">
             <div>
               <p className="text-xs font-medium text-orange-200">
-                Mahosot Hospital · Zone A · Room 9/10
+                {lang === 'lo'
+                  ? 'ໂຮງໝໍມະໂຫສົດ · ໂຊນ A · ຫ້ອງ 9/10'
+                  : 'Mahosot Hospital · Zone A · Room 9/10'}
               </p>
               <p className="mt-1 text-base font-semibold">
                 <button
@@ -632,10 +717,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   key={photo.src}
                   type="button"
                   onClick={() => setHeroPhotoIdx(idx)}
-                  aria-label={`Show photo ${idx + 1}`}
+                  aria-label={
+                    lang === 'lo' ? `ສະແດງຮູບທີ ${idx + 1}` : `Show photo ${idx + 1}`
+                  }
                   className={`h-2 rounded-full transition-all ${
                     idx === heroPhotoIdx
-                      ? 'w-5 bg-orange-400'
+                      ? 'w-5 bg-[#FB5A0A]'
                       : 'w-2 bg-white/60 hover:bg-white'
                   }`}
                 />
@@ -646,17 +733,17 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       </section>
 
       {/* 2. My Upcoming Shift & Following */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-6">
+      <section className="rounded-2xl bg-white border border-neutral-200 p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-[#0F2942]">
+            <h2 className="text-lg font-bold text-[#111111]">
               {lang === 'lo'
-                ? 'ກະອາສາທີ່ຈະມາເຖິງຂອງຂ້ອຍ ແລະ ກະທີ່ຕິດຕາມ'
+                ? 'ຮອບອາສາທີ່ຈະມາເຖິງຂອງຂ້ອຍ ແລະ ຮອບທີ່ຕິດຕາມ'
                 : 'My Upcoming Shift & Following'}
             </h2>
-            <p className="mt-0.5 text-sm text-slate-600">
+            <p className="mt-0.5 text-sm text-neutral-700">
               {lang === 'lo'
-                ? 'ກະອາສາທ່ານໄດ້ລົງຊື່ໄວ້ ແລະ ກະຕໍ່ໄປທີ່ທ່ານກຳລັງຕິດຕາມ.'
+                ? 'ຮອບອາສາທີ່ທ່ານໄດ້ລົງຊື່ໄວ້ ແລະ ຮອບຕໍ່ໄປທີ່ທ່ານກຳລັງຕິດຕາມ.'
                 : 'Your upcoming registered shift(s) and following shifts on the schedule.'}
             </p>
           </div>
@@ -665,7 +752,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigateTab('account')}
-                className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2942] hover:bg-slate-50 whitespace-nowrap shrink-0"
+                className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
               >
                 {copy.account.myShiftsTitle}
               </button>
@@ -673,7 +760,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('schedule')}
-              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-orange-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-800 whitespace-nowrap shrink-0"
+              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-[#FB5A0A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#E04D05] whitespace-nowrap shrink-0"
             >
               {copy.banner.viewAll}
               <ArrowRight className="h-3.5 w-3.5" />
@@ -683,155 +770,166 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
         <div className="mt-5 grid gap-5 lg:grid-cols-2">
           {/* Column 1: My Upcoming Shift(s) */}
-          <div className="rounded-xl border border-slate-200 bg-[#FAF9F6] p-4 space-y-3">
+          <div className="rounded-xl border border-neutral-200 bg-[#FCFCFA] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-[#0F2942]">
-                {lang === 'lo' ? 'ກະອາສາທີ່ຈະມາເຖິງຂອງຂ້ອຍ' : 'My Upcoming Shift(s)'}
+              <h3 className="text-sm font-bold text-[#111111]">
+                {lang === 'lo' ? 'ຮອບອາສາທີ່ຈະມາເຖິງຂອງຂ້ອຍ' : 'My Upcoming Shift(s)'}
               </h3>
               {currentUser && (
-                <span className="font-mono-tabular text-xs font-semibold text-orange-700">
+                <span className="font-mono-tabular text-xs font-semibold text-[#FB5A0A]">
                   {myUpcomingShifts.length}{' '}
-                  {lang === 'lo' ? 'ກະ' : myUpcomingShifts.length === 1 ? 'shift' : 'shifts'}
+                  {lang === 'lo'
+                    ? 'ຮອບ'
+                    : myUpcomingShifts.length === 1
+                      ? 'shift'
+                      : 'shifts'}
                 </span>
               )}
             </div>
 
             {!currentUser ? (
-              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-center space-y-3">
-                <p className="text-xs sm:text-sm text-slate-600">
+              <div className="rounded-xl border border-dashed border-neutral-300 bg-white p-5 text-center space-y-3">
+                <p className="text-xs sm:text-sm text-neutral-700">
                   {lang === 'lo'
-                    ? 'ກະລຸນາເຂົ້າສູ່ລະບົບເພື່ອເບິ່ງກະອາສາທີ່ຈະມາເຖິງຂອງທ່ານ.'
+                    ? 'ກະລຸນາເຂົ້າສູ່ລະບົບເພື່ອເບິ່ງຮອບອາສາທີ່ຈະມາເຖິງຂອງທ່ານ.'
                     : 'Sign in to see your upcoming shift(s) and manage shifts you follow.'}
                 </p>
                 <button
                   type="button"
                   onClick={() => onNavigateTab('account')}
-                  className="min-h-[38px] rounded-lg bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                  className="min-h-[38px] rounded-lg bg-[#111111] px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800"
                 >
                   {lang === 'lo' ? 'ເຂົ້າສູ່ລະບົບ / ສະໝັກ' : 'Sign In / Register'}
                 </button>
               </div>
             ) : myUpcomingShifts.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-center space-y-3">
-                <p className="text-xs sm:text-sm text-slate-600">
+              <div className="rounded-xl border border-dashed border-neutral-300 bg-white p-5 text-center space-y-3">
+                <p className="text-xs sm:text-sm text-neutral-700">
                   {lang === 'lo'
-                    ? 'ທ່ານຍັງບໍ່ໄດ້ລົງທະບຽນເຂົ້າຮ່ວມກະອາສາໃດເທື່ອ.'
+                    ? 'ທ່ານຍັງບໍ່ໄດ້ລົງທະບຽນເຂົ້າຮ່ວມຮອບອາສາໃດເທື່ອ.'
                     : 'You have not joined any upcoming shifts yet.'}
                 </p>
                 <button
                   type="button"
                   onClick={() => onNavigateTab('schedule')}
-                  className="min-h-[38px] rounded-lg bg-orange-700 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-800"
+                  className="min-h-[38px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
                 >
-                  {lang === 'lo' ? 'ເລືອກກະອາສາໃນຕາຕະລາງ' : 'Join a Shift in Schedule'}
+                  {lang === 'lo' ? 'ເລືອກຮອບອາສາໃນຕາຕະລາງ' : 'Join a Shift in Schedule'}
                 </button>
               </div>
             ) : (
               <div className="space-y-2.5">
-                {myUpcomingShifts.slice(0, 4).map(({ shift, myParticipant, isAssignedLead }, idx) => {
-                  const isTomorrow = shift.date === tomorrowLaos;
-                  const isNext = idx === 0;
-                  const locked = isShiftWithin72Hours(shift);
-                  const cap = getShiftCapacityState(shift);
-                  const isPendingApproval =
-                    myParticipant &&
-                    getParticipantApprovalStatus(myParticipant) === 'pending_admin';
-                  return (
-                    <div
-                      key={shift.id}
-                      className={`rounded-xl border p-3.5 transition-colors ${
-                        isNext || isTomorrow
-                          ? 'border-orange-300 bg-amber-50/90 border-l-4 border-l-orange-600'
-                          : 'border-slate-200 bg-white'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                          <span
-                            className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                              isTomorrow
-                                ? 'bg-orange-600 text-white'
-                                : isNext
-                                  ? 'bg-[#0F2942] text-white'
-                                  : 'bg-slate-100 text-slate-700'
-                            }`}
-                          >
-                            {isTomorrow
-                              ? lang === 'lo'
-                                ? 'ມື້ອື່ນ · Tomorrow'
-                                : 'Tomorrow'
-                              : isNext
-                                ? lang === 'lo'
-                                  ? 'ກະຕໍ່ໄປຂອງຂ້ອຍ'
-                                  : 'My Next Shift'
-                                : lang === 'lo'
-                                  ? 'ກະທີ່ລົງໄວ້'
-                                  : 'Upcoming'}
-                          </span>
-                          <span className="font-mono-tabular font-bold text-[#0F2942]">
-                            {shift.date}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono-tabular text-slate-600">
-                            {shift.timeRange}
-                          </span>
-                        </div>
-                        <span className="font-mono-tabular text-xs font-bold text-[#0F2942]">
-                          {cap.regularCount}/{cap.standardLimit} Vol
-                        </span>
-                      </div>
-
-                      <p
-                        className={`mt-1.5 font-bold text-[#0F2942] ${
-                          isNext || isTomorrow ? 'text-sm sm:text-base' : 'text-sm'
+                {myUpcomingShifts
+                  .slice(0, 4)
+                  .map(({ shift, myParticipant, isAssignedLead }, idx) => {
+                    const isTomorrow = shift.date === tomorrowLaos;
+                    const isNext = idx === 0;
+                    const locked = isShiftWithin72Hours(shift);
+                    const cap = getShiftCapacityState(shift);
+                    const isPendingApproval =
+                      myParticipant &&
+                      getParticipantApprovalStatus(myParticipant) === 'pending_admin';
+                    return (
+                      <div
+                        key={shift.id}
+                        className={`rounded-xl border p-3.5 transition-colors ${
+                          isNext || isTomorrow
+                            ? 'border-[#FB5A0A]/50 bg-[#FB5A0A]/5 border-l-4 border-l-[#FB5A0A]'
+                            : 'border-neutral-200 bg-white'
                         }`}
                       >
-                        {shift.activities.join(', ')}
-                      </p>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <span
+                              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                isTomorrow
+                                  ? 'bg-[#FB5A0A] text-white'
+                                  : isNext
+                                    ? 'bg-[#111111] text-white'
+                                    : 'bg-neutral-100 text-[#111111]'
+                              }`}
+                            >
+                              {isTomorrow
+                                ? lang === 'lo'
+                                  ? 'ມື້ອື່ນ'
+                                  : 'Tomorrow'
+                                : isNext
+                                  ? lang === 'lo'
+                                    ? 'ຮອບຕໍ່ໄປຂອງຂ້ອຍ'
+                                    : 'My Next Shift'
+                                  : lang === 'lo'
+                                    ? 'ຮອບທີ່ລົງໄວ້'
+                                    : 'Upcoming'}
+                            </span>
+                            <span className="font-mono-tabular font-bold text-[#111111]">
+                              {formatDateWithYear(shift.date, lang)} ({shift.date})
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono-tabular text-neutral-700">
+                              {shift.timeRange}
+                            </span>
+                          </div>
+                          <span className="font-mono-tabular text-xs font-bold text-[#111111]">
+                            {cap.regularCount}/{cap.standardLimit} {volUnit}
+                          </span>
+                        </div>
 
-                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
-                        <span>
-                          Role:{' '}
-                          <strong className="text-[#0F2942]">
-                            {myParticipant?.role ||
-                              (isAssignedLead ? 'Volunteer Lead' : currentUser.preferredRole)}
-                          </strong>
-                        </span>
-                        {isPendingApproval && (
-                          <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-900">
-                            Pending Admin Approval (6th+)
+                        <p
+                          className={`mt-1.5 font-bold text-[#111111] ${
+                            isNext || isTomorrow ? 'text-sm sm:text-base' : 'text-sm'
+                          }`}
+                        >
+                          {getShiftActivitiesText(shift, lang)}
+                        </p>
+
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-neutral-700">
+                          <span>
+                            {lang === 'lo' ? 'ບົດບາດ:' : 'Role:'}{' '}
+                            <strong className="text-[#111111]">
+                              {getRoleLabel(
+                                myParticipant?.role ||
+                                  (isAssignedLead
+                                    ? 'Volunteer Lead'
+                                    : currentUser.preferredRole),
+                                lang,
+                              )}
+                            </strong>
                           </span>
-                        )}
-                        {locked && (
-                          <span className="inline-flex items-center gap-1 font-medium text-amber-800">
-                            <Lock className="h-3 w-3" />
-                            {'< 72h Locked'}
-                          </span>
-                        )}
+                          {isPendingApproval && (
+                            <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-950">
+                              {copy.schedule.pendingApprovalBadge}
+                            </span>
+                          )}
+                          {locked && (
+                            <span className="inline-flex items-center gap-1 font-medium text-[#FB5A0A]">
+                              <Lock className="h-3 w-3" />
+                              {copy.schedule.lockedBadge}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
               </div>
             )}
           </div>
 
           {/* Column 2: Following Shifts */}
-          <div className="rounded-xl border border-slate-200 bg-[#FAF9F6] p-4 space-y-3">
+          <div className="rounded-xl border border-neutral-200 bg-[#FCFCFA] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-[#0F2942]">
-                {lang === 'lo' ? 'ກະຕໍ່ໄປ ແລະ ກະທີ່ຕິດຕາມ' : 'Following & Next Shifts'}
+              <h3 className="text-sm font-bold text-[#111111]">
+                {lang === 'lo' ? 'ຮອບຕໍ່ໄປ ແລະ ຮອບທີ່ຕິດຕາມ' : 'Following & Next Shifts'}
               </h3>
-              <span className="font-mono-tabular text-xs text-slate-500">
+              <span className="font-mono-tabular text-xs text-neutral-600">
                 {followedShiftIds.length}{' '}
                 {lang === 'lo' ? 'ກຳລັງຕິດຕາມ' : 'following'}
               </span>
             </div>
 
             {followingShiftItems.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-center text-xs text-slate-500">
+              <div className="rounded-xl border border-dashed border-neutral-300 bg-white p-5 text-center text-xs text-neutral-600">
                 {lang === 'lo'
-                  ? 'ຍັງບໍ່ມີກະອາສາຕໍ່ໄປໃນຕາຕະລາງ.'
+                  ? 'ຍັງບໍ່ມີຮອບອາສາຕໍ່ໄປໃນຕາຕະລາງ.'
                   : 'No following shifts on the schedule yet.'}
               </div>
             ) : (
@@ -844,46 +942,47 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       key={shift.id}
                       className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 ${
                         isTomorrow
-                          ? 'border-orange-300 bg-amber-50/90 border-l-4 border-l-orange-600'
+                          ? 'border-[#FB5A0A]/50 bg-[#FB5A0A]/5 border-l-4 border-l-[#FB5A0A]'
                           : isFollowed
-                            ? 'border-orange-200 bg-white'
-                            : 'border-slate-200 bg-white'
+                            ? 'border-[#FB5A0A]/30 bg-white'
+                            : 'border-neutral-200 bg-white'
                       }`}
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5 text-xs">
                           {isFollowed && (
-                            <span className="inline-flex items-center gap-1 rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-orange-800">
-                              <Bookmark className="h-3 w-3 fill-orange-600 text-orange-600" />
+                            <span className="inline-flex items-center gap-1 rounded bg-[#FB5A0A]/12 px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#FB5A0A]">
+                              <Bookmark className="h-3 w-3 fill-[#FB5A0A] text-[#FB5A0A]" />
                               {lang === 'lo' ? 'ກຳລັງຕິດຕາມ' : 'Following'}
                             </span>
                           )}
                           {isTomorrow && (
-                            <span className="inline-flex items-center rounded bg-orange-600 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                            <span className="inline-flex items-center rounded bg-[#FB5A0A] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
                               {lang === 'lo' ? 'ມື້ອື່ນ' : 'Tomorrow'}
                             </span>
                           )}
-                          <span className="font-mono-tabular font-semibold text-[#0F2942]">
-                            {shift.date}
+                          <span className="font-mono-tabular font-semibold text-[#111111]">
+                            {formatDateWithYear(shift.date, lang)} ({shift.date})
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span className="font-mono-tabular text-slate-600">
+                          <span className="font-mono-tabular text-neutral-700">
                             {shift.timeRange}
                           </span>
                         </div>
-                        <p className="mt-1 text-sm font-semibold text-[#0F2942] truncate">
-                          {shift.activities.join(', ')}
+                        <p className="mt-1 text-sm font-semibold text-[#111111] truncate">
+                          {getShiftActivitiesText(shift, lang)}
                         </p>
-                        <p className="text-[11px] text-slate-500">
-                          Leads:{' '}
+                        <p className="text-[11px] text-neutral-600">
+                          {lang === 'lo' ? 'ຜູ້ນຳ:' : 'Leads:'}{' '}
                           {shift.leaders
                             .map((l) =>
                               resolveLeaderDisplayName(l, directoryLeaders),
                             )
-                            .join(', ') || 'Admin'}{' '}
+                            .join(', ') ||
+                            (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}{' '}
                           ·{' '}
-                          <span className="font-mono-tabular font-semibold text-[#0F2942]">
-                            {cap.regularCount}/{cap.standardLimit} Vol
+                          <span className="font-mono-tabular font-semibold text-[#111111]">
+                            {cap.regularCount}/{cap.standardLimit} {volUnit}
                           </span>
                         </p>
                       </div>
@@ -895,15 +994,15 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                             onClick={() => onToggleFollowShift(shift.id)}
                             className={`min-h-[34px] inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
                               isFollowed
-                                ? 'border-orange-300 bg-orange-50 text-orange-800 hover:bg-orange-100'
-                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                ? 'border-[#FB5A0A]/40 bg-[#FB5A0A]/10 text-[#FB5A0A] hover:bg-[#FB5A0A]/20'
+                                : 'border-neutral-300 bg-white text-[#111111] hover:bg-[#FCFCFA]'
                             }`}
                           >
                             <Bookmark
                               className={`h-3.5 w-3.5 ${
                                 isFollowed
-                                  ? 'fill-orange-600 text-orange-600'
-                                  : 'text-slate-500'
+                                  ? 'fill-[#FB5A0A] text-[#FB5A0A]'
+                                  : 'text-neutral-500'
                               }`}
                             />
                             {isFollowed
@@ -926,13 +1025,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       </section>
 
       {/* 3. Interactive Schedule Calendar */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-6">
+      <section className="rounded-2xl bg-white border border-neutral-200 p-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="text-lg font-bold text-[#0F2942]">
+            <h2 className="text-lg font-bold text-[#111111]">
               {copy.overview.calendarTitle}
             </h2>
-            <p className="mt-0.5 text-sm text-slate-600">
+            <p className="mt-0.5 text-sm text-neutral-700">
               {copy.overview.calendarSubtitle}
             </p>
           </div>
@@ -946,31 +1045,31 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                     activeSelectedDate ||
                       (calendarScope === 'prep'
                         ? prepDates[0]
-                        : projectDates[0] || '2027-01-11'),
+                        : projectDates[0] || todayLaos),
                     calendarScope === 'prep',
                   )
                 }
-                className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F2942] px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-[#111111] px-3 py-1.5 text-xs font-semibold text-white hover:bg-neutral-800 transition-colors whitespace-nowrap shrink-0"
               >
                 <Plus className="h-3.5 w-3.5" />
                 {lang === 'lo' ? 'ເພີ່ມຕາຕະລາງ' : 'Add to Calendar'}
               </button>
             )}
 
-            <div className="inline-flex items-center rounded-lg bg-slate-100 p-1">
+            <div className="inline-flex items-center rounded-lg bg-neutral-100 p-1 border border-neutral-200">
               <button
                 type="button"
                 onClick={() => {
-                  setCalendarScope('jan2027');
+                  setCalendarScope('project');
                   setSelectedDate(null);
                 }}
-                className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  calendarScope === 'jan2027'
-                    ? 'bg-white text-[#0F2942] shadow-xs'
-                    : 'text-slate-600 hover:text-[#0F2942]'
+                className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  calendarScope === 'project'
+                    ? 'bg-white text-[#111111] shadow-xs'
+                    : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
-                {copy.overview.jan2027Btn}
+                {copy.overview.projectCalendarBtn}
               </button>
               <button
                 type="button"
@@ -978,10 +1077,10 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   setCalendarScope('prep');
                   setSelectedDate(null);
                 }}
-                className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   calendarScope === 'prep'
-                    ? 'bg-white text-[#0F2942] shadow-xs'
-                    : 'text-slate-600 hover:text-[#0F2942]'
+                    ? 'bg-white text-[#111111] shadow-xs'
+                    : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
                 {copy.overview.prepBtn}
@@ -992,7 +1091,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedDate(null)}
-                className="min-h-[36px] rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                className="min-h-[36px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs font-medium text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
               >
                 {copy.overview.showAllDates}
               </button>
@@ -1006,9 +1105,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
         )}
 
-        {/* Date Picker Grid */}
+        {/* Date Picker Grid with explicit 4-digit year */}
         {visibleDates.length === 0 ? (
-          <div className="mt-5 rounded-xl border border-dashed border-slate-200 bg-[#FAF9F6] p-6 text-center text-xs text-slate-500">
+          <div className="mt-5 rounded-xl border border-dashed border-neutral-300 bg-[#FCFCFA] p-6 text-center text-xs text-neutral-600">
             {lang === 'lo'
               ? 'ຍັງບໍ່ມີວັນທີໃນປະຕິທິນນີ້.'
               : 'No dates in this Schedule Calendar view yet.'}
@@ -1019,7 +1118,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               const dayShifts = activityShifts.filter(
                 (s) =>
                   s.date === dateStr &&
-                  (calendarScope === 'jan2027'
+                  (calendarScope === 'project'
                     ? !s.isPrepWindow
                     : Boolean(s.isPrepWindow)),
               );
@@ -1028,31 +1127,35 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 (acc, s) => acc + s.participants.length,
                 0,
               );
-              const dt = new Date(`${dateStr}T09:00:00+07:00`);
-              const weekday = dt.toLocaleDateString('en-US', { weekday: 'short' });
+              const weekday = formatWeekdayShort(dateStr, lang);
               const dayNum = dateStr.slice(8, 10);
-              const monthLabel = dt.toLocaleDateString('en-US', { month: 'short' });
+              const monthLabel = formatMonthShort(dateStr, lang);
+              const yearNum = dateStr.slice(0, 4);
 
               return (
                 <div key={dateStr} className="relative">
                   <button
                     type="button"
                     onClick={() => setSelectedDate(isSelected ? null : dateStr)}
-                    className={`flex w-full h-full flex-col items-start rounded-xl border p-3 text-left transition-colors min-h-[78px] ${
+                    className={`flex w-full h-full flex-col items-start rounded-xl border p-3 text-left transition-colors min-h-[88px] ${
                       isSelected
-                        ? 'border-orange-600 bg-orange-50/70 text-[#0F2942]'
-                        : 'border-slate-200 bg-[#FAF9F6] hover:border-orange-400 text-[#0F2942]'
+                        ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#111111]'
+                        : 'border-neutral-200 bg-[#FCFCFA] hover:border-[#FB5A0A]/60 text-[#111111]'
                     }`}
                   >
-                    <div className="flex w-full items-center justify-between text-xs text-slate-500">
+                    <div className="flex w-full items-center justify-between text-[11px] text-neutral-600">
                       <span>{weekday}</span>
-                      <span className="font-mono-tabular">{monthLabel}</span>
+                      <span className="font-mono-tabular">
+                        {monthLabel} {yearNum}
+                      </span>
                     </div>
                     <span className="mt-0.5 font-mono-tabular text-lg font-bold">
                       {dayNum}
                     </span>
-                    <span className="mt-1 font-mono-tabular text-[11px] text-slate-600">
-                      {dayShifts.length} shifts · {totalPeople} vol
+                    <span className="mt-1 font-mono-tabular text-[11px] text-neutral-700">
+                      {dayShifts.length}{' '}
+                      {lang === 'lo' ? 'ຮອບ' : 'shifts'} · {totalPeople}{' '}
+                      {lang === 'lo' ? 'ຄົນ' : 'vol'}
                     </span>
                   </button>
 
@@ -1066,9 +1169,17 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                           scope: calendarScope === 'prep' ? 'prep' : 'project',
                         })
                       }
-                      aria-label={`Remove ${dateStr} from Schedule Calendar`}
-                      title={`Remove ${dateStr} (${dayShifts.length} shift${dayShifts.length === 1 ? '' : 's'})`}
-                      className="absolute right-2 top-8 inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-700 transition-colors"
+                      aria-label={
+                        lang === 'lo'
+                          ? `ລຶບວັນທີ ${dateStr} ອອກຈາກປະຕິທິນ`
+                          : `Remove ${dateStr} from Schedule Calendar`
+                      }
+                      title={
+                        lang === 'lo'
+                          ? `ລຶບ ${dateStr} (${dayShifts.length} ຮອບ)`
+                          : `Remove ${dateStr} (${dayShifts.length} shift${dayShifts.length === 1 ? '' : 's'})`
+                      }
+                      className="absolute right-2 top-8 inline-flex h-6 w-6 items-center justify-center rounded-md text-neutral-400 hover:bg-rose-50 hover:text-rose-700 transition-colors"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -1080,19 +1191,28 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         )}
 
         {/* Filtered Day Shifts Detail List */}
-        <div className="mt-6 border-t border-slate-100 pt-5">
+        <div className="mt-6 border-t border-neutral-200 pt-5">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-semibold text-[#0F2942]">
+            <h3 className="text-sm font-semibold text-[#111111]">
               {activeSelectedDate
-                ? `Shifts on ${activeSelectedDate}`
-                : calendarScope === 'jan2027'
+                ? lang === 'lo'
+                  ? `ຮອບອາສາວັນທີ ${formatDateWithYear(activeSelectedDate, 'lo')} (${activeSelectedDate})`
+                  : `Shifts on ${formatDateWithYear(activeSelectedDate, 'en')} (${activeSelectedDate})`
+                : calendarScope === 'project'
                   ? projectDates.length > 0
-                    ? `All Schedule Calendar Shifts (${projectDates[0]} – ${projectDates[projectDates.length - 1]})`
-                    : 'All Schedule Calendar Shifts'
-                  : 'Upcoming 72-Hour Prep Shifts'}
+                    ? lang === 'lo'
+                      ? `ຮອບອາສາທັງໝົດໃນປະຕິທິນ (${projectDates[0]} – ${projectDates[projectDates.length - 1]})`
+                      : `All Schedule Calendar Shifts (${projectDates[0]} – ${projectDates[projectDates.length - 1]})`
+                    : lang === 'lo'
+                      ? 'ຮອບອາສາທັງໝົດໃນປະຕິທິນ'
+                      : 'All Schedule Calendar Shifts'
+                  : lang === 'lo'
+                    ? 'ຮອບກຽມຄວາມພ້ອມ 72 ຊົ່ວໂມງ'
+                    : 'Upcoming 72-Hour Prep Shifts'}
             </h3>
-            <span className="font-mono-tabular text-xs text-slate-500">
-              {filteredCalendarShifts.length} shift(s)
+            <span className="font-mono-tabular text-xs text-neutral-600">
+              {filteredCalendarShifts.length}{' '}
+              {lang === 'lo' ? 'ຮອບ' : 'shift(s)'}
             </span>
           </div>
 
@@ -1100,25 +1220,26 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             {filteredCalendarShifts.map((shift) => (
               <div
                 key={shift.id}
-                className="rounded-xl border border-slate-200 bg-[#FAF9F6] p-4 flex flex-col justify-between gap-2"
+                className="rounded-xl border border-neutral-200 bg-[#FCFCFA] p-4 flex flex-col justify-between gap-2"
               >
                 <div>
-                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                    <span className="font-mono-tabular font-semibold text-[#0F2942] flex items-center gap-1">
-                      <CalendarIcon className="h-3.5 w-3.5 text-orange-600" />
+                  <div className="flex items-center justify-between gap-2 text-xs text-neutral-600">
+                    <span className="font-mono-tabular font-semibold text-[#111111] flex items-center gap-1">
+                      <CalendarIcon className="h-3.5 w-3.5 text-[#FB5A0A]" />
                       {shift.date}
                     </span>
                     <span className="font-mono-tabular">{shift.timeRange}</span>
                   </div>
-                  <p className="mt-1.5 text-sm font-semibold text-[#0F2942]">
-                    {shift.activities.join(', ')}
+                  <p className="mt-1.5 text-sm font-semibold text-[#111111]">
+                    {getShiftActivitiesText(shift, lang)}
                   </p>
-                  <p className="text-xs text-slate-500">{shift.activitiesLo}</p>
                 </div>
 
-                <div className="pt-2 border-t border-slate-200/70 text-xs text-slate-700 flex items-center justify-between gap-2">
+                <div className="pt-2 border-t border-neutral-200 text-xs text-neutral-700 flex items-center justify-between gap-2">
                   <span className="truncate">
-                    <span className="font-medium">Volunteers: </span>
+                    <span className="font-medium text-[#111111]">
+                      {lang === 'lo' ? 'ອາສາສະໝັກ: ' : 'Volunteers: '}
+                    </span>
                     {shift.participants.length > 0
                       ? shift.participants.map((p) => getDisplayName(p)).join(', ')
                       : '0'}
@@ -1128,10 +1249,10 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       <button
                         type="button"
                         onClick={() => onEditShift(shift)}
-                        className="inline-flex items-center gap-1 text-orange-700 font-semibold hover:text-orange-900"
+                        className="inline-flex items-center gap-1 text-[#FB5A0A] font-semibold hover:text-[#E04D05]"
                       >
                         <Edit3 className="h-3 w-3" />
-                        Edit
+                        {copy.common.edit}
                       </button>
                     )}
                     {isAdmin && onDeleteCalendarShift && (
@@ -1139,10 +1260,14 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         type="button"
                         onClick={() => setPendingDeleteShift(shift)}
                         className="inline-flex items-center gap-1 text-rose-700 font-semibold hover:text-rose-900"
-                        aria-label={`Remove ${shift.date} ${shift.timeRange} from Schedule Calendar`}
+                        aria-label={
+                          lang === 'lo'
+                            ? `ລຶບ ${shift.date} ${shift.timeRange}`
+                            : `Remove ${shift.date} ${shift.timeRange}`
+                        }
                       >
                         <Trash2 className="h-3 w-3" />
-                        Remove
+                        {copy.common.remove}
                       </button>
                     )}
                   </div>
@@ -1153,19 +1278,19 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         </div>
       </section>
 
-      {/* 3. Shift Status Kanban Board */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-6">
+      {/* 4. Shift Status Kanban Board */}
+      <section className="rounded-2xl bg-white border border-neutral-200 p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-[#0F2942]">
+            <h2 className="text-lg font-bold text-[#111111]">
               {copy.overview.kanbanTitle}
             </h2>
-            <p className="mt-0.5 text-sm text-slate-600">
+            <p className="mt-0.5 text-sm text-neutral-700">
               {copy.overview.kanbanSubtitle}
             </p>
           </div>
           {!isLead && (
-            <span className="text-xs text-slate-500">
+            <span className="text-xs text-neutral-600">
               {copy.overview.leadOnlyHint}
             </span>
           )}
@@ -1184,7 +1309,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 key: 'Pending' as ShiftStatus,
                 label: copy.overview.colPending,
                 icon: Clock,
-                toneClass: 'text-amber-800',
+                toneClass: 'text-[#FB5A0A]',
               },
               {
                 key: 'Complete' as ShiftStatus,
@@ -1209,22 +1334,24 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   if (isLead) e.preventDefault();
                 }}
                 onDrop={() => handleDropOnColumn(col.key)}
-                className="rounded-xl border border-slate-200 bg-[#FAF9F6] p-4 flex flex-col max-h-[460px]"
+                className="rounded-xl border border-neutral-200 bg-[#FCFCFA] p-4 flex flex-col max-h-[460px]"
               >
-                <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-neutral-200">
                   <div className={`flex items-center gap-2 text-sm font-semibold ${col.toneClass}`}>
                     <Icon className="h-4 w-4" />
                     <span>{col.label}</span>
                   </div>
-                  <span className="font-mono-tabular text-xs font-semibold text-slate-600">
+                  <span className="font-mono-tabular text-xs font-semibold text-neutral-700">
                     {colShifts.length}
                   </span>
                 </div>
 
                 <div className="mt-3 space-y-2.5 overflow-y-auto pr-1">
                   {colShifts.length === 0 ? (
-                    <p className="py-8 text-center text-xs text-slate-400">
-                      No shifts in this column.
+                    <p className="py-8 text-center text-xs text-neutral-500">
+                      {lang === 'lo'
+                        ? 'ບໍ່ມີຮອບອາສາໃນຄໍລຳນີ້.'
+                        : 'No shifts in this column.'}
                     </p>
                   ) : (
                     colShifts.map((shift) => (
@@ -1232,27 +1359,28 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         key={shift.id}
                         draggable={isLead}
                         onDragStart={() => setDraggedShiftId(shift.id)}
-                        className={`rounded-lg border border-slate-200 bg-white p-3 text-xs ${
+                        className={`rounded-lg border border-neutral-200 bg-white p-3 text-xs ${
                           isLead ? 'cursor-grab active:cursor-grabbing' : ''
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2 text-slate-500">
-                          <span className="font-mono-tabular font-semibold text-[#0F2942]">
+                        <div className="flex items-center justify-between gap-2 text-neutral-600">
+                          <span className="font-mono-tabular font-semibold text-[#111111]">
                             {shift.date}
                           </span>
                           <span className="font-mono-tabular">{shift.timeRange}</span>
                         </div>
-                        <p className="mt-1 font-semibold text-sm text-[#0F2942]">
-                          {shift.activities.join(', ')}
+                        <p className="mt-1 font-semibold text-sm text-[#111111]">
+                          {getShiftActivitiesText(shift, lang)}
                         </p>
-                        <div className="mt-1.5 flex items-center justify-between gap-2 text-slate-600">
+                        <div className="mt-1.5 flex items-center justify-between gap-2 text-neutral-700">
                           <span className="inline-flex items-center gap-1 truncate">
-                            <Users className="h-3.5 w-3.5 text-orange-600 shrink-0" />
+                            <Users className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
                             {shift.leaders
                               .map((l) =>
                                 resolveLeaderDisplayName(l, directoryLeaders),
                               )
-                              .join(', ')}
+                              .join(', ') ||
+                              (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}
                           </span>
                           <span className="font-mono-tabular shrink-0">
                             {(() => {
@@ -1265,9 +1393,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         </div>
 
                         {isLead && (
-                          <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center gap-2">
+                          <div className="mt-2.5 pt-2 border-t border-neutral-200 flex items-center gap-2">
                             <select
-                              aria-label={`Change status for ${shift.date} ${shift.activities.join(', ')}`}
+                              aria-label={
+                                lang === 'lo'
+                                  ? `ປ່ຽນສະຖານະສຳລັບ ${shift.date}`
+                                  : `Change status for ${shift.date}`
+                              }
                               value={shift.status}
                               onChange={(e) =>
                                 onUpdateShiftStatus(
@@ -1275,19 +1407,25 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                                   e.target.value as ShiftStatus,
                                 )
                               }
-                              className="flex-1 min-h-[34px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-[#0F2942]"
+                              className="flex-1 min-h-[34px] rounded-md border border-neutral-300 bg-white px-2 py-1 text-xs font-medium text-[#111111]"
                             >
-                              <option value="Pending">Pending (ລໍຖ້າ)</option>
-                              <option value="Complete">Complete (ສຳເລັດ)</option>
-                              <option value="Not show up">Not show up (ບໍ່ໄດ້ມາ)</option>
+                              <option value="Pending">
+                                {getStatusLabel('Pending', lang)}
+                              </option>
+                              <option value="Complete">
+                                {getStatusLabel('Complete', lang)}
+                              </option>
+                              <option value="Not show up">
+                                {getStatusLabel('Not show up', lang)}
+                              </option>
                             </select>
                             {onEditShift && (
                               <button
                                 type="button"
                                 onClick={() => onEditShift(shift)}
-                                className="min-h-[34px] rounded-md border border-orange-200 bg-orange-50 px-2.5 py-1 text-xs font-semibold text-orange-800 hover:bg-orange-100"
+                                className="min-h-[34px] rounded-md border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-2.5 py-1 text-xs font-semibold text-[#FB5A0A] hover:bg-[#FB5A0A]/20"
                               >
-                                Edit
+                                {copy.common.edit}
                               </button>
                             )}
                           </div>
@@ -1301,20 +1439,30 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           })}
         </div>
       </section>
+
       <ConfirmDialog
         open={Boolean(pendingDeleteShift)}
+        lang={lang}
         tone="danger"
-        title="Remove Shift from Schedule Calendar?"
-        description="This removes the selected shift from the Schedule Calendar and Volunteer Schedule."
+        title={
+          lang === 'lo'
+            ? 'ລຶບຮອບອາສາອອກຈາກປະຕິທິນຫຼືບໍ່?'
+            : 'Remove Shift from Schedule Calendar?'
+        }
+        description={
+          lang === 'lo'
+            ? 'ການກະທຳນີ້ຈະລຶບຮອບອາສາທີ່ເລືອກອອກຈາກປະຕິທິນ ແລະ ຕາຕະລາງອາສາສະໝັກ (ສາມາດກົດຍົກເລີກການແກ້ໄຂໄດ້ທັນທີ).'
+            : 'This removes the selected shift from the Schedule Calendar and Volunteer Schedule (you can undo right afterward).'
+        }
         details={
           pendingDeleteShift
             ? [
-                `${pendingDeleteShift.date} (${pendingDeleteShift.timeRange})`,
-                pendingDeleteShift.activities.join(', '),
+                `${formatDateWithYear(pendingDeleteShift.date, lang)} (${pendingDeleteShift.date}) · ${pendingDeleteShift.timeRange}`,
+                getShiftActivitiesText(pendingDeleteShift, lang),
               ]
             : undefined
         }
-        confirmLabel="Remove Shift"
+        confirmLabel={lang === 'lo' ? 'ລຶບຮອບອາສາ' : 'Remove Shift'}
         loading={calendarBusy}
         onConfirm={handleConfirmDeleteCalendarShift}
         onCancel={() => setPendingDeleteShift(null)}
@@ -1322,18 +1470,27 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
       <ConfirmDialog
         open={Boolean(pendingRemoveDate)}
+        lang={lang}
         tone="danger"
-        title="Remove Date from Schedule Calendar?"
-        description="All activity shifts on this date in the current calendar view will be removed."
+        title={
+          lang === 'lo'
+            ? 'ລຶບວັນທີອອກຈາກປະຕິທິນຫຼືບໍ່?'
+            : 'Remove Date from Schedule Calendar?'
+        }
+        description={
+          lang === 'lo'
+            ? 'ຮອບອາສາກິດຈະກຳທັງໝົດໃນວັນທີນີ້ຈະຖືກລຶບອອກ (ສາມາດກົດຍົກເລີກການແກ້ໄຂໄດ້ທັນທີ).'
+            : 'All activity shifts on this date in the current calendar view will be removed (you can undo right afterward).'
+        }
         details={
           pendingRemoveDate
             ? [
-                `Date: ${pendingRemoveDate.date}`,
-                `Shifts to remove: ${pendingRemoveDate.shiftCount}`,
+                `${lang === 'lo' ? 'ວັນທີ' : 'Date'}: ${formatDateWithYear(pendingRemoveDate.date, lang)} (${pendingRemoveDate.date})`,
+                `${lang === 'lo' ? 'ຈຳນວນຮອບທີ່ຈະລຶບ' : 'Shifts to remove'}: ${pendingRemoveDate.shiftCount}`,
               ]
             : undefined
         }
-        confirmLabel="Remove Date"
+        confirmLabel={lang === 'lo' ? 'ລຶບວັນທີ' : 'Remove Date'}
         loading={calendarBusy}
         onConfirm={handleConfirmRemoveCalendarDate}
         onCancel={() => setPendingRemoveDate(null)}

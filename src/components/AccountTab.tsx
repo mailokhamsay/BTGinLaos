@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   Bell,
+  Calendar,
   CheckCheck,
   CheckCircle2,
   Edit3,
   Globe,
+  History,
   KeyRound,
   Lock,
   LogOut,
@@ -37,33 +40,43 @@ import {
 } from '../types/volunteer.ts';
 import {
   apiService,
-  isStaticHostMode,
   type SupportDirectoryState,
 } from '../services/apiService.ts';
-import {
-  googleWorkspaceSignIn,
-  isWorkspaceAuthEnabled,
-} from '../services/workspaceService.ts';
 import { UI_COPY } from '../data/translations.ts';
 import {
   aggregateVolunteerCertificates,
   buildEmergencyLeadWhatsAppLink,
   buildShiftConfirmationWhatsAppLink,
   buildShiftLeadAndAdminWhatsAppLinks,
+  formatCycleLabel,
+  formatDateWithYear,
+  getAvailableCycles,
+  getAvailableYears,
   getCertificateTypeLabel,
   getDisplayName,
+  getModeLabel,
   getNotificationBadgeMeta,
   getParticipantApprovalStatus,
   getProjectCertificateReleaseStatus,
+  getRegistrationDeskLabel,
+  getRoleLabel,
+  getShiftActivitiesText,
   getShiftCapacityState,
+  getShiftCycleKey,
+  getShiftYear,
+  getSpokenLangLabel,
+  getStatusLabel,
+  inferProjectPeriodLabel,
   isExemptFromShiftLimit,
   isLeadOrAdminRole,
   isShiftWithin72Hours,
   isShiftWithinOneWeek,
   normalizeCertificateNameKey,
   resolveLeaderDisplayName,
-  WHATSAPP_GROUP_INVITE_URL,
+  screenDuplicateParticipantsClient,
+  stableCertificateId,
 } from '../utils/shiftHelpers.ts';
+import { AccountAuthView } from './AccountAuthView.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { CancelShiftRequestModal } from './CancelShiftRequestModal.tsx';
 import { CertificateModal } from './CertificateModal.tsx';
@@ -114,6 +127,9 @@ interface AccountTabProps {
   }) => Promise<void>;
   onDirectoryUpdated?: (directory: SupportDirectoryState) => void;
   onNavigateSchedule: () => void;
+  onDirtyChange?: (sourceKey: string, isDirty: boolean) => void;
+  onPushUndo?: (label: string, undo: () => Promise<void>) => void;
+  onRestoreShiftsState?: (restored: ShiftSlot[]) => void;
 }
 
 export const AccountTab: React.FC<AccountTabProps> = ({
@@ -136,33 +152,16 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   onVerifyCertificate,
   onDirectoryUpdated,
   onNavigateSchedule,
+  onDirtyChange,
+  onPushUndo,
+  onRestoreShiftsState,
 }) => {
   const copy = UI_COPY[lang];
-  const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('register');
+  const isLo = lang === 'lo';
+
   const [leadCodeConfigured, setLeadCodeConfigured] = useState(false);
   const [resetCodeConfigured, setResetCodeConfigured] = useState(false);
   const [hasEnvResetCode, setHasEnvResetCode] = useState(false);
-
-  // Form states
-  const [fullName, setFullName] = useState('');
-  const [nickname, setNickname] = useState('');
-  const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
-  const [email, setEmail] = useState('');
-  const [languages, setLanguages] = useState<SpokenLanguages>('LA+EN');
-  const [preferredRole, setPreferredRole] = useState<VolunteerRole>('Volunteer');
-  const [participationMode, setParticipationMode] =
-    useState<ParticipationMode>('onsite');
-  const [leadAccessCode, setLeadAccessCode] = useState('');
-
-  // Forgot password via Team Reset Code (Volunteer) or Coordinator Access Code (Admin/Lead)
-  const [resetRoleMode, setResetRoleMode] = useState<'volunteer' | 'lead'>('volunteer');
-  const [resetCodeInput, setResetCodeInput] = useState('');
-  const [resetNewPassword, setResetNewPassword] = useState('');
-  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
-  const [setupResetCodeValue, setSetupResetCodeValue] = useState('');
-  const [setupResetLeadCode, setSetupResetLeadCode] = useState('');
-  const [confirmStaticAuthResetOpen, setConfirmStaticAuthResetOpen] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -188,7 +187,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [editMode, setEditMode] = useState<ParticipationMode>('onsite');
   const [editLeadCode, setEditLeadCode] = useState('');
 
-  // Admin / Lead team reset code, Volunteer Leader grants & recorded users state
+  // Admin / Lead reset code, Volunteer Leader grants & recorded users state
   const [adminNewResetCode, setAdminNewResetCode] = useState('');
   const [recordedUsers, setRecordedUsers] = useState<VolunteerUser[]>([]);
   const [showRecordedUsers, setShowRecordedUsers] = useState(false);
@@ -204,13 +203,37 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [cancelTarget, setCancelTarget] = useState<ShiftSlot | null>(null);
   const [cancelRequestTarget, setCancelRequestTarget] =
     useState<ShiftSlot | null>(null);
-  const [editShiftTarget, setEditShiftTarget] = useState<ShiftSlot | null>(null);
+  const [editShiftTarget, setEditShiftTarget] = useState<ShiftSlot | null>(
+    null,
+  );
   const [editSlotRole, setEditSlotRole] = useState<VolunteerRole>('Volunteer');
   const [editSlotMode, setEditSlotMode] = useState<ParticipationMode>('onsite');
   const [editSlotLang, setEditSlotLang] = useState<SpokenLanguages>('LA+EN');
   const [editSlotDesk, setEditSlotDesk] =
     useState<RegistrationDeskType>('Registration Desk');
   const [editTargetShiftId, setEditTargetShiftId] = useState<string>('');
+
+  // Multi-Year & Cycle filters for My Shifts and Certificates
+  const [myYearFilter, setMyYearFilter] = useState<number | 'all'>('all');
+  const [myCycleFilter, setMyCycleFilter] = useState<string | 'all'>('all');
+  const [certYearFilter, setCertYearFilter] = useState<number | 'all'>('all');
+
+  // Dynamic default date & certificate period inferred from schedule
+  const defaultScheduleDate = useMemo(() => {
+    const missionDates = shifts
+      .filter((s) => !s.isPrepWindow && /^\d{4}-\d{2}-\d{2}$/.test(s.date))
+      .map((s) => s.date)
+      .sort();
+    return missionDates[0] || new Date().toISOString().slice(0, 10);
+  }, [shifts]);
+
+  const defaultProjectPeriod = useMemo(() => {
+    const missionDates = shifts
+      .filter((s) => !s.isPrepWindow && /^\d{4}-\d{2}-\d{2}$/.test(s.date))
+      .map((s) => s.date)
+      .sort();
+    return inferProjectPeriodLabel(missionDates);
+  }, [shifts]);
 
   // Certificates & Online Volunteer Quick-Add state
   const profileSectionRef = useRef<HTMLElement | null>(null);
@@ -225,7 +248,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [onlineTask, setOnlineTask] = useState(
     'Online: Bilingual Poster & Material Support',
   );
-  const [onlineDate, setOnlineDate] = useState('2027-01-10');
+  const [onlineDate, setOnlineDate] = useState(() => defaultScheduleDate);
   const [onlinePhone, setOnlinePhone] = useState('');
   const [onlineLang, setOnlineLang] = useState<SpokenLanguages>('LA+EN');
   const [onlineStatus, setOnlineStatus] = useState<ShiftStatus>('Complete');
@@ -234,7 +257,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [customCertName, setCustomCertName] = useState('');
   const [customCertType, setCustomCertType] =
     useState<CertificateType>('donation');
-  const [customCertPeriod, setCustomCertPeriod] = useState('January 2027');
+  const [customCertPeriod, setCustomCertPeriod] = useState(
+    () => defaultProjectPeriod,
+  );
   const [customCertNote, setCustomCertNote] = useState('');
 
   useEffect(() => {
@@ -279,17 +304,136 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     }
   }, [currentUser]);
 
+  // Track unsaved form edits for Reload / Leave guard
+  useEffect(() => {
+    onDirtyChange?.('account-edit-profile', editingProfile);
+  }, [editingProfile, onDirtyChange]);
+
+  useEffect(() => {
+    onDirtyChange?.(
+      'account-change-pw',
+      Boolean(
+        changingPassword &&
+          (currentPasswordInput || newPasswordInput || confirmNewPasswordInput),
+      ),
+    );
+  }, [
+    changingPassword,
+    currentPasswordInput,
+    newPasswordInput,
+    confirmNewPasswordInput,
+    onDirtyChange,
+  ]);
+
+  useEffect(() => {
+    onDirtyChange?.(
+      'account-lead-grant',
+      Boolean(
+        editingGrantId ||
+          leadGrantName.trim() ||
+          leadGrantPhone.trim() ||
+          leadGrantCode.trim(),
+      ),
+    );
+  }, [
+    editingGrantId,
+    leadGrantName,
+    leadGrantPhone,
+    leadGrantCode,
+    onDirtyChange,
+  ]);
+
+  useEffect(() => {
+    onDirtyChange?.('account-edit-shift', Boolean(editShiftTarget));
+  }, [editShiftTarget, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.('account-edit-profile', false);
+      onDirtyChange?.('account-change-pw', false);
+      onDirtyChange?.('account-lead-grant', false);
+      onDirtyChange?.('account-edit-shift', false);
+    };
+  }, [onDirtyChange]);
+
   const myShifts = useMemo(() => {
     if (!currentUser) return [];
     const userDigits = currentUser.phone.replace(/\D/g, '');
-    return shifts.filter((s) =>
-      s.participants.some(
-        (p) =>
-          p.volunteerId === currentUser.id ||
-          (userDigits.length >= 7 && p.phone.replace(/\D/g, '') === userDigits),
-      ),
-    );
+    return shifts
+      .filter((s) =>
+        s.participants.some(
+          (p) =>
+            p.volunteerId === currentUser.id ||
+            (userDigits.length >= 7 &&
+              p.phone.replace(/\D/g, '') === userDigits),
+        ),
+      )
+      .sort((a, b) =>
+        `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
+      );
   }, [shifts, currentUser]);
+
+  const allScheduleYears = useMemo(() => getAvailableYears(shifts), [shifts]);
+  const myShiftYears = useMemo(() => getAvailableYears(myShifts), [myShifts]);
+  const myShiftCycles = useMemo(
+    () => getAvailableCycles(myShifts, myYearFilter),
+    [myShifts, myYearFilter],
+  );
+
+  useEffect(() => {
+    if (myCycleFilter !== 'all' && !myShiftCycles.includes(myCycleFilter)) {
+      setMyCycleFilter('all');
+    }
+  }, [myCycleFilter, myShiftCycles]);
+
+  const filteredMyShifts = useMemo(() => {
+    return myShifts.filter((s) => {
+      if (myYearFilter !== 'all' && getShiftYear(s) !== myYearFilter) {
+        return false;
+      }
+      if (myCycleFilter !== 'all' && getShiftCycleKey(s) !== myCycleFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [myShifts, myYearFilter, myCycleFilter]);
+
+  // Multi-Year Participation History Summary
+  const yearlyHistory = useMemo(() => {
+    if (!currentUser) return [];
+    const userDigits = currentUser.phone.replace(/\D/g, '');
+    return myShiftYears.map((yr) => {
+      const yrShifts = myShifts.filter((s) => getShiftYear(s) === yr);
+      let completed = 0;
+      let onsite = 0;
+      let online = 0;
+      const cyclesSet = new Set<string>();
+      for (const s of yrShifts) {
+        cyclesSet.add(getShiftCycleKey(s));
+        const mySlot = s.participants.find(
+          (p) =>
+            p.volunteerId === currentUser.id ||
+            (userDigits.length >= 7 &&
+              p.phone.replace(/\D/g, '') === userDigits),
+        );
+        const mode = mySlot?.participationMode || (s.category === 'online' ? 'online' : 'onsite');
+        if (mode === 'online') online += 1;
+        else onsite += 1;
+        const done =
+          mySlot?.status === 'Complete' ||
+          (s.status === 'Complete' && mySlot?.status !== 'Not show up');
+        if (done) completed += 1;
+      }
+      return {
+        year: yr,
+        total: yrShifts.length,
+        completed,
+        onsite,
+        online,
+        cycles: Array.from(cyclesSet).sort(),
+      };
+    });
+  }, [currentUser, myShiftYears, myShifts]);
 
   const availableRescheduleShifts = useMemo(() => {
     if (!currentUser || !editShiftTarget) return [];
@@ -332,13 +476,28 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   }, [shifts]);
 
   const allCertificates = useMemo(
-    () => aggregateVolunteerCertificates(shifts, certificateRecords),
-    [shifts, certificateRecords],
+    () =>
+      aggregateVolunteerCertificates(
+        shifts,
+        certificateRecords,
+        certYearFilter,
+      ),
+    [shifts, certificateRecords, certYearFilter],
   );
 
   const projectReleaseStatus = useMemo(
-    () => getProjectCertificateReleaseStatus(shifts),
-    [shifts],
+    () => getProjectCertificateReleaseStatus(shifts, Date.now(), lang),
+    [shifts, lang],
+  );
+
+  const onlineDuplicateMatches = useMemo(
+    () =>
+      screenDuplicateParticipantsClient(
+        { fullName: onlineName, phone: onlinePhone },
+        shifts,
+        recordedUsers,
+      ),
+    [onlineName, onlinePhone, shifts, recordedUsers],
   );
 
   const existingCustomCertMatch = useMemo(() => {
@@ -391,6 +550,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         : currentUser.preferredRole === 'Donation'
           ? 'donation'
           : 'volunteer';
+    const fallbackPeriod =
+      certYearFilter !== 'all'
+        ? `January ${certYearFilter}`
+        : defaultProjectPeriod;
     return {
       key: normName,
       fullName: currentUser.fullName,
@@ -402,85 +565,21 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       roles: [currentUser.preferredRole],
       languages: currentUser.languages,
       eligible: false,
-      certificateId: 'BTG-2027-0000',
+      certificateId: stableCertificateId(currentUser.fullName, fallbackPeriod),
       completedDates: [],
       completedActivities: [],
       certificateType: defaultType,
-      periodLabel: 'January 2027',
+      periodLabel: fallbackPeriod,
       verified: false,
       source: 'shift',
     };
-  }, [allCertificates, currentUser, myShifts.length]);
-
-  const handleGoogleSignIn = async () => {
-    setBusy(true);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    try {
-      const ws = await googleWorkspaceSignIn();
-      if (!ws) throw new Error('Google sign-in canceled.');
-      const session = await apiService.exchangeGoogleSession(ws.accessToken);
-      onAuthSuccess(session.user);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Google sign-in failed.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    try {
-      const res = await apiService.loginVolunteer(
-        { phone, password },
-        appsScriptUrl,
-      );
-      onAuthSuccess(res.user);
-      setPassword('');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Login failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRegisterSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    try {
-      const res = await apiService.registerVolunteer(
-        {
-          fullName,
-          nickname: nickname.trim() || undefined,
-          phone,
-          password,
-          email: email || undefined,
-          languages,
-          preferredRole,
-          participationMode,
-          leadAccessCode:
-            preferredRole === 'Volunteer Lead' || preferredRole === 'Admin'
-              ? leadAccessCode
-              : undefined,
-        },
-        appsScriptUrl,
-      );
-      onAuthSuccess(res.user);
-      setPassword('');
-      setLeadAccessCode('');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Registration failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
+  }, [
+    allCertificates,
+    currentUser,
+    myShifts.length,
+    certYearFilter,
+    defaultProjectPeriod,
+  ]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -504,64 +603,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       onAuthSuccess(res.user);
       setEditingProfile(false);
       setEditLeadCode('');
-      setSuccessMsg('Profile updated.');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Profile update failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSetupResetCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (setupResetCodeValue.trim().length < 4) return;
-    setBusy(true);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    try {
-      await apiService.setupVolunteerResetCode(
-        setupResetCodeValue.trim(),
-        setupResetLeadCode.trim() || undefined,
-      );
-      setResetCodeConfigured(true);
-      setResetCodeInput(setupResetCodeValue.trim());
-      setSetupResetCodeValue('');
-      setSetupResetLeadCode('');
-      setSuccessMsg(
-        'Team password reset code configured. Volunteers can now use it below to reset their password.',
-      );
+      setSuccessMsg(isLo ? 'ອັບເດດຂໍ້ມູນສ່ວນຕົວແລ້ວ.' : 'Profile updated.');
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to save reset code.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleVerifyAndResetPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (resetNewPassword !== resetConfirmPassword) {
-      setErrorMsg('New passwords do not match.');
-      return;
-    }
-    setBusy(true);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    try {
-      const res = await apiService.resetPasswordWithCode({
-        phone,
-        resetCode: resetCodeInput.trim(),
-        newPassword: resetNewPassword,
-      });
-      setResetCodeInput('');
-      setResetNewPassword('');
-      setResetConfirmPassword('');
-      setAuthMode('login');
-      onAuthSuccess(res.user);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to verify reset code and update password.',
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ອັບເດດຂໍ້ມູນສ່ວນຕົວບໍ່ສຳເລັດ.'
+            : 'Profile update failed.',
       );
     } finally {
       setBusy(false);
@@ -571,7 +620,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const handleChangePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPasswordInput !== confirmNewPasswordInput) {
-      setErrorMsg('New passwords do not match.');
+      setErrorMsg(
+        isLo
+          ? 'ລະຫັດຜ່ານໃໝ່ທັງສອງຊ່ອງບໍ່ກົງກັນ.'
+          : 'New passwords do not match.',
+      );
       return;
     }
     setBusy(true);
@@ -586,10 +639,18 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       setNewPasswordInput('');
       setConfirmNewPasswordInput('');
       setChangingPassword(false);
-      setSuccessMsg('Password updated successfully.');
+      setSuccessMsg(
+        isLo
+          ? 'ປ່ຽນລະຫັດຜ່ານສຳເລັດແລ້ວ.'
+          : 'Password updated successfully.',
+      );
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Could not change password.',
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ບໍ່ສາມາດປ່ຽນລະຫັດຜ່ານໄດ້.'
+            : 'Could not change password.',
       );
     } finally {
       setBusy(false);
@@ -607,11 +668,17 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       setResetCodeConfigured(true);
       setAdminNewResetCode('');
       setSuccessMsg(
-        'Volunteer password reset code updated. Volunteers who forget their password can now use this code.',
+        isLo
+          ? 'ອັບເດດລະຫັດທີມສຳລັບຕັ້ງລະຫັດຜ່ານໃໝ່ແລ້ວ.'
+          : 'Volunteer password reset code updated. Volunteers who forget their password can now use this code.',
       );
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to update reset code.',
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ອັບເດດລະຫັດທີມບໍ່ສຳເລັດ.'
+            : 'Failed to update reset code.',
       );
     } finally {
       setBusy(false);
@@ -647,13 +714,17 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       setLeadGrantPhone('');
       setLeadGrantCode('');
       setSuccessMsg(
-        `Authorized Volunteer Leader code saved for ${savedName} and synced to Direct Contact to Volunteer Leaders. Share their individual Coordinator / Admin Access Code so they can register and reset forgotten passwords.`,
+        isLo
+          ? `ບັນທຶກລະຫັດສ່ວນບຸກຄົນສຳລັບຜູ້ນຳອາສາ ${savedName} ແລະ ອັບເດດລາຍຊື່ຕິດຕໍ່ຜູ້ນຳອາສາແລ້ວ.`
+          : `Authorized Volunteer Leader code saved for ${savedName} and linked to Direct Contact to Volunteer Leaders.`,
       );
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Failed to save Volunteer Leader authorization.',
+          : isLo
+            ? 'ບັນທຶກສິດຜູ້ນຳອາສາບໍ່ສຳເລັດ.'
+            : 'Failed to save Volunteer Leader authorization.',
       );
     } finally {
       setBusy(false);
@@ -678,14 +749,18 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         setLeadGrantCode('');
       }
       setSuccessMsg(
-        `Removed Volunteer Leader authorization for ${revokeGrantTarget.fullName} and updated Direct Contact to Volunteer Leaders.`,
+        isLo
+          ? `ຖອນສິດຜູ້ນຳອາສາຂອງ ${revokeGrantTarget.fullName} ແລະ ອັບເດດລາຍຊື່ຕິດຕໍ່ແລ້ວ.`
+          : `Removed Volunteer Leader authorization for ${revokeGrantTarget.fullName} and updated Direct Contact to Volunteer Leaders.`,
       );
       setRevokeGrantTarget(null);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Failed to remove Volunteer Leader authorization.',
+          : isLo
+            ? 'ຖອນສິດຜູ້ນຳອາສາບໍ່ສຳເລັດ.'
+            : 'Failed to remove Volunteer Leader authorization.',
       );
     } finally {
       setBusy(false);
@@ -698,6 +773,18 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     setBusy(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+    const prevSnapshot = shifts.find(
+      (s) =>
+        s.category === 'online' &&
+        s.date === onlineDate &&
+        s.activities.some(
+          (a) => a.trim().toLowerCase() === onlineTask.trim().toLowerCase(),
+        ),
+    );
+    const clonedPrev = prevSnapshot
+      ? (JSON.parse(JSON.stringify(prevSnapshot)) as ShiftSlot)
+      : null;
+
     try {
       const updatedShift = await apiService.adminRecordOnlineVolunteer({
         name: onlineName.trim(),
@@ -707,15 +794,37 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         languages: onlineLang,
         status: onlineStatus,
       });
+      const addedName = onlineName.trim();
       onShiftSaved(updatedShift);
+      onPushUndo?.(
+        isLo
+          ? `ບັນທຶກອາສາອອນລາຍ "${addedName}"`
+          : `Recorded online volunteer "${addedName}"`,
+        async () => {
+          if (clonedPrev) {
+            const restored = await apiService.adminRestoreShifts([clonedPrev]);
+            onRestoreShiftsState?.(restored);
+          } else {
+            await apiService.adminDeleteShift(updatedShift.id);
+            const refreshed = await apiService.getSchedule(appsScriptUrl);
+            onRestoreShiftsState?.(refreshed.shifts);
+          }
+        },
+      );
       setSuccessMsg(
-        `Recorded Online Volunteer "${onlineName.trim()}" (${onlineStatus}) — added to Online Tasks & Certificate Roster.`,
+        isLo
+          ? `ບັນທຶກອາສາອອນລາຍ "${addedName}" (${getStatusLabel(onlineStatus, lang)}) — ເພີ່ມໃສ່ລາຍຊື່ໜ້າວຽກອອນລາຍ ແລະ ໃບຢັ້ງຢືນແລ້ວ.`
+          : `Recorded Online Volunteer "${addedName}" (${getStatusLabel(onlineStatus, lang)}) — added to Online Tasks & Certificate Roster.`,
       );
       setOnlineName('');
       setOnlinePhone('');
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to record online volunteer.',
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ບັນທຶກອາສາອອນລາຍບໍ່ສຳເລັດ.'
+            : 'Failed to record online volunteer.',
       );
     } finally {
       setBusy(false);
@@ -728,7 +837,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     if (cleanName.length < 2) return;
     if (existingCustomCertMatch) {
       setErrorMsg(
-        `Only one certificate per person is allowed. "${existingCustomCertMatch.fullName}" already has a certificate record (${getCertificateTypeLabel(existingCustomCertMatch.certificateType, 'en')}) — open their existing record in the roster below to update or verify it.`,
+        isLo
+          ? `ອະນຸຍາດພຽງ 1 ໃບຢັ້ງຢືນຕໍ່ຄົນເທົ່ານັ້ນ. "${existingCustomCertMatch.fullName}" ມີບັນທຶກຢູ່ແລ້ວ — ກະລຸນາເປີດບັນທຶກເດີມດ້ານລຸ່ມ.`
+          : `Only one certificate per person is allowed. "${existingCustomCertMatch.fullName}" already has a certificate record (${getCertificateTypeLabel(existingCustomCertMatch.certificateType, lang)}) — open their existing record in the roster below to update or verify it.`,
       );
       return;
     }
@@ -739,15 +850,19 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       await onVerifyCertificate({
         fullName: cleanName,
         certificateType: customCertType,
-        periodLabel: customCertPeriod.trim() || 'January 2027',
+        periodLabel: customCertPeriod.trim() || defaultProjectPeriod,
         verified: true,
         note: customCertNote.trim() || undefined,
         source: 'manual',
       });
       setSuccessMsg(
         projectReleaseStatus.projectEnded
-          ? `Verified "${cleanName}" (${getCertificateTypeLabel(customCertType, 'en')}) — 1 certificate unlocked for printing & PDF.`
-          : `Pre-verified "${cleanName}" (${getCertificateTypeLabel(customCertType, 'en')}) — 1 certificate per person, queued to release at the end of the project (${projectReleaseStatus.releaseDateLabel}).`,
+          ? isLo
+            ? `ຢືນຢັນ "${cleanName}" (${getCertificateTypeLabel(customCertType, lang)}) ແລ້ວ — ພ້ອມພິມ ແລະ ບັນທຶກ PDF.`
+            : `Verified "${cleanName}" (${getCertificateTypeLabel(customCertType, lang)}) — 1 certificate unlocked for printing & PDF.`
+          : isLo
+            ? `ຢືນຢັນລ່ວງໜ້າສຳລັບ "${cleanName}" (${getCertificateTypeLabel(customCertType, lang)}) ແລ້ວ — ຈະເປີດໃຫ້ດາວໂຫຼດຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel}).`
+            : `Pre-verified "${cleanName}" (${getCertificateTypeLabel(customCertType, lang)}) — 1 certificate per person, queued to release at the end of the project (${projectReleaseStatus.releaseDateLabel}).`,
       );
       setCustomCertName('');
       setCustomCertNote('');
@@ -755,7 +870,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Failed to verify custom certificate.',
+          : isLo
+            ? 'ຢືນຢັນໃບຢັ້ງຢືນບໍ່ສຳເລັດ.'
+            : 'Failed to verify custom certificate.',
       );
     } finally {
       setBusy(false);
@@ -781,15 +898,23 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       setSuccessMsg(
         nextVerified
           ? projectReleaseStatus.projectEnded
-            ? `Verified "${c.fullName}" — Print / Save PDF is now unlocked.`
-            : `Pre-verified "${c.fullName}" — certificate will release at the end of the project (${projectReleaseStatus.releaseDateLabel}).`
-          : `Verification revoked for "${c.fullName}".`,
+            ? isLo
+              ? `ຢືນຢັນ "${c.fullName}" ແລ້ວ — ພ້ອມພິມ ແລະ ບັນທຶກ PDF.`
+              : `Verified "${c.fullName}" — Print / Save PDF is now unlocked.`
+            : isLo
+              ? `ຢືນຢັນລ່ວງໜ້າ "${c.fullName}" ແລ້ວ — ຈະເປີດໃຫ້ດາວໂຫຼດຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel}).`
+              : `Pre-verified "${c.fullName}" — certificate will release at the end of the project (${projectReleaseStatus.releaseDateLabel}).`
+          : isLo
+            ? `ຍົກເລີກການຢືນຢັນສຳລັບ "${c.fullName}" ແລ້ວ.`
+            : `Verification revoked for "${c.fullName}".`,
       );
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Failed to update certificate verification.',
+          : isLo
+            ? 'ອັບເດດການຢືນຢັນໃບຢັ້ງຢືນບໍ່ສຳເລັດ.'
+            : 'Failed to update certificate verification.',
       );
     } finally {
       setBusy(false);
@@ -836,20 +961,30 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       const leadList =
         cancelTarget.leaders
           .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
-          .join(', ') || 'Admin';
+          .join(', ') || (isLo ? 'ຜູ້ດູແລລະບົບ' : 'Admin');
       if (res && res.pendingCancelApproval) {
         setSuccessMsg(
-          `Cancellation request submitted for ${cancelTarget.date} (${cancelTarget.timeRange}) — waiting for Admin or Shift Lead (${leadList}) verification & approval.`,
+          isLo
+            ? `ສົ່ງຄຳຂໍຍົກເລີກຮອບວັນທີ ${cancelTarget.date} (${cancelTarget.timeRange}) ແລ້ວ — ລໍຖ້າຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳຮອບ (${leadList}) ກວດສອບ.`
+            : `Cancellation request submitted for ${cancelTarget.date} (${cancelTarget.timeRange}) — waiting for Admin or Shift Lead (${leadList}) verification & approval.`,
         );
       } else {
         setSuccessMsg(
-          `Canceled shift on ${cancelTarget.date} (${cancelTarget.timeRange}). Notification sent to Admin & Shift Lead (${leadList}).`,
+          isLo
+            ? `ຍົກເລີກຮອບວັນທີ ${cancelTarget.date} (${cancelTarget.timeRange}) ແລ້ວ. ສົ່ງແຈ້ງເຕືອນຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳຮອບ (${leadList}) ແລ້ວ.`
+            : `Canceled shift on ${cancelTarget.date} (${cancelTarget.timeRange}). Notification sent to Admin & Shift Lead (${leadList}).`,
         );
       }
       setLastShiftAlert({ action: 'canceled', shift: cancelTarget });
       setCancelTarget(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not cancel shift.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ບໍ່ສາມາດຍົກເລີກຮອບອາສາໄດ້.'
+            : 'Could not cancel shift.',
+      );
       setCancelTarget(null);
     } finally {
       setBusy(false);
@@ -869,17 +1004,25 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       const leadList =
         cancelRequestTarget.leaders
           .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
-          .join(', ') || 'Admin';
+          .join(', ') || (isLo ? 'ຜູ້ດູແລລະບົບ' : 'Admin');
       setSuccessMsg(
         res && res.pendingCancelApproval
-          ? `Cancellation request sent for ${cancelRequestTarget.date} (${cancelRequestTarget.timeRange}) — Admin or Shift Lead (${leadList}) will verify coverage & reason before approving.`
-          : `Canceled shift on ${cancelRequestTarget.date} (${cancelRequestTarget.timeRange}). Notification sent to Admin & Shift Lead (${leadList}).`,
+          ? isLo
+            ? `ສົ່ງຄຳຂໍຍົກເລີກຮອບວັນທີ ${cancelRequestTarget.date} (${cancelRequestTarget.timeRange}) ແລ້ວ — ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳຮອບ (${leadList}) ຈະກວດສອບກ່ອນອະນຸມັດ.`
+            : `Cancellation request sent for ${cancelRequestTarget.date} (${cancelRequestTarget.timeRange}) — Admin or Shift Lead (${leadList}) will verify coverage & reason before approving.`
+          : isLo
+            ? `ຍົກເລີກຮອບວັນທີ ${cancelRequestTarget.date} (${cancelRequestTarget.timeRange}) ແລ້ວ. ສົ່ງແຈ້ງເຕືອນຫາ (${leadList}) ແລ້ວ.`
+            : `Canceled shift on ${cancelRequestTarget.date} (${cancelRequestTarget.timeRange}). Notification sent to Admin & Shift Lead (${leadList}).`,
       );
       setLastShiftAlert({ action: 'canceled', shift: cancelRequestTarget });
       setCancelRequestTarget(null);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Could not submit cancellation request.',
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ສົ່ງຄຳຂໍຍົກເລີກບໍ່ສຳເລັດ.'
+            : 'Could not submit cancellation request.',
       );
     } finally {
       setBusy(false);
@@ -893,11 +1036,17 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     try {
       await onCancelShift(shift, { withdrawCancelRequest: true });
       setSuccessMsg(
-        `Withdrew cancellation request for ${shift.date} (${shift.timeRange}) — you remain on this shift.`,
+        isLo
+          ? `ຖອນຄຳຂໍຍົກເລີກຮອບວັນທີ ${shift.date} (${shift.timeRange}) ແລ້ວ — ທ່ານຍັງຢູ່ໃນຮອບນີ້ຄືເກົ່າ.`
+          : `Withdrew cancellation request for ${shift.date} (${shift.timeRange}) — you remain on this shift.`,
       );
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to withdraw cancellation request.',
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ຖອນຄຳຂໍຍົກເລີກບໍ່ສຳເລັດ.'
+            : 'Failed to withdraw cancellation request.',
       );
     } finally {
       setBusy(false);
@@ -919,7 +1068,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     setEditSlotRole(mySlot?.role || currentUser.preferredRole);
     setEditSlotMode(
       mySlot?.participationMode ||
-        (shift.category === 'online' ? 'online' : currentUser.participationMode || 'onsite'),
+        (shift.category === 'online'
+          ? 'online'
+          : currentUser.participationMode || 'onsite'),
     );
     setEditSlotLang(mySlot?.languages || currentUser.languages);
     setEditSlotDesk(mySlot?.desk || shift.deskType || 'Registration Desk');
@@ -929,10 +1080,31 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
   const handleSaveMyShiftEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editShiftTarget) return;
+    if (!editShiftTarget || !currentUser) return;
     setBusy(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+
+    const userDigits = currentUser.phone.replace(/\D/g, '');
+    const prevSlot = editShiftTarget.participants.find(
+      (p) =>
+        p.volunteerId === currentUser.id ||
+        (userDigits.length >= 7 && p.phone.replace(/\D/g, '') === userDigits),
+    );
+    const prevShiftId = editShiftTarget.id;
+    const prevRole = prevSlot?.role || currentUser.preferredRole;
+    const prevMode =
+      prevSlot?.participationMode ||
+      (editShiftTarget.category === 'online'
+        ? 'online'
+        : currentUser.participationMode || 'onsite');
+    const prevLang = prevSlot?.languages || currentUser.languages;
+    const prevDesk =
+      prevSlot?.desk ||
+      (editShiftTarget.category === 'registration'
+        ? editShiftTarget.deskType
+        : undefined);
+
     try {
       const selectedTarget =
         editTargetShiftId !== editShiftTarget.id
@@ -944,7 +1116,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         participationMode: editSlotMode,
         languages: editSlotLang,
         desk:
-          selectedTarget?.category === 'registration' ? editSlotDesk : undefined,
+          selectedTarget?.category === 'registration'
+            ? editSlotDesk
+            : undefined,
         targetShiftId:
           editTargetShiftId && editTargetShiftId !== editShiftTarget.id
             ? editTargetShiftId
@@ -955,16 +1129,46 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         onShiftSaved(res.sourceShift);
       }
       onShiftSaved(res.shift);
+
+      const newShiftId = res.shift.id;
+      const movedBack = res.moved;
+      onPushUndo?.(
+        movedBack
+          ? isLo
+            ? `ຍ້າຍຮອບໄປວັນທີ ${res.shift.date}`
+            : `Rescheduled shift to ${res.shift.date}`
+          : isLo
+            ? `ອັບເດດຂໍ້ມູນຮອບ ${res.shift.date}`
+            : `Updated shift details for ${res.shift.date}`,
+        async () => {
+          const reverted = await apiService.updateMyShiftSlot(newShiftId, {
+            role: prevRole,
+            participationMode: prevMode,
+            languages: prevLang,
+            desk: prevDesk,
+            targetShiftId: movedBack ? prevShiftId : undefined,
+          });
+          if (reverted.sourceShift) onShiftSaved(reverted.sourceShift);
+          onShiftSaved(reverted.shift);
+        },
+      );
+
       const targetLeads =
         res.shift.leaders
           .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
-          .join(', ') || 'Admin';
+          .join(', ') || (isLo ? 'ຜູ້ດູແລລະບົບ' : 'Admin');
       setSuccessMsg(
         res.moved
           ? res.pendingAdminApproval
-            ? `Moved request to ${res.shift.date} (${res.shift.timeRange}) — notification sent to Admin & Shift Lead (${targetLeads}). Pending Admin approval because 5/5 regular slots are filled.`
-            : `Moved your shift to ${res.shift.date} (${res.shift.timeRange}). Notification sent to Admin & Shift Lead (${targetLeads}).`
-          : `Updated your shift details for ${res.shift.date} (${res.shift.timeRange}).`,
+            ? isLo
+              ? `ຍ້າຍຄຳຂໍໄປວັນທີ ${res.shift.date} (${res.shift.timeRange}) ແລ້ວ — ລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດເນື່ອງຈາກຄົບ 5 ຄົນແລ້ວ.`
+              : `Moved request to ${res.shift.date} (${res.shift.timeRange}) — notification sent to Admin & Shift Lead (${targetLeads}). Pending Admin approval because 5/5 regular slots are filled.`
+            : isLo
+              ? `ຍ້າຍຮອບອາສາໄປວັນທີ ${res.shift.date} (${res.shift.timeRange}) ແລ້ວ. ແຈ້ງເຕືອນຫາຜູ້ນຳຮອບ (${targetLeads}) ແລ້ວ.`
+              : `Moved your shift to ${res.shift.date} (${res.shift.timeRange}). Notification sent to Admin & Shift Lead (${targetLeads}).`
+          : isLo
+            ? `ອັບເດດລາຍລະອຽດຮອບວັນທີ ${res.shift.date} (${res.shift.timeRange}) ແລ້ວ.`
+            : `Updated your shift details for ${res.shift.date} (${res.shift.timeRange}).`,
       );
       if (res.moved) {
         setLastShiftAlert({
@@ -976,7 +1180,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       setEditShiftTarget(null);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Could not update shift.',
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ບໍ່ສາມາດອັບເດດຮອບອາສາໄດ້.'
+            : 'Could not update shift.',
       );
     } finally {
       setBusy(false);
@@ -996,12 +1204,20 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       await onDecideApproval(shift, participant.id, decision);
       setSuccessMsg(
         decision === 'approve'
-          ? `Approved ${getDisplayName(participant)} as an extra volunteer for ${shift.date} (${shift.timeRange}).`
-          : `Declined extra spot request for ${getDisplayName(participant)} on ${shift.date}.`,
+          ? isLo
+            ? `ອະນຸມັດ ${getDisplayName(participant)} ເປັນອາສາເພີ່ມເຕີມສຳລັບວັນທີ ${shift.date} (${shift.timeRange}) ແລ້ວ.`
+            : `Approved ${getDisplayName(participant)} as an extra volunteer for ${shift.date} (${shift.timeRange}).`
+          : isLo
+            ? `ປະຕິເສດຄຳຂໍເຂົ້າຮ່ວມເພີ່ມເຕີມຂອງ ${getDisplayName(participant)} ວັນທີ ${shift.date}.`
+            : `Declined extra spot request for ${getDisplayName(participant)} on ${shift.date}.`,
       );
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to process approval.',
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ດຳເນີນການອະນຸມັດບໍ່ສຳເລັດ.'
+            : 'Failed to process approval.',
       );
     } finally {
       setBusy(false);
@@ -1021,14 +1237,20 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       await onDecideCancelRequest(shift, participant.id, decision);
       setSuccessMsg(
         decision === 'approve'
-          ? `Verified & approved cancellation for ${getDisplayName(participant)} on ${shift.date} (${shift.timeRange}).`
-          : `Declined cancellation request for ${getDisplayName(participant)} on ${shift.date}. Volunteer remains scheduled.`,
+          ? isLo
+            ? `ກວດສອບ ແລະ ອະນຸມັດການຍົກເລີກຂອງ ${getDisplayName(participant)} ວັນທີ ${shift.date} (${shift.timeRange}) ແລ້ວ.`
+            : `Verified & approved cancellation for ${getDisplayName(participant)} on ${shift.date} (${shift.timeRange}).`
+          : isLo
+            ? `ປະຕິເສດຄຳຂໍຍົກເລີກຂອງ ${getDisplayName(participant)} ວັນທີ ${shift.date}. ອາສາສະໝັກຍັງຢູ່ໃນຕາຕະລາງ.`
+            : `Declined cancellation request for ${getDisplayName(participant)} on ${shift.date}. Volunteer remains scheduled.`,
       );
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Failed to process cancellation decision.',
+          : isLo
+            ? 'ດຳເນີນການຄຳຂໍຍົກເລີກບໍ່ສຳເລັດ.'
+            : 'Failed to process cancellation decision.',
       );
     } finally {
       setBusy(false);
@@ -1037,803 +1259,16 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
   if (!currentUser) {
     return (
-      <div className="grid gap-6 lg:grid-cols-12 items-start">
-        <div className="lg:col-span-7 rounded-2xl bg-white border border-slate-200 p-6 sm:p-8">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
-            <div className="flex items-center gap-3">
-              <img
-                src="./assets/aistudio/WhatsApp_Image_2026-11-27_at_17.37.42_a76e6123.jpeg"
-                alt="Bridge the Gap Volunteer Team"
-                className="h-10 w-auto object-contain"
-              />
-              <div>
-                <h1 className="text-xl font-bold text-[#0F2942]">
-                  {copy.account.title}
-                </h1>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Bridge the Gap (BtG) Laos — Mahosot Hospital
-                </p>
-              </div>
-            </div>
-
-            <div className="inline-flex rounded-lg bg-slate-100 p-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('register');
-                  setErrorMsg(null);
-                }}
-                className={`min-h-[38px] rounded-md px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
-                  authMode === 'register'
-                    ? 'bg-white text-[#0F2942] shadow-xs'
-                    : 'text-slate-600'
-                }`}
-              >
-                {copy.account.registerTab}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('login');
-                  setErrorMsg(null);
-                }}
-                className={`min-h-[38px] rounded-md px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
-                  authMode === 'login'
-                    ? 'bg-white text-[#0F2942] shadow-xs'
-                    : 'text-slate-600'
-                }`}
-              >
-                {copy.account.loginTab}
-              </button>
-            </div>
-          </div>
-
-          {/* Admin / Coordinator Google Sign-In Box (shown when Google Workspace OAuth is configured) */}
-          {isWorkspaceAuthEnabled() && (
-            <div className="mt-5 rounded-xl bg-orange-50/70 border border-orange-200 p-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="text-xs font-bold text-[#0F2942]">
-                  Admin & Coordinator Sign-In
-                </p>
-                <p className="text-xs text-slate-600">
-                  Sign in with <span className="font-semibold">mailokhamsay@gmail.com</span> for instant Admin access to edit shifts & contacts.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                disabled={busy}
-                className="gsi-material-button shrink-0"
-              >
-                <div className="gsi-material-button-state" />
-                <div className="gsi-material-button-content-wrapper">
-                  <div className="gsi-material-button-icon">
-                    <svg
-                      version="1.1"
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 48 48"
-                      style={{ display: 'block' }}
-                    >
-                      <path
-                        fill="#EA4335"
-                        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                      />
-                      <path
-                        fill="#4285F4"
-                        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                      />
-                    </svg>
-                  </div>
-                  <span className="gsi-material-button-contents">
-                    Sign in with Google
-                  </span>
-                </div>
-              </button>
-            </div>
-          )}
-
-          {errorMsg && (
-            <div className="mt-4 rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-800 space-y-2">
-              <p>{errorMsg}</p>
-              {authMode === 'login' && (
-                <div className="flex flex-wrap items-center gap-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthMode('reset');
-                      setErrorMsg(null);
-                      setSuccessMsg(null);
-                    }}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-orange-800 underline hover:text-orange-950"
-                  >
-                    <KeyRound className="h-3.5 w-3.5" />
-                    {copy.account.forgotPasswordLink}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthMode('register');
-                      setErrorMsg(null);
-                      setSuccessMsg(null);
-                    }}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F2942] underline hover:text-orange-800"
-                  >
-                    <UserCheck className="h-3.5 w-3.5" />
-                    New volunteer? Create Volunteer Profile
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {successMsg && (
-            <div className="mt-4 flex items-center gap-2 rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-xs font-medium text-orange-950">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-orange-700" />
-              <span>{successMsg}</span>
-            </div>
-          )}
-
-          {authMode === 'reset' ? (
-            <div className="mt-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-base font-bold text-[#0F2942] flex items-center gap-2">
-                  <KeyRound className="h-4 w-4 text-orange-700" />
-                  {copy.account.resetTitle}
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('login');
-                    setErrorMsg(null);
-                    setSuccessMsg(null);
-                  }}
-                  className="text-xs font-semibold text-slate-600 hover:text-[#0F2942] underline"
-                >
-                  Back to Login
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setResetRoleMode('volunteer');
-                    setResetCodeInput('');
-                    setErrorMsg(null);
-                    setSuccessMsg(null);
-                  }}
-                  className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    resetRoleMode === 'volunteer'
-                      ? 'bg-white text-[#0F2942] shadow-xs'
-                      : 'text-slate-600 hover:text-[#0F2942]'
-                  }`}
-                >
-                  Volunteer (Team Code)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setResetRoleMode('lead');
-                    setResetCodeInput('');
-                    setErrorMsg(null);
-                    setSuccessMsg(null);
-                  }}
-                  className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    resetRoleMode === 'lead'
-                      ? 'bg-white text-[#0F2942] shadow-xs'
-                      : 'text-slate-600 hover:text-[#0F2942]'
-                  }`}
-                >
-                  Admin / Volunteer Lead
-                </button>
-              </div>
-
-              {resetRoleMode === 'volunteer' && !resetCodeConfigured ? (
-                <form
-                  onSubmit={handleSetupResetCode}
-                  className="rounded-xl border border-orange-200 bg-orange-50/70 p-4 space-y-3"
-                >
-                  <div>
-                    <p className="text-xs font-bold text-[#0F2942]">
-                      First-Run Setup: Configure Team Password Reset Code
-                    </p>
-                    <p className="mt-0.5 text-xs text-slate-600">
-                      Set the shared team reset code once so volunteers who forget their password can reset it below.
-                    </p>
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="setup-reset-code"
-                      className="block text-xs font-semibold text-[#0F2942] mb-1"
-                    >
-                      Team Reset Code (min 4 characters)
-                    </label>
-                    <input
-                      id="setup-reset-code"
-                      type="text"
-                      required
-                      minLength={4}
-                      value={setupResetCodeValue}
-                      onChange={(e) => setSetupResetCodeValue(e.target.value)}
-                      placeholder="Enter shared volunteer reset code"
-                      className="w-full min-h-[42px] rounded-lg border border-orange-300 bg-white px-3 py-2 text-sm text-[#0F2942]"
-                    />
-                  </div>
-                  {leadCodeConfigured && (
-                    <div>
-                      <label
-                        htmlFor="setup-reset-lead-code"
-                        className="block text-xs font-semibold text-[#0F2942] mb-1"
-                      >
-                        Coordinator / Admin Access Code
-                      </label>
-                      <input
-                        id="setup-reset-lead-code"
-                        type="password"
-                        required
-                        value={setupResetLeadCode}
-                        onChange={(e) => setSetupResetLeadCode(e.target.value)}
-                        placeholder="Enter coordinator access code"
-                        className="w-full min-h-[42px] rounded-lg border border-orange-300 bg-white px-3 py-2 text-sm text-[#0F2942]"
-                      />
-                    </div>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={busy || setupResetCodeValue.trim().length < 4}
-                    className="min-h-[42px] rounded-lg bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                  >
-                    {busy ? 'Saving...' : 'Save Team Reset Code'}
-                  </button>
-                </form>
-              ) : (
-                <div className="space-y-4">
-                  <form onSubmit={handleVerifyAndResetPassword} className="space-y-4">
-                    <div>
-                      <label
-                        htmlFor="reset-phone"
-                        className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                      >
-                        {copy.account.phoneLabel} / Email
-                      </label>
-                      <input
-                        id="reset-phone"
-                        type="text"
-                        required
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="020 xxxx xxxx or mailokhamsay@gmail.com"
-                        className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="reset-code"
-                        className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                      >
-                        {resetRoleMode === 'lead'
-                          ? 'Coordinator / Admin Access Code'
-                          : 'Team Password Reset Code'}
-                      </label>
-                      <input
-                        id="reset-code"
-                        type={resetRoleMode === 'lead' ? 'password' : 'text'}
-                        required
-                        minLength={4}
-                        value={resetCodeInput}
-                        onChange={(e) => setResetCodeInput(e.target.value)}
-                        placeholder={
-                          resetRoleMode === 'lead'
-                            ? 'Enter your private Coordinator / Admin Access Code'
-                            : 'Enter team reset code from Mailo / Lead'
-                        }
-                        className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm font-mono-tabular text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                      />
-                      <p className="mt-1 text-xs text-slate-600">
-                        {resetRoleMode === 'lead' ? (
-                          <>
-                            <span className="block font-medium text-amber-800">
-                              {lang === 'lo'
-                                ? 'ກະລຸນາຈື່ ແລະ ບັນທຶກ Coordinator / Admin Access Code ຂອງທ່ານໄວ້ ເພາະຈະຕ້ອງໃຊ້ເວລາທ່ານລືມລະຫັດຜ່ານ (ບໍ່ແມ່ນລະຫັດຣີເຊັດທີມອາສາ).'
-                                : 'Remember / note your Coordinator / Admin Access Code — it is required here whenever you forget your password (not the shared volunteer reset code).'}
-                            </span>
-                          </>
-                        ) : (
-                          'Need the team reset code? Ask Mailo or your Volunteer Lead in the WhatsApp group.'
-                        )}
-                      </p>
-                    </div>
-
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div>
-                        <label
-                          htmlFor="reset-new-pw"
-                          className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                        >
-                          New Password (min 4 chars)
-                        </label>
-                        <input
-                          id="reset-new-pw"
-                          type="password"
-                          required
-                          minLength={4}
-                          value={resetNewPassword}
-                          onChange={(e) => setResetNewPassword(e.target.value)}
-                          className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label
-                          htmlFor="reset-confirm-pw"
-                          className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                        >
-                          Confirm New Password
-                        </label>
-                        <input
-                          id="reset-confirm-pw"
-                          type="password"
-                          required
-                          minLength={4}
-                          value={resetConfirmPassword}
-                          onChange={(e) => setResetConfirmPassword(e.target.value)}
-                          className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={busy || resetCodeInput.trim().length < 4}
-                      className="min-h-[46px] w-full rounded-xl bg-orange-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-800 disabled:opacity-60"
-                    >
-                      {busy
-                        ? 'Updating password...'
-                        : resetRoleMode === 'lead'
-                          ? 'Verify Coordinator Code & Reset Password'
-                          : copy.account.verifyResetBtn}
-                    </button>
-                  </form>
-
-                  {resetRoleMode === 'lead' && isStaticHostMode() && (
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-xs text-slate-600">
-                        Forgot both your Admin password and Coordinator Access Code on this browser?
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmStaticAuthResetOpen(true)}
-                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2942] hover:bg-slate-100"
-                      >
-                        Reset Browser Accounts & Setup
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          ) : authMode === 'login' ? (
-            <form onSubmit={handleLoginSubmit} className="mt-5 space-y-4">
-              <div>
-                <label
-                  htmlFor="login-phone"
-                  className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                >
-                  {copy.account.phoneLabel} / Email
-                </label>
-                <input
-                  id="login-phone"
-                  type="text"
-                  required
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="020 xxxx xxxx or email@example.org"
-                  className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <label
-                    htmlFor="login-password"
-                    className="block text-xs font-semibold text-[#0F2942]"
-                  >
-                    {copy.account.passwordLabel}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthMode('reset');
-                      setErrorMsg(null);
-                      setSuccessMsg(null);
-                    }}
-                    className="text-xs font-semibold text-orange-700 hover:text-orange-900 underline"
-                  >
-                    {copy.account.forgotPasswordLink}
-                  </button>
-                </div>
-                <input
-                  id="login-password"
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="min-h-[46px] w-full rounded-xl bg-orange-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-800 disabled:opacity-60"
-              >
-                {busy ? 'Signing in...' : copy.account.loginBtn}
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleRegisterSubmit} className="mt-5 space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="reg-name"
-                    className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                  >
-                    {copy.account.fullNameLabel}
-                  </label>
-                  <input
-                    id="reg-name"
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Somphone Keovongsa (English)"
-                    className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="reg-nickname"
-                    className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                  >
-                    {copy.account.nicknameLabel}
-                  </label>
-                  <input
-                    id="reg-nickname"
-                    type="text"
-                    required
-                    value={nickname}
-                    onChange={(e) => setNickname(e.target.value)}
-                    placeholder="e.g. Som"
-                    className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                  />
-                </div>
-              </div>
-              <p className="-mt-2 text-xs text-slate-500">
-                {copy.account.nicknameNote}
-              </p>
-
-              <div>
-                <label
-                  htmlFor="reg-phone"
-                  className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                >
-                  {copy.account.phoneLabel}
-                </label>
-                <input
-                  id="reg-phone"
-                  type="tel"
-                  required
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="020 xxxx xxxx"
-                  className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                />
-                <p className="mt-1 text-xs text-slate-500">
-                  {copy.account.phoneNote}
-                </p>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="reg-password"
-                    className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                  >
-                    {copy.account.passwordLabel}
-                  </label>
-                  <input
-                    id="reg-password"
-                    type="password"
-                    required
-                    minLength={4}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="reg-email"
-                    className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                  >
-                    {copy.account.emailLabel}
-                  </label>
-                  <input
-                    id="reg-email"
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@example.org"
-                    className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="reg-lang"
-                    className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                  >
-                    {copy.account.languagesLabel}
-                  </label>
-                  <select
-                    id="reg-lang"
-                    value={languages}
-                    onChange={(e) =>
-                      setLanguages(e.target.value as SpokenLanguages)
-                    }
-                    className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F2942]"
-                  >
-                    <option value="LA">LA (ພາສາລາວ)</option>
-                    <option value="EN">EN (ອັງກິດ)</option>
-                    <option value="LA+EN">LA+EN (ລາວ + ອັງກິດ)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="reg-role"
-                    className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                  >
-                    {copy.account.roleLabel}
-                  </label>
-                  <select
-                    id="reg-role"
-                    value={preferredRole}
-                    onChange={(e) =>
-                      setPreferredRole(e.target.value as VolunteerRole)
-                    }
-                    className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F2942]"
-                  >
-                    <option value="Volunteer">Volunteer</option>
-                    <option value="Registration/Translation">
-                      Registration/Translation
-                    </option>
-                    <option value="Donation">Donation</option>
-                    <option value="Fundraising">Fundraising</option>
-                    <option value="Volunteer Lead">Volunteer Lead</option>
-                    <option value="Admin">Admin</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="reg-mode"
-                  className="block text-xs font-semibold text-[#0F2942] mb-1.5"
-                >
-                  {copy.account.modeLabel}
-                </label>
-                <select
-                  id="reg-mode"
-                  value={participationMode}
-                  onChange={(e) =>
-                    setParticipationMode(e.target.value as ParticipationMode)
-                  }
-                  className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F2942]"
-                >
-                  <option value="onsite">{copy.account.modeOnsite}</option>
-                  <option value="online">{copy.account.modeOnline}</option>
-                  <option value="core_team">BTG Core Team</option>
-                </select>
-              </div>
-
-              {(preferredRole === 'Volunteer Lead' || preferredRole === 'Admin') && (
-                <div className="rounded-xl bg-orange-50/70 border border-orange-200 p-4 space-y-2.5">
-                  <div>
-                    <label
-                      htmlFor="reg-lead-code"
-                      className="block text-xs font-semibold text-[#0F2942] mb-1"
-                    >
-                      Coordinator / Admin Access Code
-                    </label>
-                    {preferredRole === 'Admin' && (
-                      <p className="text-xs text-slate-700 leading-relaxed mb-2">
-                        {lang === 'lo'
-                          ? 'ການລົງທະບຽນ Admin ຕ້ອງໃຫ້ຂໍ້ມູນທັງ 3 ຢ່າງກົງກັນ: ໜ້າທີ່ທີ່ສົນໃຈ (Admin), ຮູບແບບການເປັນອາສາ (BTG Core Team), ແລະ Coordinator / Admin Access Code. ຖ້າບໍ່ກົງກັນ 3 ຄັ້ງ, ລະບົບຈະສົ່ງແຈ້ງເຕືອນຫາ Main Admin (Mailo).'
-                          : 'Admin registration requires all 3 to match: Preferred Role (Admin), Participation Mode (BTG Core Team), and your Coordinator / Admin Access Code. After 3 mismatched attempts, a security notification is sent to Main Admin (Mailo).'}
-                      </p>
-                    )}
-                    {preferredRole === 'Volunteer Lead' && (
-                      <p className="text-xs text-slate-700 leading-relaxed mb-2">
-                        {lang === 'lo'
-                          ? 'ການລົງທະບຽນ Volunteer Leader ຕ້ອງໃຫ້ Admin ສ້າງລະຫັດສ່ວນບຸກຄົນໃຫ້ທ່ານໃນເວັບໄຊກ່ອນ. ຂໍ້ມູນທັງ 4 ຢ່າງຕ້ອງກົງກັນ: ຊື່ ແລະ ນາມສະກຸນ, ເບີໂທ, ໜ້າທີ່ທີ່ສົນໃຈ (Volunteer Lead), ແລະ Coordinator / Admin Access Code ຂອງທ່ານ.'
-                          : 'Volunteer Leader registration requires an Admin to authorize your individual Coordinator / Admin Access Code on the website first. All 4 must match: Full Name, Phone Number, Preferred Role (Volunteer Lead), and your individual Access Code.'}
-                      </p>
-                    )}
-                    <input
-                      id="reg-lead-code"
-                      type="password"
-                      required
-                      minLength={4}
-                      value={leadAccessCode}
-                      onChange={(e) => setLeadAccessCode(e.target.value)}
-                      placeholder="Enter Coordinator / Admin Access Code"
-                      className="w-full min-h-[42px] rounded-lg border border-orange-300 bg-white px-3 py-2 text-sm text-[#0F2942]"
-                    />
-                  </div>
-                  <div className="rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-950">
-                    {lang === 'lo' ? (
-                      <span>
-                        <strong>ໝາຍເຫດ:</strong> ກະລຸນາຈື່ ແລະ ບັນທຶກ{' '}
-                        <span className="font-semibold">
-                          Coordinator / Admin Access Code
-                        </span>{' '}
-                        ຂອງທ່ານໄວ້ ເພາະຈະຕ້ອງໃຊ້ເວລາທ່ານລືມລະຫັດຜ່ານ.
-                      </span>
-                    ) : (
-                      <span>
-                        <strong>Remember / Note:</strong> Please save your{' '}
-                        <span className="font-semibold">
-                          Coordinator / Admin Access Code
-                        </span>{' '}
-                        because it will be required if you ever forget your
-                        password.
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="min-h-[46px] w-full rounded-xl bg-orange-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-800 disabled:opacity-60"
-              >
-                {busy ? 'Creating profile...' : copy.account.registerBtn}
-              </button>
-            </form>
-          )}
-        </div>
-
-        {/* Helpful Info & Public Certificate Lookup */}
-        <div className="lg:col-span-5 space-y-6">
-          <aside className="rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
-            <div>
-              <h2 className="text-base font-bold text-[#0F2942]">
-                {lang === 'lo'
-                  ? 'ເປັນຫຍັງຈຶ່ງຕ້ອງລົງທະບຽນກ່ອນເຂົ້າຮ່ວມວຽກແຕ່ລະຮອບ?'
-                  : 'Why Register Before Joining Shifts?'}
-              </h2>
-              {lang === 'en' && (
-                <p className="mt-0.5 text-xs font-semibold text-orange-700">
-                  ເປັນຫຍັງຈຶ່ງຕ້ອງລົງທະບຽນກ່ອນເຂົ້າຮ່ວມວຽກແຕ່ລະຮອບ?
-                </p>
-              )}
-            </div>
-            <ul className="space-y-3 text-sm text-slate-600">
-              <li className="flex items-start gap-2.5">
-                <UserCheck className="h-4 w-4 text-orange-600 shrink-0 mt-1" />
-                <span className="space-y-1">
-                  {lang === 'lo' ? (
-                    <span className="block text-[#0F2942]">
-                      ການລົງທະບຽນເຂົ້າຮ່ວມວຽກດ້ວຍການກົດພຽງຄັ້ງດຽວ ຈະບັນທຶກຂໍ້ມູນຂອງທ່ານ ເຊັ່ນ: ຊື່, ເບີໂທລະສັບ, ບົດບາດໜ້າທີ່, ພາສາທີ່ເວົ້າໄດ້, ແລະ ຮູບແບບການເຮັດວຽກ (ຢູ່ສະຖານທີ່ຈິງ ຫຼື ອອນລາຍ) ລົງໃນຕາຕະລາງ.
-                    </span>
-                  ) : (
-                    <>
-                      <span className="block">
-                        One-click shift sign-up records your Name, Phone, Role, Languages, and On-Site / Online mode to the schedule.
-                      </span>
-                      <span className="block text-xs text-slate-500">
-                        ການລົງທະບຽນເຂົ້າຮ່ວມວຽກດ້ວຍການກົດພຽງຄັ້ງດຽວ ຈະບັນທຶກຂໍ້ມູນຂອງທ່ານ ເຊັ່ນ: ຊື່, ເບີໂທລະສັບ, ບົດບາດໜ້າທີ່, ພາສາທີ່ເວົ້າໄດ້, ແລະ ຮູບແບບການເຮັດວຽກ (ຢູ່ສະຖານທີ່ຈິງ ຫຼື ອອນລາຍ) ລົງໃນຕາຕະລາງ.
-                      </span>
-                    </>
-                  )}
-                </span>
-              </li>
-              <li className="flex items-start gap-2.5">
-                <Award className="h-4 w-4 text-orange-600 shrink-0 mt-1" />
-                <span className="space-y-1">
-                  {lang === 'lo' ? (
-                    <span className="block text-[#0F2942]">
-                      ອາສາສະໝັກທີ່ເຂົ້າຮ່ວມເຮັດວຽກຢ່າງໜ້ອຍ 1 ຮອບ (ບໍ່ວ່າຈະເປັນຢູ່ສະຖານທີ່ຈິງ ຫຼື ອອນລາຍ) ຈະໄດ້ຮັບໃບຢັ້ງຢືນຢ່າງເປັນທາງການເມື່ອສິ້ນສຸດໂຄງການ ໂດຍມີຊື່-ນາມສະກຸນຂອງທ່ານລະບຸໄວ້ໃນນັ້ນ.
-                    </span>
-                  ) : (
-                    <>
-                      <span className="block">
-                        Volunteers who complete at least 1 shift (On-Site or Online) receive an official end-of-project Certificate with their full name.
-                      </span>
-                      <span className="block text-xs text-slate-500">
-                        ອາສາສະໝັກທີ່ເຂົ້າຮ່ວມເຮັດວຽກຢ່າງໜ້ອຍ 1 ຮອບ (ບໍ່ວ່າຈະເປັນຢູ່ສະຖານທີ່ຈິງ ຫຼື ອອນລາຍ) ຈະໄດ້ຮັບໃບຢັ້ງຢືນຢ່າງເປັນທາງການເມື່ອສິ້ນສຸດໂຄງການ ໂດຍມີຊື່-ນາມສະກຸນຂອງທ່ານລະບຸໄວ້ໃນນັ້ນ.
-                      </span>
-                    </>
-                  )}
-                </span>
-              </li>
-              <li className="flex items-start gap-2.5">
-                <ShieldCheck className="h-4 w-4 text-orange-600 shrink-0 mt-1" />
-                <span className="space-y-1">
-                  {lang === 'lo' ? (
-                    <span className="block text-[#0F2942]">
-                      ມີກົດລະບຽບການລັອກການລົງທະບຽນລ່ວງໜ້າ 72 ຊົ່ວໂມງ (3 ມື້) ເພື່ອປ້ອງກັນບໍ່ໃຫ້ເກີດສະຖານະການຂາດແຄນອາສາສະໝັກຢ່າງກະທັນຫັນ, ເຊິ່ງອາດສົ່ງຜົນກະທົບຕໍ່ເດັກນ້ອຍທີ່ກຳລັງປິ່ນປົວຢູ່ໃນໂຮງໝໍ.
-                    </span>
-                  ) : (
-                    <>
-                      <span className="block">
-                        Strict 72-hour (3-day) shift lock protects hospitalized children from sudden understaffing.
-                      </span>
-                      <span className="block text-xs text-slate-500">
-                        ມີກົດລະບຽບການລັອກການລົງທະບຽນລ່ວງໜ້າ 72 ຊົ່ວໂມງ (3 ມື້) ເພື່ອປ້ອງກັນບໍ່ໃຫ້ເກີດສະຖານະການຂາດແຄນອາສາສະໝັກຢ່າງກະທັນຫັນ, ເຊິ່ງອາດສົ່ງຜົນກະທົບຕໍ່ເດັກນ້ອຍທີ່ກຳລັງປິ່ນປົວຢູ່ໃນໂຮງໝໍ.
-                      </span>
-                    </>
-                  )}
-                </span>
-              </li>
-              <li className="flex items-start gap-2.5">
-                <MessageCircle className="h-4 w-4 text-orange-600 shrink-0 mt-1" />
-                <span className="space-y-1">
-                  {lang === 'lo' ? (
-                    <span className="block text-[#0F2942]">
-                      ລະບົບຈະສ້າງຂໍ້ຄວາມຢືນຢັນຜ່ານ WhatsApp ໃຫ້ໂດຍອັດຕະໂນມັດ, ເຊິ່ງທ່ານສາມາດນຳໃຊ້ເພື່ອເຂົ້າຮ່ວມກຸ່ມອາສາສະໝັກໂຮງໝໍມະໂຫສົດໄດ້ທັນທີ.
-                    </span>
-                  ) : (
-                    <>
-                      <span className="block">
-                        Generate a pre-filled WhatsApp confirmation message and join the active Mahosot volunteer group immediately.
-                      </span>
-                      <span className="block text-xs text-slate-500">
-                        ລະບົບຈະສ້າງຂໍ້ຄວາມຢືນຢັນຜ່ານ WhatsApp ໃຫ້ໂດຍອັດຕະໂນມັດ, ເຊິ່ງທ່ານສາມາດນຳໃຊ້ເພື່ອເຂົ້າຮ່ວມກຸ່ມອາສາສະໝັກໂຮງໝໍມະໂຫສົດໄດ້ທັນທີ.
-                      </span>
-                    </>
-                  )}
-                </span>
-              </li>
-            </ul>
-          </aside>
-        </div>
-
-        <ConfirmDialog
-          open={confirmStaticAuthResetOpen}
-          title="Reset Browser Accounts & Setup?"
-          description="This clears local accounts and Team Reset codes stored in this browser so you can register again with your Coordinator / Admin Access Code. Your shift schedule will stay intact."
-          confirmLabel="Reset Browser Setup"
-          onConfirm={() => {
-            apiService.resetStaticBrowserAuth();
-            setLeadCodeConfigured(true);
-            setResetCodeConfigured(false);
-            setResetCodeInput('');
-            setLeadAccessCode('');
-            setPassword('');
-            setConfirmStaticAuthResetOpen(false);
-            setErrorMsg(null);
-            setAuthMode('register');
-            setPreferredRole('Admin');
-            setSuccessMsg(
-              'Browser accounts reset. You can now register again with your Coordinator / Admin Access Code below.',
-            );
-          }}
-          onCancel={() => setConfirmStaticAuthResetOpen(false)}
-        />
-      </div>
+      <AccountAuthView
+        lang={lang}
+        appsScriptUrl={appsScriptUrl}
+        leadCodeConfigured={leadCodeConfigured}
+        resetCodeConfigured={resetCodeConfigured}
+        onLeadCodeConfiguredChange={setLeadCodeConfigured}
+        onResetCodeConfiguredChange={setResetCodeConfigured}
+        onAuthSuccess={onAuthSuccess}
+        onDirtyChange={onDirtyChange}
+      />
     );
   }
 
@@ -1843,48 +1278,54 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   return (
     <div className="space-y-6">
       {successMsg && (
-        <div className="rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm text-orange-950 space-y-2">
+        <div className="rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm text-[#111111] space-y-2">
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-orange-700" />
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-[#FB5A0A]" />
             <span>{successMsg}</span>
           </div>
-          {lastShiftAlert && (() => {
-            const { adminLink, leadLinks } =
-              buildShiftLeadAndAdminWhatsAppLinks(
-                lastShiftAlert.shift,
-                getDisplayName(currentUser),
-                lastShiftAlert.action,
-                Boolean(lastShiftAlert.pendingAdminApproval),
-              );
-            return (
-              <div className="flex flex-wrap items-center gap-2 pl-6">
-                <span className="text-xs font-medium text-orange-900">
-                  WhatsApp Alert:
-                </span>
-                <a
-                  href={adminLink.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 rounded-lg bg-orange-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-orange-800"
-                >
-                  <MessageCircle className="h-3.5 w-3.5" />
-                  Notify {adminLink.name}
-                </a>
-                {leadLinks.map((lead) => (
+          {lastShiftAlert &&
+            (() => {
+              const { adminLink, leadLinks } =
+                buildShiftLeadAndAdminWhatsAppLinks(
+                  lastShiftAlert.shift,
+                  getDisplayName(currentUser),
+                  lastShiftAlert.action,
+                  Boolean(lastShiftAlert.pendingAdminApproval),
+                  lang,
+                );
+              return (
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <span className="text-xs font-medium text-[#111111]">
+                    {isLo ? 'ແຈ້ງທາງ WhatsApp:' : 'WhatsApp Alert:'}
+                  </span>
                   <a
-                    key={lead.name}
-                    href={lead.url}
+                    href={adminLink.url}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-lg border border-orange-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#0F2942] hover:bg-orange-100"
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#FB5A0A] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#E04D05]"
                   >
-                    <MessageCircle className="h-3.5 w-3.5 text-orange-700" />
-                    Notify Shift Lead: {lead.name}
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    {isLo
+                      ? `ແຈ້ງ ${adminLink.name}`
+                      : `Notify ${adminLink.name}`}
                   </a>
-                ))}
-              </div>
-            );
-          })()}
+                  {leadLinks.map((lead) => (
+                    <a
+                      key={lead.name}
+                      href={lead.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-orange-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#111111] hover:bg-orange-100"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                      {isLo
+                        ? `ແຈ້ງຜູ້ນຳຮອບ: ${lead.name}`
+                        : `Notify Shift Lead: ${lead.name}`}
+                    </a>
+                  ))}
+                </div>
+              );
+            })()}
         </div>
       )}
       {errorMsg && (
@@ -1901,27 +1342,24 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-xs font-semibold text-orange-700">
-              {currentUser.preferredRole} ·{' '}
-              {currentUser.participationMode === 'online'
-                ? 'Online Volunteer'
-                : currentUser.participationMode === 'core_team'
-                  ? 'BTG Core Team'
-                  : 'On-Site'}{' '}
-              ·{' '}
-              {currentUser.languages}
+            <p className="text-xs font-semibold text-[#FB5A0A]">
+              {getRoleLabel(currentUser.preferredRole, lang)} ·{' '}
+              {getModeLabel(currentUser.participationMode || 'onsite', lang)} ·{' '}
+              {getSpokenLangLabel(currentUser.languages, lang)}
               {currentUser.preferredRole === 'Admin'
-                ? ' · Full Manual Edit Privileges Active'
+                ? isLo
+                  ? ' · ສິດແກ້ໄຂຂໍ້ມູນເຕັມຮູບແບບ'
+                  : ' · Full Manual Edit Privileges Active'
                 : ''}
             </p>
-            <h1 className="mt-1 text-2xl font-bold text-[#0F2942]">
+            <h1 className="mt-1 text-2xl font-bold text-[#111111]">
               {getDisplayName(currentUser)}
             </h1>
             <p className="mt-0.5 text-xs text-slate-500">
-              {lang === 'lo'
-                ? 'ຊື່-ນາມສະກຸນພາສາອັງກິດ (ສຳລັບໃບຢັ້ງຢືນ): '
+              {isLo
+                ? 'ຊື່ ແລະ ນາມສະກຸນພາສາອັງກິດ (ສຳລັບໃບຢັ້ງຢືນ): '
                 : 'English Full Name (Certificate): '}
-              <span className="font-semibold text-[#0F2942]">
+              <span className="font-semibold text-[#111111]">
                 {currentUser.fullName}
               </span>
             </p>
@@ -1937,10 +1375,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 getDisplayName(currentUser),
                 currentUser.phone,
                 myShifts,
+                lang,
               )}
               target="_blank"
               rel="noreferrer"
-              className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-orange-700 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-800 whitespace-nowrap shrink-0"
+              className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05] whitespace-nowrap shrink-0"
             >
               <MessageCircle className="h-4 w-4" />
               {copy.account.sendWaConfirm}
@@ -1952,7 +1391,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 setEditingProfile((v) => !v);
                 setChangingPassword(false);
               }}
-              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#0F2942] hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               <Edit3 className="h-3.5 w-3.5" />
               {copy.account.editProfile}
@@ -1964,7 +1403,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 setChangingPassword((v) => !v);
                 setEditingProfile(false);
               }}
-              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#0F2942] hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               <KeyRound className="h-3.5 w-3.5" />
               {copy.account.changePassword}
@@ -1987,7 +1426,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             className="mt-6 pt-5 border-t border-slate-100 grid gap-4 sm:grid-cols-2"
           >
             <div>
-              <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+              <label className="block text-xs font-semibold text-[#111111] mb-1">
                 {copy.account.fullNameLabel}
               </label>
               <input
@@ -1995,25 +1434,25 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 required
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#111111]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+              <label className="block text-xs font-semibold text-[#111111] mb-1">
                 {copy.account.nicknameLabel}
               </label>
               <input
                 type="text"
                 value={editNickname}
                 onChange={(e) => setEditNickname(e.target.value)}
-                placeholder="e.g. Som"
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                placeholder={isLo ? 'ຕົວຢ່າງ: Som' : 'e.g. Som'}
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#111111]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+              <label className="block text-xs font-semibold text-[#111111] mb-1">
                 {copy.account.phoneLabel}
               </label>
               <input
@@ -2021,69 +1460,83 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 required
                 value={editPhone}
                 onChange={(e) => setEditPhone(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-tabular"
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-tabular text-[#111111]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+              <label className="block text-xs font-semibold text-[#111111] mb-1">
                 {copy.account.emailLabel}
               </label>
               <input
                 type="email"
                 value={editEmail}
                 onChange={(e) => setEditEmail(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#111111]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+              <label className="block text-xs font-semibold text-[#111111] mb-1">
                 {copy.account.languagesLabel}
               </label>
               <select
                 value={editLang}
                 onChange={(e) => setEditLang(e.target.value as SpokenLanguages)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#111111]"
               >
-                <option value="LA">LA</option>
-                <option value="EN">EN</option>
-                <option value="LA+EN">LA+EN</option>
+                <option value="LA">{getSpokenLangLabel('LA', lang)}</option>
+                <option value="EN">{getSpokenLangLabel('EN', lang)}</option>
+                <option value="LA+EN">
+                  {getSpokenLangLabel('LA+EN', lang)}
+                </option>
               </select>
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+              <label className="block text-xs font-semibold text-[#111111] mb-1">
                 {copy.account.roleLabel}
               </label>
               <select
                 value={editRole}
                 onChange={(e) => setEditRole(e.target.value as VolunteerRole)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#111111]"
               >
-                <option value="Volunteer">Volunteer</option>
-                <option value="Registration/Translation">
-                  Registration/Translation
+                <option value="Volunteer">
+                  {getRoleLabel('Volunteer', lang)}
                 </option>
-                <option value="Donation">Donation</option>
-                <option value="Fundraising">Fundraising</option>
-                <option value="Volunteer Lead">Volunteer Lead</option>
-                <option value="Admin">Admin</option>
+                <option value="Registration/Translation">
+                  {getRoleLabel('Registration/Translation', lang)}
+                </option>
+                <option value="Donation">
+                  {getRoleLabel('Donation', lang)}
+                </option>
+                <option value="Fundraising">
+                  {getRoleLabel('Fundraising', lang)}
+                </option>
+                <option value="Volunteer Lead">
+                  {getRoleLabel('Volunteer Lead', lang)}
+                </option>
+                <option value="Admin">{getRoleLabel('Admin', lang)}</option>
               </select>
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+              <label className="block text-xs font-semibold text-[#111111] mb-1">
                 {copy.account.modeLabel}
               </label>
               <select
                 value={editMode}
-                onChange={(e) => setEditMode(e.target.value as ParticipationMode)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                onChange={(e) =>
+                  setEditMode(e.target.value as ParticipationMode)
+                }
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#111111]"
               >
                 <option value="onsite">{copy.account.modeOnsite}</option>
                 <option value="online">{copy.account.modeOnline}</option>
-                <option value="core_team">BTG Core Team</option>
+                <option value="core_team">
+                  {getModeLabel('core_team', lang)}
+                </option>
               </select>
             </div>
 
@@ -2091,21 +1544,23 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               !isLead && (
                 <div className="sm:col-span-2 rounded-xl bg-orange-50/70 border border-orange-200 p-4 space-y-2">
                   <div>
-                    <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                      Coordinator / Admin Access Code
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {isLo
+                        ? 'ລະຫັດຜູ້ປະສານງານ / ຜູ້ດູແລລະບົບ'
+                        : 'Coordinator / Admin Access Code'}
                     </label>
                     {editRole === 'Admin' && (
                       <p className="text-xs text-slate-700 leading-relaxed mb-2">
-                        {lang === 'lo'
-                          ? 'ການປ່ຽນເປັນ Admin ຕ້ອງໃຫ້ຂໍ້ມູນທັງ 3 ຢ່າງກົງກັນ: ໜ້າທີ່ທີ່ສົນໃຈ (Admin), ຮູບແບບການເປັນອາສາ (BTG Core Team), ແລະ Coordinator / Admin Access Code. ຖ້າບໍ່ກົງກັນ 3 ຄັ້ງ, ລະບົບຈະແຈ້ງເຕືອນ Main Admin (Mailo).'
-                          : 'Upgrading to Admin requires all 3 to match: Preferred Role (Admin), Participation Mode (BTG Core Team), and the Coordinator / Admin Access Code. After 3 mismatched attempts, Main Admin (Mailo) is notified.'}
+                        {isLo
+                          ? 'ການປ່ຽນເປັນຜູ້ດູແລລະບົບຕ້ອງໃຫ້ຂໍ້ມູນທັງ 3 ຢ່າງກົງກັນ: ໜ້າທີ່ (ຜູ້ດູແລລະບົບ), ຮູບແບບການເຂົ້າຮ່ວມ (ທີມຫຼັກ BtG), ແລະ ລະຫັດຜູ້ປະສານງານ.'
+                          : 'Upgrading to Admin requires all 3 to match: Preferred Role (Admin), Participation Mode (BTG Core Team), and the Coordinator / Admin Access Code.'}
                       </p>
                     )}
                     {editRole === 'Volunteer Lead' && (
                       <p className="text-xs text-slate-700 leading-relaxed mb-2">
-                        {lang === 'lo'
-                          ? 'ການປ່ຽນເປັນ Volunteer Leader ຕ້ອງໃຫ້ Admin ສ້າງລະຫັດສ່ວນບຸກຄົນໃຫ້ທ່ານກ່ອນ. ຂໍ້ມູນທັງ 4 ຢ່າງຕ້ອງກົງກັນ: ຊື່ ແລະ ນາມສະກຸນ, ເບີໂທ, ໜ້າທີ່ (Volunteer Lead), ແລະ Coordinator / Admin Access Code.'
-                          : 'Upgrading to Volunteer Leader requires an Admin-issued individual code matching all 4: Full Name, Phone Number, Preferred Role (Volunteer Lead), and your Coordinator / Admin Access Code.'}
+                        {isLo
+                          ? 'ການປ່ຽນເປັນຜູ້ນຳອາສາຕ້ອງໃຫ້ຜູ້ດູແລລະບົບສ້າງລະຫັດສ່ວນບຸກຄົນໃຫ້ທ່ານກ່ອນ ໂດຍຂໍ້ມູນທັງ 4 ຢ່າງຕ້ອງກົງກັນ.'
+                          : 'Upgrading to Volunteer Leader requires an Admin-issued individual code matching all 4: Full Name, Phone Number, Preferred Role (Volunteer Lead), and your Access Code.'}
                       </p>
                     )}
                     <input
@@ -2113,15 +1568,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       required
                       value={editLeadCode}
                       onChange={(e) => setEditLeadCode(e.target.value)}
-                      placeholder="Enter Coordinator / Admin Access Code"
-                      className="w-full min-h-[42px] rounded-lg border border-orange-300 bg-white px-3 py-2 text-sm text-[#0F2942]"
+                      placeholder={
+                        isLo
+                          ? 'ປ້ອນລະຫັດຜູ້ປະສານງານ / ຜູ້ດູແລລະບົບ'
+                          : 'Enter Coordinator / Admin Access Code'
+                      }
+                      className="w-full min-h-[42px] rounded-lg border border-orange-300 bg-white px-3 py-2 text-sm text-[#111111]"
                     />
                   </div>
-                  <p className="text-xs text-amber-900">
-                    {lang === 'lo'
-                      ? 'ໝາຍເຫດ: ກະລຸນາຈື່ ແລະ ບັນທຶກ Coordinator / Admin Access Code ໄວ້ ເພາະຈະຕ້ອງໃຊ້ເວລາທ່ານລືມລະຫັດຜ່ານ.'
-                      : 'Remember / Note: Save your Coordinator / Admin Access Code — it will be used if you ever forget your password.'}
-                  </p>
                 </div>
               )}
 
@@ -2129,14 +1583,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               <button
                 type="button"
                 onClick={() => setEditingProfile(false)}
-                className="min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
+                className="min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                Cancel
+                {copy.common.cancel}
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="min-h-[40px] rounded-lg bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white"
+                className="min-h-[40px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05] disabled:opacity-50"
               >
                 {copy.account.saveProfile}
               </button>
@@ -2150,20 +1604,26 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             className="mt-6 pt-5 border-t border-slate-100 grid gap-4 sm:grid-cols-3"
           >
             <div>
-              <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                Current Password (if set)
+              <label className="block text-xs font-semibold text-[#111111] mb-1">
+                {isLo
+                  ? 'ລະຫັດຜ່ານປັດຈຸບັນ (ຖ້າມີ)'
+                  : 'Current Password (if set)'}
               </label>
               <input
                 type="password"
                 value={currentPasswordInput}
                 onChange={(e) => setCurrentPasswordInput(e.target.value)}
-                placeholder="Enter current password"
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                placeholder={
+                  isLo ? 'ປ້ອນລະຫັດຜ່ານປັດຈຸບັນ' : 'Enter current password'
+                }
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#111111]"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                New Password (min 4 chars)
+              <label className="block text-xs font-semibold text-[#111111] mb-1">
+                {isLo
+                  ? 'ລະຫັດຜ່ານໃໝ່ (ຢ່າງໜ້ອຍ 4 ຕົວ)'
+                  : 'New Password (min 4 chars)'}
               </label>
               <input
                 type="password"
@@ -2171,12 +1631,12 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 minLength={4}
                 value={newPasswordInput}
                 onChange={(e) => setNewPasswordInput(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#111111]"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                Confirm New Password
+              <label className="block text-xs font-semibold text-[#111111] mb-1">
+                {isLo ? 'ຢືນຢັນລະຫັດຜ່ານໃໝ່' : 'Confirm New Password'}
               </label>
               <input
                 type="password"
@@ -2184,37 +1644,115 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 minLength={4}
                 value={confirmNewPasswordInput}
                 onChange={(e) => setConfirmNewPasswordInput(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#111111]"
               />
             </div>
             <div className="sm:col-span-3 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setChangingPassword(false)}
-                className="min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
+                className="min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                Cancel
+                {copy.common.cancel}
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="min-h-[40px] rounded-lg bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                className="min-h-[40px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05] disabled:opacity-50"
               >
-                {busy ? 'Saving...' : 'Update Password'}
+                {busy
+                  ? isLo
+                    ? 'ກຳລັງບັນທຶກ...'
+                    : 'Saving...'
+                  : isLo
+                    ? 'ອັບເດດລະຫັດຜ່ານ'
+                    : 'Update Password'}
               </button>
             </div>
           </form>
         )}
       </section>
 
+      {/* Multi-Year Participation History Card */}
+      {yearlyHistory.length > 0 && (
+        <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <History className="h-5 w-5 text-[#FB5A0A]" />
+              <div>
+                <h2 className="text-base font-bold text-[#111111]">
+                  {copy.account.historyTitle}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {isLo
+                    ? 'ສະຫຼຸບການເຂົ້າຮ່ວມຮອບອາສາແຍກຕາມປີ ແລະ ຮອບໂຄງການ (ກົດປີເພື່ອກັ່ນຕອງຮອບອາສາຂອງຂ້ອຍ).'
+                    : 'Your verified shift totals across every program year and cycle (click a year to filter your shifts below).'}
+                </p>
+              </div>
+            </div>
+            {myYearFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setMyYearFilter('all')}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-[#111111] hover:bg-slate-50"
+              >
+                {copy.common.allYears}
+              </button>
+            )}
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {yearlyHistory.map((item) => {
+              const active = myYearFilter === item.year;
+              return (
+                <button
+                  key={item.year}
+                  type="button"
+                  onClick={() =>
+                    setMyYearFilter(active ? 'all' : item.year)
+                  }
+                  className={`text-left rounded-xl border p-4 transition-colors ${
+                    active
+                      ? 'border-[#FB5A0A] bg-orange-50/70'
+                      : 'border-slate-200 bg-[#FCFCFA] hover:border-orange-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono-tabular text-base font-bold text-[#111111]">
+                      {item.year}
+                    </span>
+                    <span className="rounded bg-white border border-slate-200 px-2 py-0.5 font-mono-tabular text-[11px] font-semibold text-[#111111]">
+                      {item.completed}/{item.total}{' '}
+                      {isLo ? 'ສຳເລັດ' : 'done'}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs text-slate-600">
+                    {isLo
+                      ? `${item.onsite} ລົງພື້ນທີ່ · ${item.online} ອອນລາຍ`
+                      : `${item.onsite} On-Site · ${item.online} Online`}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500 truncate">
+                    {item.cycles
+                      .map((c) => formatCycleLabel(c, lang))
+                      .join(' · ')}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {isLead && inspectedProfile && (
-        <section className="rounded-2xl bg-white border-2 border-orange-300 p-6 space-y-4 shadow-sm">
+        <section className="rounded-2xl bg-white border-2 border-[#FB5A0A]/60 p-6 space-y-4 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-orange-700">
-                Profile &amp; Shift Recheck (Before Verify &amp; Unlock)
+              <p className="text-xs font-bold uppercase tracking-wider text-[#FB5A0A]">
+                {isLo
+                  ? 'ກວດສອບຂໍ້ມູນ ແລະ ຮອບອາສາ (ກ່ອນຢືນຢັນໃບຢັ້ງຢືນ)'
+                  : 'Profile & Shift Recheck (Before Verify & Unlock)'}
               </p>
-              <h2 className="mt-1 text-xl font-bold text-[#0F2942]">
+              <h2 className="mt-1 text-xl font-bold text-[#111111]">
                 {inspectedProfile.profile?.nickname?.trim()
                   ? `${inspectedProfile.profile.nickname} (${inspectedProfile.profile.fullName})`
                   : inspectedProfile.profile?.fullName ||
@@ -2222,8 +1760,12 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
                 {inspectedProfile.profile
-                  ? 'Registered Volunteer Account Matched'
-                  : 'Shift / Roster Participant Record'}
+                  ? isLo
+                    ? 'ກົງກັບບັນຊີອາສາສະໝັກທີ່ລົງທະບຽນແລ້ວ'
+                    : 'Registered Volunteer Account Matched'
+                  : isLo
+                    ? 'ບັນທຶກຈາກລາຍຊື່ໃນຕາຕະລາງ'
+                    : 'Shift / Roster Participant Record'}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -2239,24 +1781,33 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                Back to Certificate &amp; Verify &amp; Unlock
+                {isLo
+                  ? 'ກັບໄປໜ້າໃບຢັ້ງຢືນ ແລະ ຢືນຢັນ'
+                  : 'Back to Certificate & Verify'}
               </button>
               <button
                 type="button"
                 onClick={() => setInspectedProfile(null)}
                 className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                Close
+                {copy.common.close}
               </button>
             </div>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 rounded-xl border border-slate-200 bg-[#FCFCFA] p-4 text-xs">
             <div>
               <span className="block text-[11px] text-slate-500">
-                English Full Name (Certificate){inspectedProfile.profile?.nickname ? ' · Nickname' : ''}
+                {isLo
+                  ? 'ຊື່ ແລະ ນາມສະກຸນພາສາອັງກິດ'
+                  : 'English Full Name (Certificate)'}
+                {inspectedProfile.profile?.nickname
+                  ? isLo
+                    ? ' · ຊື່ຫຼິ້ນ'
+                    : ' · Nickname'
+                  : ''}
               </span>
-              <span className="font-semibold text-[#0F2942]">
+              <span className="font-semibold text-[#111111]">
                 {inspectedProfile.profile?.fullName ||
                   inspectedProfile.summary.fullName}
                 {inspectedProfile.profile?.nickname
@@ -2266,51 +1817,59 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             </div>
             <div>
               <span className="block text-[11px] text-slate-500">
-                Phone / WhatsApp
+                {copy.account.phoneLabel}
               </span>
-              <span className="font-mono-tabular font-semibold text-[#0F2942]">
+              <span className="font-mono-tabular font-semibold text-[#111111]">
                 {inspectedProfile.profile?.phone ||
                   inspectedProfile.summary.phones?.join(', ') ||
-                  'Not listed'}
-              </span>
-            </div>
-            <div>
-              <span className="block text-[11px] text-slate-500">Email</span>
-              <span className="font-semibold text-[#0F2942]">
-                {inspectedProfile.profile?.email ||
-                  inspectedProfile.summary.emails?.join(', ') ||
-                  'Not listed'}
+                  (isLo ? 'ບໍ່ໄດ້ລະບຸ' : 'Not listed')}
               </span>
             </div>
             <div>
               <span className="block text-[11px] text-slate-500">
-                Role, Mode &amp; Languages
+                {isLo ? 'ອີເມວ' : 'Email'}
               </span>
-              <span className="font-semibold text-[#0F2942]">
-                {inspectedProfile.profile?.preferredRole ||
-                  inspectedProfile.summary.roles.join(', ') ||
-                  'Volunteer'}{' '}
+              <span className="font-semibold text-[#111111]">
+                {inspectedProfile.profile?.email ||
+                  inspectedProfile.summary.emails?.join(', ') ||
+                  (isLo ? 'ບໍ່ໄດ້ລະບຸ' : 'Not listed')}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[11px] text-slate-500">
+                {isLo
+                  ? 'ໜ້າທີ່, ຮູບແບບ ແລະ ພາສາ'
+                  : 'Role, Mode & Languages'}
+              </span>
+              <span className="font-semibold text-[#111111]">
+                {getRoleLabel(
+                  inspectedProfile.profile?.preferredRole ||
+                    inspectedProfile.summary.roles[0] ||
+                    'Volunteer',
+                  lang,
+                )}{' '}
                 ·{' '}
-                {(inspectedProfile.profile?.participationMode ||
-                  inspectedProfile.summary.participationTypes[0]) === 'online'
-                  ? 'Online Volunteer'
-                  : (inspectedProfile.profile?.participationMode ||
-                        inspectedProfile.summary.participationTypes[0]) ===
-                      'core_team'
-                    ? 'BTG Core Team'
-                    : 'On-Site'}{' '}
+                {getModeLabel(
+                  inspectedProfile.profile?.participationMode ||
+                    inspectedProfile.summary.participationTypes[0] ||
+                    'onsite',
+                  lang,
+                )}{' '}
                 ·{' '}
-                {inspectedProfile.profile?.languages ||
-                  inspectedProfile.summary.languages}
+                {getSpokenLangLabel(
+                  inspectedProfile.profile?.languages ||
+                    inspectedProfile.summary.languages,
+                  lang,
+                )}
               </span>
             </div>
           </div>
 
           <div className="space-y-2">
-            <h3 className="text-xs font-bold text-[#0F2942]">
-              Recorded Shifts for{' '}
-              {inspectedProfile.profile?.fullName ||
-                inspectedProfile.summary.fullName}
+            <h3 className="text-xs font-bold text-[#111111]">
+              {isLo
+                ? `ຮອບອາສາທີ່ບັນທຶກໄວ້ຂອງ ${inspectedProfile.profile?.fullName || inspectedProfile.summary.fullName}`
+                : `Recorded Shifts for ${inspectedProfile.profile?.fullName || inspectedProfile.summary.fullName}`}
             </h3>
             {(() => {
               const targetKey = inspectedProfile.summary.key;
@@ -2332,8 +1891,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               if (matchedShifts.length === 0) {
                 return (
                   <p className="text-xs text-slate-500">
-                    No shift slots recorded (manual or external donor/fundraiser
-                    entry).
+                    {isLo
+                      ? 'ບໍ່ມີບັນທຶກຮອບອາສາ (ລາຍການຜູ້ບໍລິຈາກ ຫຼື ລະດົມທຶນພາຍນອກ).'
+                      : 'No shift slots recorded (manual or external donor/fundraiser entry).'}
                   </p>
                 );
               }
@@ -2348,7 +1908,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         (targetPhoneDigits.length >= 7 &&
                           item.phone.replace(/\D/g, '') === targetPhoneDigits),
                     );
-                    const effectiveStatus =
+                    const effectiveStatus: ShiftStatus =
                       p?.status === 'Complete' ||
                       (s.status === 'Complete' && p?.status !== 'Not show up')
                         ? 'Complete'
@@ -2359,17 +1919,17 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
                       >
                         <div>
-                          <span className="font-mono-tabular font-semibold text-[#0F2942]">
+                          <span className="font-mono-tabular font-semibold text-[#111111]">
                             {s.date} ({s.timeRange})
                           </span>
                           <span className="mx-2 text-slate-300">·</span>
                           <span className="font-medium text-slate-700">
-                            {s.activities.join(', ')}
+                            {getShiftActivitiesText(s, lang)}
                           </span>
                         </div>
                         <div className="flex items-center gap-2 text-[11px]">
                           <span className="text-slate-500">
-                            {p?.role || 'Volunteer'}
+                            {getRoleLabel(p?.role || 'Volunteer', lang)}
                           </span>
                           <span
                             className={`rounded-full px-2 py-0.5 font-semibold ${
@@ -2380,7 +1940,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                                   : 'bg-amber-50 text-amber-800'
                             }`}
                           >
-                            {effectiveStatus}
+                            {getStatusLabel(effectiveStatus, lang)}
                           </span>
                         </div>
                       </div>
@@ -2393,24 +1953,25 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         </section>
       )}
 
+      {/* Admin Only: Authorized Volunteer Leaders & Individual Access Codes */}
       {currentUser.preferredRole === 'Admin' && (
         <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-[#0F2942] flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-orange-700" />
-                {lang === 'lo'
-                  ? 'ອະນຸມັດ Volunteer Leaders & ລະຫັດສ່ວນບຸກຄົນ (Admin ເທົ່ານັ້ນ)'
+              <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-[#FB5A0A]" />
+                {isLo
+                  ? 'ອະນຸມັດຜູ້ນຳອາສາ ແລະ ລະຫັດສ່ວນບຸກຄົນ (ສະເພາະຜູ້ດູແລລະບົບ)'
                   : 'Authorized Volunteer Leaders & Individual Access Codes (Admin Only)'}
               </h2>
               <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                {lang === 'lo'
-                  ? 'Admin ຕ້ອງສ້າງ ຊື່ ແລະ ນາມສະກຸນ, ເບີໂທ ແລະ Coordinator / Admin Access Code ສ່ວນບຸກຄົນໃຫ້ Volunteer Leader ແຕ່ລະຄົນທີ່ນີ້ກ່ອນ. ຂໍ້ມູນທັງ 4 ຢ່າງ (ຊື່ ແລະ ນາມສະກຸນ, ເບີໂທ, Volunteer Lead, ແລະ ລະຫັດ) ຕ້ອງກົງກັນເວລາລົງທະບຽນ ຫຼື ຕັ້ງລະຫັດຜ່ານໃໝ່.'
+                {isLo
+                  ? 'ຜູ້ດູແລລະບົບຕ້ອງສ້າງຊື່ ແລະ ນາມສະກຸນ, ເບີໂທ ແລະ ລະຫັດສ່ວນບຸກຄົນໃຫ້ຜູ້ນຳອາສາແຕ່ລະຄົນທີ່ນີ້ກ່ອນ. ຂໍ້ມູນທັງ 4 ຢ່າງຕ້ອງກົງກັນເວລາລົງທະບຽນ ຫຼື ຕັ້ງລະຫັດຜ່ານໃໝ່.'
                   : 'Create each new Volunteer Leader’s Full Name, Phone Number, and individual Coordinator / Admin Access Code here first. All 4 (Full Name, Phone Number, Volunteer Lead role, and individual code) must match when they register or reset their password.'}
               </p>
             </div>
-            <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-[#0F2942]">
-              {leadGrants.length} Authorized
+            <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-[#FCFCFA] px-3 py-1 text-xs font-semibold text-[#111111]">
+              {leadGrants.length} {isLo ? 'ຄົນທີ່ອະນຸມັດແລ້ວ' : 'Authorized'}
             </span>
           </div>
 
@@ -2421,9 +1982,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             <div>
               <label
                 htmlFor="lead-grant-name"
-                className="block text-[11px] font-semibold text-[#0F2942] mb-1"
+                className="block text-[11px] font-semibold text-[#111111] mb-1"
               >
-                Full Name (ຊື່ ແລະ ນາມສະກຸນ)
+                {isLo ? 'ຊື່ ແລະ ນາມສະກຸນ' : 'Full Name'}
               </label>
               <input
                 id="lead-grant-name"
@@ -2432,16 +1993,18 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 minLength={2}
                 value={leadGrantName}
                 onChange={(e) => setLeadGrantName(e.target.value)}
-                placeholder="e.g. Mailo Khamsay"
-                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F2942]"
+                placeholder={
+                  isLo ? 'ຕົວຢ່າງ: Mailo Khamsay' : 'e.g. Mailo Khamsay'
+                }
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
               />
             </div>
             <div>
               <label
                 htmlFor="lead-grant-phone"
-                className="block text-[11px] font-semibold text-[#0F2942] mb-1"
+                className="block text-[11px] font-semibold text-[#111111] mb-1"
               >
-                Phone Number (ເບີໂທ)
+                {isLo ? 'ເບີໂທ' : 'Phone Number'}
               </label>
               <input
                 id="lead-grant-phone"
@@ -2450,16 +2013,20 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 minLength={7}
                 value={leadGrantPhone}
                 onChange={(e) => setLeadGrantPhone(e.target.value)}
-                placeholder="e.g. 02098007890"
-                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F2942]"
+                placeholder={
+                  isLo ? 'ຕົວຢ່າງ: 02098007890' : 'e.g. 02098007890'
+                }
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
               />
             </div>
             <div>
               <label
                 htmlFor="lead-grant-code"
-                className="block text-[11px] font-semibold text-[#0F2942] mb-1"
+                className="block text-[11px] font-semibold text-[#111111] mb-1"
               >
-                Individual Access Code (min 4 chars)
+                {isLo
+                  ? 'ລະຫັດສ່ວນບຸກຄົນ (ຢ່າງໜ້ອຍ 4 ຕົວ)'
+                  : 'Individual Access Code (min 4 chars)'}
               </label>
               <input
                 id="lead-grant-code"
@@ -2468,8 +2035,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 minLength={4}
                 value={leadGrantCode}
                 onChange={(e) => setLeadGrantCode(e.target.value)}
-                placeholder="e.g. Mailo_007"
-                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F2942]"
+                placeholder={isLo ? 'ຕົວຢ່າງ: Mailo_007' : 'e.g. Mailo_007'}
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
               />
             </div>
             <div className="flex items-center gap-2">
@@ -2481,10 +2048,16 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   leadGrantPhone.trim().length < 7 ||
                   leadGrantCode.trim().length < 4
                 }
-                className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-orange-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-orange-800 disabled:opacity-50"
+                className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#FB5A0A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#E04D05] disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5" />
-                {editingGrantId ? 'Save Updated Leader' : 'Authorize Volunteer Leader'}
+                {editingGrantId
+                  ? isLo
+                    ? 'ບັນທຶກການແກ້ໄຂ'
+                    : 'Save Updated Leader'
+                  : isLo
+                    ? 'ອະນຸມັດຜູ້ນຳອາສາ'
+                    : 'Authorize Volunteer Leader'}
               </button>
               {editingGrantId && (
                 <button
@@ -2497,7 +2070,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   }}
                   className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
                 >
-                  Cancel
+                  {copy.common.cancel}
                 </button>
               )}
             </div>
@@ -2505,26 +2078,36 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
           {leadGrants.length === 0 ? (
             <p className="text-xs text-slate-500">
-              {lang === 'lo'
-                ? 'ຍັງບໍ່ມີລາຍຊື່ Volunteer Leader ທີ່ໄດ້ຮັບອະນຸມັດ. ກະລຸນາເພີ່ມຊື່, ເບີໂທ, ແລະ ລະຫັດສ່ວນບຸກຄົນດ້ານເທິງກ່ອນ.'
+              {isLo
+                ? 'ຍັງບໍ່ມີລາຍຊື່ຜູ້ນຳອາສາທີ່ໄດ້ຮັບອະນຸມັດ. ກະລຸນາເພີ່ມຊື່, ເບີໂທ ແລະ ລະຫັດສ່ວນບຸກຄົນດ້ານເທິງກ່ອນ.'
                 : 'No Volunteer Leaders authorized yet. Add their Full Name, Phone Number, and individual Access Code above before they register.'}
             </p>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-slate-200">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                    <th className="px-3 py-2">Full Name (ຊື່ ແລະ ນາມສະກຸນ)</th>
-                    <th className="px-3 py-2">Phone Number</th>
-                    <th className="px-3 py-2">Status</th>
-                    <th className="px-3 py-2">Created / Updated</th>
-                    <th className="px-3 py-2 text-right">Actions</th>
+                  <tr className="border-b border-slate-200 bg-[#FCFCFA] font-semibold text-slate-600">
+                    <th className="px-3 py-2">
+                      {isLo ? 'ຊື່ ແລະ ນາມສະກຸນ' : 'Full Name'}
+                    </th>
+                    <th className="px-3 py-2">
+                      {isLo ? 'ເບີໂທ' : 'Phone Number'}
+                    </th>
+                    <th className="px-3 py-2">
+                      {isLo ? 'ສະຖານະ' : 'Status'}
+                    </th>
+                    <th className="px-3 py-2">
+                      {isLo ? 'ສ້າງ / ອັບເດດ' : 'Created / Updated'}
+                    </th>
+                    <th className="px-3 py-2 text-right">
+                      {isLo ? 'ຈັດການ' : 'Actions'}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {leadGrants.map((grant) => (
                     <tr key={grant.id}>
-                      <td className="px-3 py-2 font-semibold text-[#0F2942]">
+                      <td className="px-3 py-2 font-semibold text-[#111111]">
                         {grant.fullName}
                       </td>
                       <td className="px-3 py-2 font-mono-tabular text-slate-700">
@@ -2534,17 +2117,23 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         {grant.registeredUserId ? (
                           <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
                             <CheckCircle2 className="h-3 w-3" />
-                            Registered
+                            {isLo ? 'ລົງທະບຽນແລ້ວ' : 'Registered'}
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
-                            Awaiting Registration
+                            {isLo ? 'ລໍຖ້າລົງທະບຽນ' : 'Awaiting Registration'}
                           </span>
                         )}
                       </td>
                       <td className="px-3 py-2 text-slate-500">
-                        {new Date(grant.updatedAt || grant.createdAt).toLocaleDateString()}{' '}
-                        · by {grant.createdBy}
+                        {formatDateWithYear(
+                          new Date(grant.updatedAt || grant.createdAt)
+                            .toISOString()
+                            .slice(0, 10),
+                          lang,
+                        )}{' '}
+                        · {isLo ? 'ໂດຍ ' : 'by '}
+                        {grant.createdBy}
                       </td>
                       <td className="px-3 py-2 text-right">
                         <div className="inline-flex items-center gap-1.5">
@@ -2556,10 +2145,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                               setLeadGrantPhone(grant.phone);
                               setLeadGrantCode('');
                             }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F2942] hover:bg-slate-50"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111111] hover:bg-slate-50"
                           >
                             <KeyRound className="h-3 w-3" />
-                            Update Code
+                            {isLo ? 'ປ່ຽນລະຫັດ' : 'Update Code'}
                           </button>
                           <button
                             type="button"
@@ -2567,7 +2156,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                             className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
                           >
                             <Trash2 className="h-3 w-3" />
-                            Revoke
+                            {isLo ? 'ຖອນສິດ' : 'Revoke'}
                           </button>
                         </div>
                       </td>
@@ -2580,20 +2169,29 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         </section>
       )}
 
+      {/* Lead / Admin: Volunteer Password Reset Code & Recorded Users */}
       {isLead && (
         <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-[#0F2942] flex items-center gap-2">
-                <KeyRound className="h-4 w-4 text-orange-700" />
-                Volunteer Password Reset Code (Admin / Lead)
+              <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-[#FB5A0A]" />
+                {isLo
+                  ? 'ລະຫັດທີມສຳລັບຕັ້ງລະຫັດຜ່ານໃໝ່ (ຜູ້ດູແລລະບົບ / ຜູ້ນຳອາສາ)'
+                  : 'Volunteer Password Reset Code (Admin / Lead)'}
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
                 {hasEnvResetCode
-                  ? 'The shared volunteer reset code is configured via server environment Secrets (VOLUNTEER_RESET_CODE).'
+                  ? isLo
+                    ? 'ລະຫັດທີມຖືກຕັ້ງຄ່າຜ່ານລະບົບເຊີບເວີແລ້ວ.'
+                    : 'The shared volunteer reset code is configured via server environment Secrets.'
                   : resetCodeConfigured
-                    ? 'Shared team reset code is active. Volunteers who forgot their password can use it to set a new password.'
-                    : 'No volunteer reset code is set yet. Enter a shared team code below to enable self-service password resets.'}
+                    ? isLo
+                      ? 'ລະຫັດທີມກຳລັງເປີດໃຊ້ງານ. ອາສາສະໝັກທີ່ລືມລະຫັດຜ່ານສາມາດໃຊ້ລະຫັດນີ້ຕັ້ງລະຫັດຜ່ານໃໝ່ໄດ້.'
+                      : 'Shared team reset code is active. Volunteers who forgot their password can use it to set a new password.'
+                    : isLo
+                      ? 'ຍັງບໍ່ໄດ້ຕັ້ງຄ່າລະຫັດທີມ. ກະລຸນາປ້ອນລະຫັດດ້ານລຸ່ມເພື່ອເປີດໃຊ້ງານ.'
+                      : 'No volunteer reset code is set yet. Enter a shared team code below to enable self-service password resets.'}
               </p>
             </div>
             <span
@@ -2603,7 +2201,13 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   : 'bg-amber-50 text-amber-800 border border-amber-200'
               }`}
             >
-              {resetCodeConfigured ? 'Active' : 'Not Configured'}
+              {resetCodeConfigured
+                ? isLo
+                  ? 'ເປີດໃຊ້ງານແລ້ວ'
+                  : 'Active'
+                : isLo
+                  ? 'ຍັງບໍ່ໄດ້ຕັ້ງຄ່າ'
+                  : 'Not Configured'}
             </span>
           </div>
 
@@ -2618,16 +2222,26 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 minLength={4}
                 value={adminNewResetCode}
                 onChange={(e) => setAdminNewResetCode(e.target.value)}
-                placeholder="Set or update shared volunteer reset code (min 4 chars)"
-                className="flex-1 min-w-[240px] min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F2942]"
+                placeholder={
+                  isLo
+                    ? 'ຕັ້ງ ຫຼື ປ່ຽນລະຫັດທີມສຳລັບອາສາ (ຢ່າງໜ້ອຍ 4 ຕົວ)'
+                    : 'Set or update shared volunteer reset code (min 4 chars)'
+                }
+                className="flex-1 min-w-[240px] min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
               />
               <button
                 type="submit"
                 disabled={busy || adminNewResetCode.trim().length < 4}
-                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#111111] px-4 py-1.5 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
               >
                 <KeyRound className="h-3.5 w-3.5" />
-                {resetCodeConfigured ? 'Update Reset Code' : 'Activate Reset Code'}
+                {resetCodeConfigured
+                  ? isLo
+                    ? 'ປ່ຽນລະຫັດທີມ'
+                    : 'Update Reset Code'
+                  : isLo
+                    ? 'ເປີດໃຊ້ງານລະຫັດທີມ'
+                    : 'Activate Reset Code'}
               </button>
             </form>
           )}
@@ -2635,40 +2249,58 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           <div className="pt-3 border-t border-slate-100 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <UserCheck className="h-4 w-4 text-orange-700" />
-                <span className="text-xs font-bold text-[#0F2942]">
-                  Recorded Registered &amp; Login Accounts ({recordedUsers.length})
+                <UserCheck className="h-4 w-4 text-[#FB5A0A]" />
+                <span className="text-xs font-bold text-[#111111]">
+                  {isLo
+                    ? `ບັນຊີອາສາທີ່ລົງທະບຽນແລ້ວ (${recordedUsers.length})`
+                    : `Recorded Registered & Login Accounts (${recordedUsers.length})`}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowRecordedUsers((v) => !v)}
-                className="min-h-[32px] rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-[#0F2942] hover:bg-slate-50"
+                className="min-h-[32px] rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-[#111111] hover:bg-slate-50"
               >
-                {showRecordedUsers ? 'Hide List' : 'View Login Records'}
+                {showRecordedUsers
+                  ? isLo
+                    ? 'ເຊື່ອງລາຍຊື່'
+                    : 'Hide List'
+                  : isLo
+                    ? 'ເບິ່ງລາຍຊື່ບັນຊີ'
+                    : 'View Login Records'}
               </button>
             </div>
 
-            {showRecordedUsers && (
-              recordedUsers.length === 0 ? (
+            {showRecordedUsers &&
+              (recordedUsers.length === 0 ? (
                 <p className="text-xs text-slate-500">
-                  No registered volunteer accounts recorded yet.
+                  {isLo
+                    ? 'ຍັງບໍ່ມີບັນຊີອາສາສະໝັກທີ່ລົງທະບຽນເທື່ອ.'
+                    : 'No registered volunteer accounts recorded yet.'}
                 </p>
               ) : (
                 <div className="overflow-x-auto rounded-xl border border-slate-200">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                        <th className="px-3 py-2">Nickname / Full Name</th>
-                        <th className="px-3 py-2">Phone / Email</th>
-                        <th className="px-3 py-2">Role &amp; Mode</th>
-                        <th className="px-3 py-2">Last Login</th>
+                      <tr className="border-b border-slate-200 bg-[#FCFCFA] font-semibold text-slate-600">
+                        <th className="px-3 py-2">
+                          {isLo ? 'ຊື່ຫຼິ້ນ / ຊື່ເຕັມ' : 'Nickname / Full Name'}
+                        </th>
+                        <th className="px-3 py-2">
+                          {isLo ? 'ເບີໂທ / ອີເມວ' : 'Phone / Email'}
+                        </th>
+                        <th className="px-3 py-2">
+                          {isLo ? 'ໜ້າທີ່ ແລະ ຮູບແບບ' : 'Role & Mode'}
+                        </th>
+                        <th className="px-3 py-2">
+                          {isLo ? 'ເຂົ້າລະບົບຫຼ້າສຸດ' : 'Last Login'}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {recordedUsers.map((u) => (
                         <tr key={u.id}>
-                          <td className="px-3 py-2 font-semibold text-[#0F2942]">
+                          <td className="px-3 py-2 font-semibold text-[#111111]">
                             <div>{getDisplayName(u)}</div>
                             {u.nickname?.trim() && (
                               <div className="text-[11px] font-normal text-slate-500">
@@ -2681,24 +2313,21 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                             {u.email ? ` · ${u.email}` : ''}
                           </td>
                           <td className="px-3 py-2 text-slate-700">
-                            {u.preferredRole} ·{' '}
-                            {u.participationMode === 'online'
-                              ? 'Online'
-                              : u.participationMode === 'core_team'
-                                ? 'BTG Core Team'
-                                : 'On-Site'}{' '}
-                            · {u.languages}
+                            {getRoleLabel(u.preferredRole, lang)} ·{' '}
+                            {getModeLabel(u.participationMode || 'onsite', lang)}{' '}
+                            · {getSpokenLangLabel(u.languages, lang)}
                           </td>
                           <td className="px-3 py-2 font-mono-tabular text-slate-500">
-                            {new Date(u.lastLoginAt || u.createdAt).toLocaleString()}
+                            {new Date(
+                              u.lastLoginAt || u.createdAt,
+                            ).toLocaleString()}
                           </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-              )
-            )}
+              ))}
           </div>
         </section>
       )}
@@ -2708,39 +2337,44 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         <section className="rounded-2xl bg-white border border-slate-200 p-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-start gap-3">
-              <Award className="h-6 w-6 text-orange-600 shrink-0 mt-0.5" />
+              <Award className="h-6 w-6 text-[#FB5A0A] shrink-0 mt-0.5" />
               <div>
-                <h2 className="text-lg font-bold text-[#0F2942]">
+                <h2 className="text-lg font-bold text-[#111111]">
                   {copy.certificates.title}
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-600">
-                  Certificate Name:{' '}
-                  <span className="font-semibold text-[#0F2942]">
+                  {isLo ? 'ຊື່ເທິງໃບຢັ້ງຢືນ: ' : 'Certificate Name: '}
+                  <span className="font-semibold text-[#111111]">
                     {myCertificateSummary.fullName}
                   </span>{' '}
-                  · Type:{' '}
-                  <span className="font-semibold text-[#0F2942]">
+                  · {isLo ? 'ປະເພດ: ' : 'Type: '}
+                  <span className="font-semibold text-[#111111]">
                     {getCertificateTypeLabel(
                       myCertificateSummary.certificateType,
                       lang,
                     )}
                   </span>{' '}
-                  · Completed:{' '}
-                  <span className="font-mono-tabular font-bold text-[#0F2942]">
+                  · {isLo ? 'ສຳເລັດແລ້ວ: ' : 'Completed: '}
+                  <span className="font-mono-tabular font-bold text-[#111111]">
                     {myCertificateSummary.completedCount}
                   </span>{' '}
-                  ({myCertificateSummary.onsiteCompletedCount} On-Site,{' '}
-                  {myCertificateSummary.onlineCompletedCount} Online)
+                  (
+                  {isLo
+                    ? `${myCertificateSummary.onsiteCompletedCount} ລົງພື້ນທີ່, ${myCertificateSummary.onlineCompletedCount} ອອນລາຍ`
+                    : `${myCertificateSummary.onsiteCompletedCount} On-Site, ${myCertificateSummary.onlineCompletedCount} Online`}
+                  )
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
                   {myCertificateSummary.verified
                     ? projectReleaseStatus.projectEnded
                       ? `${copy.certificates.unlockedLabel}${
                           myCertificateSummary.verifiedBy
-                            ? ` by ${myCertificateSummary.verifiedBy}`
+                            ? isLo
+                              ? ` ໂດຍ ${myCertificateSummary.verifiedBy}`
+                              : ` by ${myCertificateSummary.verifiedBy}`
                             : ''
-                        } — ID: ${myCertificateSummary.certificateId}`
-                      : lang === 'lo'
+                        } — ${isLo ? 'ລະຫັດ' : 'ID'}: ${myCertificateSummary.certificateId}`
+                      : isLo
                         ? `ຢືນຢັນແລ້ວ · ຈະເປີດໃຫ້ດາວໂຫຼດຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel}) — 1 ຄົນຕໍ່ 1 ໃບ`
                         : `Pre-Verified${
                             myCertificateSummary.verifiedBy
@@ -2748,7 +2382,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                               : ''
                           } · Releases at End of Project (${projectReleaseStatus.releaseDateLabel}) — 1 certificate per person`
                     : `${copy.certificates.pendingVerifyLabel} · ${
-                        lang === 'lo'
+                        isLo
                           ? `ອອກໃຫ້ຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel}) · 1 ຄົນຕໍ່ 1 ໃບ`
                           : `Releases at End of Project (${projectReleaseStatus.releaseDateLabel}) · 1 certificate per person`
                       }`}
@@ -2765,10 +2399,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   setChangingPassword(false);
                   scrollToProfileSection();
                 }}
-                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#0F2942] hover:bg-slate-50 whitespace-nowrap"
+                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-slate-50 whitespace-nowrap"
               >
                 <Edit3 className="h-3.5 w-3.5" />
-                Recheck Profile
+                {isLo ? 'ກວດສອບຂໍ້ມູນສ່ວນຕົວ' : 'Recheck Profile'}
               </button>
               <button
                 type="button"
@@ -2777,7 +2411,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   myCertificateSummary.verified &&
                   projectReleaseStatus.projectEnded
                     ? 'bg-emerald-700 text-white hover:bg-emerald-800'
-                    : 'border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    : 'border border-slate-300 bg-[#FCFCFA] text-[#111111] hover:bg-slate-100'
                 }`}
               >
                 <Award className="h-4 w-4" />
@@ -2785,7 +2419,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 projectReleaseStatus.projectEnded
                   ? copy.certificates.printPdfBtn
                   : myCertificateSummary.verified
-                    ? lang === 'lo'
+                    ? isLo
                       ? `ເບິ່ງສະຖານະ (${projectReleaseStatus.releaseDateLabel})`
                       : `View Status (Releases ${projectReleaseStatus.releaseDateLabel})`
                     : copy.certificates.viewDownloadBtn}
@@ -2795,19 +2429,20 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         </section>
       )}
 
+      {/* Pending Cancellation Verification Queue (< 1 Week) */}
       {isLead && pendingCancelRequests.length > 0 && (
         <section className="rounded-2xl bg-rose-50/60 border-2 border-rose-300 p-6 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-bold text-[#0F2942] flex items-center gap-2">
+              <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
                 <ShieldCheck className="h-5 w-5 text-rose-800" />
-                {lang === 'lo'
-                  ? `ຄຳຂໍຍົກເລີກກະ (< 1 ອາທິດ) — Admin / ຜູ້ນຳອາສາກວດສອບ (${pendingCancelRequests.length})`
+                {isLo
+                  ? `ຄຳຂໍຍົກເລີກຮອບອາສາ (< 1 ອາທິດ) — ລໍຖ້າກວດສອບ (${pendingCancelRequests.length})`
                   : `Cancellation Verification Queue (< 1 Week) (${pendingCancelRequests.length})`}
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
-                {lang === 'lo'
-                  ? 'Admin ຫຼື ຜູ້ນຳອາສາຕ້ອງກວດສອບເຫດຜົນ ແລະ ຢືນຢັນວ່າມີຄົນປ່ຽນແທນກ່ອນອະນຸມັດ.'
+                {isLo
+                  ? 'ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳອາສາຕ້ອງກວດສອບເຫດຜົນ ແລະ ຢືນຢັນວ່າມີຄົນປ່ຽນແທນກ່ອນອະນຸມັດ.'
                   : 'Admin or Volunteer Leader: verify good reason and volunteer coverage before approving cancellation.'}
               </p>
             </div>
@@ -2822,28 +2457,35 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 >
                   <div className="space-y-1 max-w-2xl">
                     <div>
-                      <span className="font-bold text-[#0F2942]">
+                      <span className="font-bold text-[#111111]">
                         {getDisplayName(participant)}
                       </span>{' '}
                       <span className="text-slate-600">
-                        ({participant.role} · {participant.languages} · {participant.phone})
+                        ({getRoleLabel(participant.role, lang)} ·{' '}
+                        {getSpokenLangLabel(participant.languages, lang)} ·{' '}
+                        {participant.phone})
                       </span>
                     </div>
                     <div className="text-slate-600">
-                      Shift:{' '}
-                      <span className="font-mono-tabular font-semibold text-[#0F2942]">
+                      {isLo ? 'ຮອບອາສາ: ' : 'Shift: '}
+                      <span className="font-mono-tabular font-semibold text-[#111111]">
                         {shift.date} ({shift.timeRange})
                       </span>{' '}
-                      — {shift.activities.join(', ')} ·{' '}
-                      <span className="font-semibold text-orange-800">
-                        {shiftCap.regularCount}/{shiftCap.standardLimit} Vol
+                      — {getShiftActivitiesText(shift, lang)} ·{' '}
+                      <span className="font-semibold text-[#FB5A0A]">
+                        {shiftCap.regularCount}/{shiftCap.standardLimit}{' '}
+                        {isLo ? 'ຄົນ' : 'Vol'}
                       </span>
                     </div>
                     <div className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-slate-800">
-                      <span className="font-semibold text-[#0F2942]">Reason:</span>{' '}
+                      <span className="font-semibold text-[#111111]">
+                        {isLo ? 'ເຫດຜົນ:' : 'Reason:'}
+                      </span>{' '}
                       {participant.cancelRequest?.reason}
                       <span className="mx-1.5 text-slate-300">|</span>
-                      <span className="font-semibold text-[#0F2942]">Cover:</span>{' '}
+                      <span className="font-semibold text-[#111111]">
+                        {isLo ? 'ຜູ້ມາແທນ:' : 'Cover:'}
+                      </span>{' '}
                       {participant.cancelRequest?.coverVolunteer}
                     </div>
                   </div>
@@ -2861,7 +2503,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
-                      Verify &amp; Approve Cancel
+                      {isLo
+                        ? 'ກວດສອບ ແລະ ອະນຸມັດ'
+                        : 'Verify & Approve Cancel'}
                     </button>
                     <button
                       type="button"
@@ -2876,7 +2520,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
                     >
                       <XCircle className="h-3.5 w-3.5" />
-                      Decline
+                      {copy.common.decline}
                     </button>
                   </div>
                 </div>
@@ -2886,85 +2530,109 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         </section>
       )}
 
-      {currentUser.preferredRole === 'Admin' && pendingShiftApprovals.length > 0 && (
-        <section className="rounded-2xl bg-amber-50/70 border-2 border-amber-300 p-6 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-bold text-[#0F2942] flex items-center gap-2">
-                <ShieldCheck className="h-5 w-5 text-amber-800" />
-                Admin Approval Queue: 6th+ Volunteers ({pendingShiftApprovals.length})
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-600">
-                Approve or decline extra volunteer requests beyond 5 regular volunteers per shift. Volunteer Leaders &amp; BTG Core Team are unlimited.
-              </p>
+      {/* Admin Approval Queue: 6th+ Volunteers */}
+      {currentUser.preferredRole === 'Admin' &&
+        pendingShiftApprovals.length > 0 && (
+          <section className="rounded-2xl bg-amber-50/70 border-2 border-amber-300 p-6 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
+                  <ShieldCheck className="h-5 w-5 text-amber-800" />
+                  {isLo
+                    ? `ລໍຖ້າອະນຸມັດ: ອາສາຄົນທີ 6 ຂຶ້ນໄປ (${pendingShiftApprovals.length})`
+                    : `Admin Approval Queue: 6th+ Volunteers (${pendingShiftApprovals.length})`}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  {isLo
+                    ? 'ອະນຸມັດ ຫຼື ປະຕິເສດຄຳຂໍເພີ່ມອາສາເກີນ 5 ຄົນຕໍ່ຮອບ. ຜູ້ນຳອາສາ ແລະ ທີມຫຼັກ BtG ບໍ່ຈຳກັດ.'
+                    : 'Approve or decline extra volunteer requests beyond 5 regular volunteers per shift. Volunteer Leaders & BTG Core Team are unlimited.'}
+                </p>
+              </div>
             </div>
-          </div>
-          <div className="divide-y divide-amber-200/70 rounded-xl border border-amber-200 bg-white">
-            {pendingShiftApprovals.map(({ shift, participant }) => (
-              <div
-                key={`${shift.id}-${participant.id}`}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
-              >
-                <div>
-                  <span className="font-bold text-[#0F2942]">
-                    {getDisplayName(participant)}
-                  </span>{' '}
-                  <span className="text-slate-600">
-                    ({participant.role} · {participant.languages} · {participant.phone})
-                  </span>
-                  <div className="mt-0.5 text-slate-500">
-                    Shift:{' '}
-                    <span className="font-mono-tabular font-semibold text-[#0F2942]">
-                      {shift.date} ({shift.timeRange})
+            <div className="divide-y divide-amber-200/70 rounded-xl border border-amber-200 bg-white">
+              {pendingShiftApprovals.map(({ shift, participant }) => (
+                <div
+                  key={`${shift.id}-${participant.id}`}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                >
+                  <div>
+                    <span className="font-bold text-[#111111]">
+                      {getDisplayName(participant)}
                     </span>{' '}
-                    — {shift.activities.join(', ')}
+                    <span className="text-slate-600">
+                      ({getRoleLabel(participant.role, lang)} ·{' '}
+                      {getSpokenLangLabel(participant.languages, lang)} ·{' '}
+                      {participant.phone})
+                    </span>
+                    <div className="mt-0.5 text-slate-500">
+                      {isLo ? 'ຮອບອາສາ: ' : 'Shift: '}
+                      <span className="font-mono-tabular font-semibold text-[#111111]">
+                        {shift.date} ({shift.timeRange})
+                      </span>{' '}
+                      — {getShiftActivitiesText(shift, lang)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        handleAccountApprovalDecision(
+                          shift,
+                          participant,
+                          'approve',
+                        )
+                      }
+                      className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {copy.common.approve}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        handleAccountApprovalDecision(
+                          shift,
+                          participant,
+                          'decline',
+                        )
+                      }
+                      className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      {copy.common.decline}
+                    </button>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      handleAccountApprovalDecision(shift, participant, 'approve')
-                    }
-                    className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      handleAccountApprovalDecision(shift, participant, 'decline')
-                    }
-                    className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
-                  >
-                    <XCircle className="h-3.5 w-3.5" />
-                    Decline
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+              ))}
+            </div>
+          </section>
+        )}
 
+      {/* Notifications & Updates */}
       {(isLead || notifications.length > 0) && (
         <section className="rounded-2xl bg-white border border-orange-200 p-6 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Bell className="h-5 w-5 text-orange-700" />
+              <Bell className="h-5 w-5 text-[#FB5A0A]" />
               <div>
-                <h2 className="text-base font-bold text-[#0F2942]">
-                  Notifications &amp; Updates ({unreadNotificationCount} unread)
+                <h2 className="text-base font-bold text-[#111111]">
+                  {copy.common.notificationsTitle} ({unreadNotificationCount}{' '}
+                  {copy.common.unreadSuffix})
                 </h2>
                 <p className="text-xs text-slate-500">
                   {currentUser.preferredRole === 'Admin'
-                    ? 'Admin alert log: shift joins, cancellations, approvals & schedule changes.'
+                    ? isLo
+                      ? 'ບັນທຶກແຈ້ງເຕືອນຜູ້ດູແລລະບົບ: ການເຂົ້າຮ່ວມ, ການຍົກເລີກ, ການອະນຸມັດ ແລະ ການປັບປຸງຕາຕະລາງ.'
+                      : 'Admin alert log: shift joins, cancellations, approvals & schedule changes.'
                     : isLead
-                      ? 'Volunteer Lead alert log: updates for shifts you lead & Admin changes.'
-                      : 'Updates from Admin, Volunteer Leader & changes related to your shifts or certificate.'}
+                      ? isLo
+                        ? 'ບັນທຶກແຈ້ງເຕືອນຜູ້ນຳອາສາ: ການອັບເດດສຳລັບຮອບອາສາທີ່ທ່ານຮັບຜິດຊອບ.'
+                        : 'Volunteer Lead alert log: updates for shifts you lead & Admin changes.'
+                      : isLo
+                        ? 'ການແຈ້ງເຕືອນຈາກຜູ້ດູແລລະບົບ, ຜູ້ນຳອາສາ ແລະ ການປ່ຽນແປງກ່ຽວກັບຮອບອາສາ ຫຼື ໃບຢັ້ງຢືນຂອງທ່ານ.'
+                        : 'Updates from Admin, Volunteer Leader & changes related to your shifts or certificate.'}
                 </p>
               </div>
             </div>
@@ -2972,23 +2640,23 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               <button
                 type="button"
                 onClick={() => onMarkNotificationsRead()}
-                className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-[#0F2942] hover:bg-slate-100"
+                className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-[#FCFCFA] px-3 py-1 text-xs font-semibold text-[#111111] hover:bg-slate-100"
               >
-                <CheckCheck className="h-3.5 w-3.5 text-orange-700" />
-                Mark all read
+                <CheckCheck className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                {copy.common.markAllRead}
               </button>
             )}
           </div>
 
           {notifications.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-slate-200 bg-[#FAF9F6] px-4 py-4 text-xs text-slate-500">
-              No notifications yet.
+            <p className="rounded-xl border border-dashed border-slate-200 bg-[#FCFCFA] px-4 py-4 text-xs text-slate-500">
+              {copy.common.noNotifications}
             </p>
           ) : (
             <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 max-h-64 overflow-y-auto">
               {notifications.slice(0, 15).map((n) => {
                 const isUnread = !n.readByUserIds.includes(currentUser.id);
-                const badge = getNotificationBadgeMeta(n);
+                const badge = getNotificationBadgeMeta(n, lang);
                 return (
                   <div
                     key={n.id}
@@ -3002,7 +2670,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       >
                         {badge.label}
                       </span>
-                      <span className="font-bold text-[#0F2942]">
+                      <span className="font-bold text-[#111111]">
                         {n.summary || n.volunteerName}
                       </span>{' '}
                       <span className="text-slate-600">
@@ -3012,14 +2680,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       </span>
                       <div className="mt-0.5 text-[11px] text-slate-500">
                         {n.actorName
-                          ? `From ${n.actorRole || 'Team'}: ${n.actorName} · `
+                          ? `${isLo ? 'ຈາກ ' : 'From '}${getRoleLabel(n.actorRole || 'Volunteer', lang)}: ${n.actorName} · `
                           : ''}
-                        Shift Lead(s):{' '}
+                        {isLo ? 'ຜູ້ນຳຮອບອາສາ: ' : 'Shift Lead(s): '}
                         {n.shiftLeaders
                           .map((l) =>
                             resolveLeaderDisplayName(l, directoryLeaders),
                           )
-                          .join(', ') || 'Admin'}
+                          .join(', ') || (isLo ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
@@ -3030,9 +2698,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         <button
                           type="button"
                           onClick={() => onMarkNotificationsRead(n.id)}
-                          className="rounded border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-[#0F2942] hover:bg-slate-100"
+                          className="rounded border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-[#111111] hover:bg-slate-100"
                         >
-                          Mark read
+                          {copy.common.markRead}
                         </button>
                       )}
                     </div>
@@ -3044,42 +2712,103 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         </section>
       )}
 
-      {/* My Upcoming Shifts */}
+      {/* My Upcoming & Past Shifts with Multi-Year & Cycle Filter */}
       <section className="rounded-2xl bg-white border border-slate-200 p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-[#0F2942]">
+            <h2 className="text-lg font-bold text-[#111111]">
               {copy.account.myShiftsTitle}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Shifts within 72 hours are locked to protect ward coverage.
+              {isLo
+                ? 'ຮອບອາສາທີ່ເຫຼືອເວລາໜ້ອຍກວ່າ 72 ຊົ່ວໂມງຈະປິດຮັບການປ່ຽນແປງເພື່ອປົກປ້ອງການດູແລຄົນເຈັບ.'
+                : 'Shifts within 72 hours are locked to protect ward coverage.'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onNavigateSchedule}
-            className="min-h-[38px] rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-semibold text-[#0F2942] hover:bg-slate-50"
-          >
-            Browse All Shifts
-          </button>
-        </div>
 
-        {myShifts.length === 0 ? (
-          <div className="mt-5 rounded-xl border border-dashed border-slate-300 bg-[#FAF9F6] p-8 text-center">
-            <p className="text-sm text-slate-600">
-              You have not joined any upcoming shifts yet.
-            </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {myShiftYears.length > 0 && (
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-[#FCFCFA] px-2.5 py-1 text-xs">
+                <Calendar className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                <select
+                  aria-label={copy.common.yearFilterLabel}
+                  value={myYearFilter}
+                  onChange={(e) =>
+                    setMyYearFilter(
+                      e.target.value === 'all' ? 'all' : Number(e.target.value),
+                    )
+                  }
+                  className="bg-transparent font-semibold text-[#111111] focus:outline-none"
+                >
+                  <option value="all">{copy.common.allYears}</option>
+                  {myShiftYears.map((yr) => (
+                    <option key={yr} value={yr}>
+                      {yr}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {myShiftCycles.length > 1 && (
+              <select
+                aria-label={copy.common.cycleFilterLabel}
+                value={myCycleFilter}
+                onChange={(e) => setMyCycleFilter(e.target.value)}
+                className="min-h-[34px] rounded-lg border border-slate-200 bg-[#FCFCFA] px-2.5 py-1 text-xs font-semibold text-[#111111]"
+              >
+                <option value="all">{copy.common.allCycles}</option>
+                {myShiftCycles.map((ck) => (
+                  <option key={ck} value={ck}>
+                    {formatCycleLabel(ck, lang)}
+                  </option>
+                ))}
+              </select>
+            )}
+
             <button
               type="button"
               onClick={onNavigateSchedule}
-              className="mt-3 min-h-[40px] rounded-lg bg-orange-700 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-800"
+              className="min-h-[38px] rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-semibold text-[#111111] hover:bg-slate-50"
             >
-              Join a Shift in Volunteer Schedule
+              {isLo ? 'ເບິ່ງຮອບອາສາທັງໝົດ' : 'Browse All Shifts'}
+            </button>
+          </div>
+        </div>
+
+        {filteredMyShifts.length === 0 ? (
+          <div className="mt-5 rounded-xl border border-dashed border-slate-300 bg-[#FCFCFA] p-8 text-center">
+            <p className="text-sm text-slate-600">
+              {myShifts.length === 0
+                ? isLo
+                  ? 'ທ່ານຍັງບໍ່ໄດ້ລົງຊື່ເຂົ້າຮ່ວມຮອບອາສາເທື່ອ.'
+                  : 'You have not joined any shifts yet.'
+                : isLo
+                  ? 'ບໍ່ພົບຮອບອາສາໃນປີ ຫຼື ຮອບໂຄງການທີ່ເລືອກ.'
+                  : 'No shifts found for the selected year or program cycle.'}
+            </p>
+            <button
+              type="button"
+              onClick={
+                myShifts.length === 0
+                  ? onNavigateSchedule
+                  : () => {
+                      setMyYearFilter('all');
+                      setMyCycleFilter('all');
+                    }
+              }
+              className="mt-3 min-h-[40px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
+            >
+              {myShifts.length === 0
+                ? isLo
+                  ? 'ເຂົ້າຮ່ວມຮອບອາສາໃນຕາຕະລາງ'
+                  : 'Join a Shift in Volunteer Schedule'
+                : copy.common.allYears}
             </button>
           </div>
         ) : (
           <div className="mt-4 divide-y divide-slate-100 rounded-xl border border-slate-200">
-            {myShifts.map((shift) => {
+            {filteredMyShifts.map((shift) => {
               const locked = isShiftWithin72Hours(shift);
               const withinOneWeek = isShiftWithinOneWeek(shift);
               const userDigits = currentUser.phone.replace(/\D/g, '');
@@ -3100,44 +2829,42 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 >
                   <div>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                      <span className="font-mono-tabular font-semibold text-[#0F2942]">
+                      <span className="font-mono-tabular font-semibold text-[#111111]">
                         {shift.date}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono-tabular">{shift.timeRange}</span>
+                      <span>{formatDateWithYear(shift.date, lang)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular">
+                        {shift.timeRange}
+                      </span>
+                      <span className="rounded bg-[#FCFCFA] border border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                        {formatCycleLabel(getShiftCycleKey(shift), lang)}
+                      </span>
                       {isPendingAdmin && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
-                            {copy.schedule.pendingApprovalBadge}
-                          </span>
-                        </>
+                        <span className="inline-flex items-center rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                          {copy.schedule.pendingApprovalBadge}
+                        </span>
                       )}
                       {isPendingCancel && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center rounded bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-900">
-                            {lang === 'lo'
-                              ? 'ລໍຖ້າ Admin/ຜູ້ນຳອະນຸມັດຍົກເລີກ'
-                              : 'Cancel Pending Lead/Admin Approval'}
-                          </span>
-                        </>
+                        <span className="inline-flex items-center rounded bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-900">
+                          {isLo
+                            ? 'ລໍຖ້າຜູ້ດູແລລະບົບ / ຜູ້ນຳອາສາອະນຸມັດຍົກເລີກ'
+                            : 'Cancel Pending Lead/Admin Approval'}
+                        </span>
                       )}
                       {locked && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1 font-semibold text-amber-800">
-                            <Lock className="h-3.5 w-3.5" />
-                            {copy.schedule.lockedBadge}
-                          </span>
-                        </>
+                        <span className="inline-flex items-center gap-1 font-semibold text-amber-800">
+                          <Lock className="h-3.5 w-3.5" />
+                          {copy.schedule.lockedBadge}
+                        </span>
                       )}
                     </div>
-                    <p className="mt-1 text-sm font-bold text-[#0F2942]">
-                      {shift.activities.join(', ')}
+                    <p className="mt-1 text-sm font-bold text-[#111111]">
+                      {getShiftActivitiesText(shift, lang)}
                     </p>
                     <p className="text-xs text-slate-500">
-                      Leads:{' '}
+                      {isLo ? 'ຜູ້ນຳຮອບອາສາ: ' : 'Leads: '}
                       {shift.leaders
                         .map((l) =>
                           resolveLeaderDisplayName(l, directoryLeaders),
@@ -3146,7 +2873,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                     </p>
                     {isPendingCancel && mySlot?.cancelRequest && (
                       <p className="mt-1 text-xs text-amber-900">
-                        Reason: {mySlot.cancelRequest.reason} · Cover:{' '}
+                        {isLo ? 'ເຫດຜົນ: ' : 'Reason: '}
+                        {mySlot.cancelRequest.reason} ·{' '}
+                        {isLo ? 'ຜູ້ມາແທນ: ' : 'Cover: '}
                         {mySlot.cancelRequest.coverVolunteer}
                       </p>
                     )}
@@ -3159,21 +2888,22 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => void handleWithdrawCancelRequest(shift)}
-                          className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#0F2942] hover:bg-slate-50 whitespace-nowrap"
+                          className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-slate-50 whitespace-nowrap"
                         >
-                          {lang === 'lo' ? 'ຖອນຄຳຂໍ (Keep Shift)' : 'Keep Shift'}
+                          {isLo ? 'ຖອນຄຳຂໍຍົກເລີກ' : 'Keep Shift'}
                         </button>
                         <a
                           href={buildEmergencyLeadWhatsAppLink(
                             shift,
                             getDisplayName(currentUser),
+                            lang,
                           )}
                           target="_blank"
                           rel="noreferrer"
                           className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-3.5 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-200 whitespace-nowrap"
                         >
                           <MessageCircle className="h-3.5 w-3.5" />
-                          WhatsApp Lead
+                          {isLo ? 'ແຊັດຫາຜູ້ນຳທາງ WhatsApp' : 'WhatsApp Lead'}
                         </a>
                       </>
                     ) : withinOneWeek && !isLead && !isPendingAdmin ? (
@@ -3182,9 +2912,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                           <button
                             type="button"
                             onClick={() => openEditShiftModal(shift)}
-                            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#0F2942] hover:bg-orange-50 hover:border-orange-300 whitespace-nowrap"
+                            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-orange-50 hover:border-orange-300 whitespace-nowrap"
                           >
-                            <Edit3 className="h-3.5 w-3.5 text-orange-700" />
+                            <Edit3 className="h-3.5 w-3.5 text-[#FB5A0A]" />
                             {copy.schedule.editShift}
                           </button>
                         )}
@@ -3193,7 +2923,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                           onClick={() => setCancelRequestTarget(shift)}
                           className="min-h-[40px] rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap"
                         >
-                          {lang === 'lo'
+                          {isLo
                             ? 'ຂໍຍົກເລີກ (< 7 ວັນ)'
                             : 'Request Cancel (< 7d)'}
                         </button>
@@ -3202,13 +2932,16 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                             href={buildEmergencyLeadWhatsAppLink(
                               shift,
                               getDisplayName(currentUser),
+                              lang,
                             )}
                             target="_blank"
                             rel="noreferrer"
                             className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-3.5 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-200 whitespace-nowrap"
                           >
                             <MessageCircle className="h-3.5 w-3.5" />
-                            WhatsApp Lead
+                            {isLo
+                              ? 'ແຊັດຫາຜູ້ນຳທາງ WhatsApp'
+                              : 'WhatsApp Lead'}
                           </a>
                         )}
                       </>
@@ -3217,9 +2950,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         <button
                           type="button"
                           onClick={() => openEditShiftModal(shift)}
-                          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#0F2942] hover:bg-orange-50 hover:border-orange-300 whitespace-nowrap"
+                          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-orange-50 hover:border-orange-300 whitespace-nowrap"
                         >
-                          <Edit3 className="h-3.5 w-3.5 text-orange-700" />
+                          <Edit3 className="h-3.5 w-3.5 text-[#FB5A0A]" />
                           {copy.schedule.editShift}
                         </button>
                         <button
@@ -3243,38 +2976,62 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-[#0F2942]">
+            <h2 className="text-lg font-bold text-[#111111]">
               {copy.certificates.rosterTitle}
             </h2>
             <p className="mt-0.5 text-xs text-slate-600">
               {copy.certificates.subtitle}
             </p>
-            <p className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50/70 px-3 py-1 text-[11px] font-semibold text-[#0F2942]">
-              <Award className="h-3.5 w-3.5 text-orange-700 shrink-0" />
-              {lang === 'lo'
-                ? `ນະໂຍບາຍ: 1 ຄົນໄດ້ຮັບພຽງ 1 ໃບເທົ່ານັ້ນ · ໃບຢັ້ງຢືນຈະອອກໃຫ້ຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel})`
-                : `Policy: Strictly 1 certificate per person · Download & PDF printing unlock at the end of the project (${projectReleaseStatus.releaseDateLabel})`}
+            <p className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50/70 px-3 py-1 text-[11px] font-semibold text-[#111111]">
+              <Award className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
+              {isLo
+                ? `ນະໂຍບາຍ: 1 ຄົນໄດ້ຮັບພຽງ 1 ໃບຕໍ່ຮອບໂຄງການ · ໃບຢັ້ງຢືນຈະອອກໃຫ້ຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel})`
+                : `Policy: Strictly 1 certificate per person per cohort · Download & PDF printing unlock at the end of the project (${projectReleaseStatus.releaseDateLabel})`}
             </p>
           </div>
-          <div className="relative w-full sm:w-72">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={certSearch}
-              onChange={(e) => setCertSearch(e.target.value)}
-              placeholder={copy.certificates.lookupPlaceholder}
-              className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-1.5 text-xs text-[#0F2942]"
-            />
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            {allScheduleYears.length > 0 && (
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-[#FCFCFA] px-2.5 min-h-[38px] text-xs">
+                <Calendar className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                <select
+                  aria-label={copy.common.yearFilterLabel}
+                  value={certYearFilter}
+                  onChange={(e) =>
+                    setCertYearFilter(
+                      e.target.value === 'all' ? 'all' : Number(e.target.value),
+                    )
+                  }
+                  className="bg-transparent font-semibold text-[#111111] focus:outline-none"
+                >
+                  <option value="all">{copy.common.allYears}</option>
+                  {allScheduleYears.map((yr) => (
+                    <option key={yr} value={yr}>
+                      {yr}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className="relative flex-1 sm:w-64">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={certSearch}
+                onChange={(e) => setCertSearch(e.target.value)}
+                placeholder={copy.certificates.lookupPlaceholder}
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-1.5 text-xs text-[#111111]"
+              />
+            </div>
           </div>
         </div>
 
         {isLead && (
           <form
             onSubmit={handleRecordOnlineVolunteer}
-            className="rounded-xl border border-orange-200 bg-orange-50/60 p-4 space-y-3"
+            className="rounded-xl border border-orange-200 bg-orange-50/50 p-4 space-y-3"
           >
-            <div className="flex items-center gap-2 text-xs font-bold text-[#0F2942]">
-              <Globe className="h-4 w-4 text-orange-700" />
+            <div className="flex items-center gap-2 text-xs font-bold text-[#111111]">
+              <Globe className="h-4 w-4 text-[#FB5A0A]" />
               <span>{copy.certificates.addOnlineTitle}</span>
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
@@ -3283,58 +3040,119 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 required
                 value={onlineName}
                 onChange={(e) => setOnlineName(e.target.value)}
-                placeholder="Volunteer Full Name *"
-                className="lg:col-span-2 min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                placeholder={
+                  isLo
+                    ? 'ຊື່ ແລະ ນາມສະກຸນອາສາ *'
+                    : 'Volunteer Full Name *'
+                }
+                className="lg:col-span-2 min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
               />
               <input
                 type="text"
                 required
                 value={onlineTask}
                 onChange={(e) => setOnlineTask(e.target.value)}
-                placeholder="Online Task (e.g. Posters, Translation)"
-                className="lg:col-span-2 min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                placeholder={
+                  isLo
+                    ? 'ໜ້າວຽກອອນລາຍ (ຕົວຢ່າງ: ອອກແບບໂປສເຕີ, ແປພາສາ)'
+                    : 'Online Task (e.g. Posters, Translation)'
+                }
+                className="lg:col-span-2 min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
               />
               <input
                 type="date"
                 required
                 value={onlineDate}
                 onChange={(e) => setOnlineDate(e.target.value)}
-                className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+                className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono-tabular text-[#111111]"
               />
               <select
                 value={onlineStatus}
                 onChange={(e) => setOnlineStatus(e.target.value as ShiftStatus)}
-                className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-[#111111]"
               >
-                <option value="Complete">Complete (Issue Cert)</option>
-                <option value="Pending">Pending</option>
+                <option value="Complete">
+                  {isLo ? 'ສຳເລັດ (ອອກໃບຢັ້ງຢືນ)' : 'Completed (Issue Cert)'}
+                </option>
+                <option value="Pending">
+                  {getStatusLabel('Pending', lang)}
+                </option>
               </select>
             </div>
+
+            {/* Duplicate Screening in Online Volunteer Quick-Add */}
+            {onlineDuplicateMatches.length > 0 && (
+              <div className="rounded-lg border border-[#FB5A0A]/60 bg-white p-3 space-y-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#111111]">
+                  <AlertTriangle className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
+                  <span>
+                    {isLo
+                      ? 'ພົບອາສາທີ່ມີຂໍ້ມູນກົງກັນແລ້ວ (1 ຄົນ = 1 ບັນຊີ):'
+                      : 'Matching Existing Volunteer Found (1 Person = 1 Profile):'}
+                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  {onlineDuplicateMatches.slice(0, 3).map((m, idx) => (
+                    <div
+                      key={`${m.userId || m.fullName}-${idx}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-orange-200 bg-orange-50/40 px-2.5 py-1.5 text-[11px]"
+                    >
+                      <div>
+                        <span className="font-bold text-[#111111]">
+                          {m.fullName}
+                        </span>
+                        {m.nickname ? ` (${m.nickname})` : ''}
+                        <span className="ml-2 font-mono-tabular text-slate-600">
+                          {m.phone || m.phoneMasked}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOnlineName(m.fullName);
+                          if (m.phone) setOnlinePhone(m.phone);
+                          if (m.languages) setOnlineLang(m.languages);
+                        }}
+                        className="rounded-md bg-[#FB5A0A] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#E04D05]"
+                      >
+                        {isLo ? 'ໃຊ້ຂໍ້ມູນອາສາເດີມ' : 'Use Existing Profile'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="tel"
                   value={onlinePhone}
                   onChange={(e) => setOnlinePhone(e.target.value)}
-                  placeholder="Phone (optional)"
-                  className="min-h-[36px] w-44 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                  placeholder={isLo ? 'ເບີໂທ (ບໍ່ບັງຄັບ)' : 'Phone (optional)'}
+                  className="min-h-[36px] w-44 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-[#111111]"
                 />
                 <select
                   value={onlineLang}
-                  onChange={(e) => setOnlineLang(e.target.value as SpokenLanguages)}
-                  className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                  onChange={(e) =>
+                    setOnlineLang(e.target.value as SpokenLanguages)
+                  }
+                  className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-[#111111]"
                 >
-                  <option value="LA">LA</option>
-                  <option value="LA+EN">LA+EN</option>
+                  <option value="LA">{getSpokenLangLabel('LA', lang)}</option>
+                  <option value="EN">{getSpokenLangLabel('EN', lang)}</option>
+                  <option value="LA+EN">
+                    {getSpokenLangLabel('LA+EN', lang)}
+                  </option>
                 </select>
               </div>
               <button
                 type="submit"
                 disabled={busy || onlineName.trim().length < 2}
-                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#111111] px-4 py-1.5 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5" />
-                Add Online Volunteer
+                {isLo ? 'ເພີ່ມອາສາອອນລາຍ' : 'Add Online Volunteer'}
               </button>
             </div>
           </form>
@@ -3343,17 +3161,21 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         {isLead && (
           <form
             onSubmit={handleAddAndVerifyCustomCertificate}
-            className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3"
+            className="rounded-xl border border-slate-200 bg-[#FCFCFA] p-4 space-y-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#0F2942]">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#111111]">
                 <ShieldCheck className="h-4 w-4 text-emerald-700" />
                 <span>{copy.certificates.addCustomCertTitle}</span>
               </div>
               <span className="text-[11px] font-medium text-slate-500">
                 {projectReleaseStatus.projectEnded
-                  ? '1 certificate per person · Ready to issue'
-                  : `1 certificate per person · Unlocks at end of project (${projectReleaseStatus.releaseDateLabel})`}
+                  ? isLo
+                    ? '1 ຄົນຕໍ່ 1 ໃບ · ພ້ອມອອກໃບຢັ້ງຢືນ'
+                    : '1 certificate per person · Ready to issue'
+                  : isLo
+                    ? `1 ຄົນຕໍ່ 1 ໃບ · ຈະເປີດໃຫ້ດາວໂຫຼດຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel})`
+                    : `1 certificate per person · Unlocks at end of project (${projectReleaseStatus.releaseDateLabel})`}
               </span>
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
@@ -3362,35 +3184,55 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 required
                 value={customCertName}
                 onChange={(e) => setCustomCertName(e.target.value)}
-                placeholder="Recipient Full Name *"
-                className="lg:col-span-3 min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                placeholder={
+                  isLo
+                    ? 'ຊື່ ແລະ ນາມສະກຸນຜູ້ຮັບ (ພາສາອັງກິດ) *'
+                    : 'Recipient Full Name *'
+                }
+                className="lg:col-span-3 min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
               />
               <select
                 value={customCertType}
                 onChange={(e) =>
                   setCustomCertType(e.target.value as CertificateType)
                 }
-                className="lg:col-span-3 min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                className="lg:col-span-3 min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-[#111111]"
               >
-                <option value="donation">Generous Donation</option>
-                <option value="fundraising">Fundraising &amp; Donations</option>
-                <option value="volunteer">Volunteer</option>
-                <option value="volunteer_leader">Volunteer Leader</option>
+                <option value="donation">
+                  {getCertificateTypeLabel('donation', lang)}
+                </option>
+                <option value="fundraising">
+                  {getCertificateTypeLabel('fundraising', lang)}
+                </option>
+                <option value="volunteer">
+                  {getCertificateTypeLabel('volunteer', lang)}
+                </option>
+                <option value="volunteer_leader">
+                  {getCertificateTypeLabel('volunteer_leader', lang)}
+                </option>
               </select>
               <input
                 type="text"
                 required
                 value={customCertPeriod}
                 onChange={(e) => setCustomCertPeriod(e.target.value)}
-                placeholder="Month / Year (e.g. January 2027)"
-                className="lg:col-span-2 min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                placeholder={
+                  isLo
+                    ? `ເດືອນ / ປີ (ຕົວຢ່າງ: ${defaultProjectPeriod})`
+                    : `Month / Year (e.g. ${defaultProjectPeriod})`
+                }
+                className="lg:col-span-2 min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-[#111111]"
               />
               <input
                 type="text"
                 value={customCertNote}
                 onChange={(e) => setCustomCertNote(e.target.value)}
-                placeholder="Note (e.g. Verified donor / attended)"
-                className="lg:col-span-2 min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                placeholder={
+                  isLo
+                    ? 'ໝາຍເຫດ (ຕົວຢ່າງ: ຜູ້ບໍລິຈາກທີ່ຢືນຢັນແລ້ວ)'
+                    : 'Note (e.g. Verified donor / attended)'
+                }
+                className="lg:col-span-2 min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-[#111111]"
               />
               <button
                 type="submit"
@@ -3403,31 +3245,61 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
                 {projectReleaseStatus.projectEnded
-                  ? 'Verify & Add'
-                  : 'Pre-Verify & Queue'}
+                  ? isLo
+                    ? 'ຢືນຢັນ ແລະ ເພີ່ມ'
+                    : 'Verify & Add'
+                  : isLo
+                    ? 'ຢືນຢັນລ່ວງໜ້າ'
+                    : 'Pre-Verify & Queue'}
               </button>
             </div>
             {existingCustomCertMatch && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900">
                 <span>
-                  Only 1 certificate per person is allowed:{' '}
-                  <strong>{existingCustomCertMatch.fullName}</strong> already has
-                  a{' '}
-                  <strong>
-                    {getCertificateTypeLabel(
-                      existingCustomCertMatch.certificateType,
-                      lang,
-                    )}
-                  </strong>{' '}
-                  record (
-                  {existingCustomCertMatch.verified ? 'Verified' : 'Pending'}).
+                  {isLo ? (
+                    <>
+                      ອະນຸຍາດພຽງ 1 ໃບຢັ້ງຢືນຕໍ່ຄົນ:{' '}
+                      <strong>{existingCustomCertMatch.fullName}</strong>{' '}
+                      ມີລາຍການ{' '}
+                      <strong>
+                        {getCertificateTypeLabel(
+                          existingCustomCertMatch.certificateType,
+                          lang,
+                        )}
+                      </strong>{' '}
+                      ແລ້ວ (
+                      {existingCustomCertMatch.verified
+                        ? 'ຢືນຢັນແລ້ວ'
+                        : 'ລໍຖ້າ'}
+                      ).
+                    </>
+                  ) : (
+                    <>
+                      Only 1 certificate per person is allowed:{' '}
+                      <strong>{existingCustomCertMatch.fullName}</strong>{' '}
+                      already has a{' '}
+                      <strong>
+                        {getCertificateTypeLabel(
+                          existingCustomCertMatch.certificateType,
+                          lang,
+                        )}
+                      </strong>{' '}
+                      record (
+                      {existingCustomCertMatch.verified
+                        ? 'Verified'
+                        : 'Pending'}
+                      ).
+                    </>
+                  )}
                 </span>
                 <button
                   type="button"
-                  onClick={() => setSelectedCertificate(existingCustomCertMatch)}
+                  onClick={() =>
+                    setSelectedCertificate(existingCustomCertMatch)
+                  }
                   className="min-h-[30px] rounded-md border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap"
                 >
-                  Open Existing Record
+                  {isLo ? 'ເປີດບັນທຶກເດີມ' : 'Open Existing Record'}
                 </button>
               </div>
             )}
@@ -3437,49 +3309,58 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         <div className="overflow-x-auto rounded-xl border border-slate-200">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                <th className="px-4 py-3">Recipient Full Name</th>
-                <th className="px-4 py-3">Certificate Type &amp; Period</th>
-                <th className="px-4 py-3">Completed</th>
-                <th className="px-4 py-3">Verification Gate</th>
-                <th className="px-4 py-3 text-right">Action</th>
+              <tr className="border-b border-slate-200 bg-[#FCFCFA] font-semibold text-slate-600">
+                <th className="px-4 py-3">
+                  {isLo ? 'ຊື່ ແລະ ນາມສະກຸນຜູ້ຮັບ' : 'Recipient Full Name'}
+                </th>
+                <th className="px-4 py-3">
+                  {isLo ? 'ປະເພດ ແລະ ໄລຍະເວລາ' : 'Certificate Type & Period'}
+                </th>
+                <th className="px-4 py-3">
+                  {isLo ? 'ສຳເລັດແລ້ວ' : 'Completed'}
+                </th>
+                <th className="px-4 py-3">
+                  {isLo ? 'ສະຖານະການຢືນຢັນ' : 'Verification Gate'}
+                </th>
+                <th className="px-4 py-3 text-right">
+                  {isLo ? 'ດຳເນີນການ' : 'Action'}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredCertificates.map((c) => (
                 <tr key={c.key} className="hover:bg-orange-50/30">
-                  <td className="px-4 py-3 font-semibold text-[#0F2942]">
+                  <td className="px-4 py-3 font-semibold text-[#111111]">
                     {c.fullName}
                     <div className="text-[11px] font-normal text-slate-500">
                       {c.source === 'manual'
-                        ? 'External Donor / Custom Record · 1 cert'
+                        ? isLo
+                          ? 'ຜູ້ບໍລິຈາກ / ລາຍການພາຍນອກ · 1 ໃບ'
+                          : 'External Donor / Custom Record · 1 cert'
                         : `${c.participationTypes
-                            .map((m) =>
-                              m === 'online'
-                                ? 'Online'
-                                : m === 'core_team'
-                                  ? 'BTG Core Team'
-                                  : 'On-Site',
-                            )
-                            .join(' & ')} · ${c.languages}`}
+                            .map((m) => getModeLabel(m, lang))
+                            .join(' & ')} · ${getSpokenLangLabel(c.languages, lang)}`}
                     </div>
                   </td>
                   <td className="px-4 py-3 text-slate-700">
-                    <div className="font-semibold text-[#0F2942]">
+                    <div className="font-semibold text-[#111111]">
                       {getCertificateTypeLabel(c.certificateType, lang)}
                     </div>
                     <div className="text-[11px] text-slate-500">
                       {c.periodLabel}
                     </div>
                   </td>
-                  <td className="px-4 py-3 font-mono-tabular font-semibold text-[#0F2942]">
+                  <td className="px-4 py-3 font-mono-tabular font-semibold text-[#111111]">
                     {c.source === 'manual'
-                      ? 'Verified Entry'
+                      ? isLo
+                        ? 'ບັນທຶກທີ່ຢືນຢັນແລ້ວ'
+                        : 'Verified Entry'
                       : `${c.completedCount} / ${c.totalJoinedCount}`}
                     {c.source !== 'manual' && (
                       <div className="text-[11px] font-normal text-slate-500">
-                        {c.onsiteCompletedCount} on-site ·{' '}
-                        {c.onlineCompletedCount} online
+                        {isLo
+                          ? `${c.onsiteCompletedCount} ລົງພື້ນທີ່ · ${c.onlineCompletedCount} ອອນລາຍ`
+                          : `${c.onsiteCompletedCount} on-site · ${c.onlineCompletedCount} online`}
                       </div>
                     )}
                   </td>
@@ -3489,16 +3370,28 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         <span className="inline-flex items-center gap-1 font-semibold text-emerald-800">
                           <CheckCircle2 className="h-3.5 w-3.5" />
                           {projectReleaseStatus.projectEnded
-                            ? 'Verified & Issued'
-                            : 'Pre-Verified'}
+                            ? isLo
+                              ? 'ຢືນຢັນ ແລະ ອອກໃບແລ້ວ'
+                              : 'Verified & Issued'
+                            : isLo
+                              ? 'ຢືນຢັນລ່ວງໜ້າແລ້ວ'
+                              : 'Pre-Verified'}
                         </span>
                         <div className="text-[11px] text-slate-500">
                           {projectReleaseStatus.projectEnded
                             ? c.verifiedBy
-                              ? `by ${c.verifiedBy}`
-                              : 'Ready to download'
-                            : `Releases ${projectReleaseStatus.releaseDateLabel}${
-                                c.verifiedBy ? ` · by ${c.verifiedBy}` : ''
+                              ? isLo
+                                ? `ໂດຍ ${c.verifiedBy}`
+                                : `by ${c.verifiedBy}`
+                              : isLo
+                                ? 'ພ້ອມດາວໂຫຼດ'
+                                : 'Ready to download'
+                            : `${isLo ? 'ອອກວັນທີ' : 'Releases'} ${projectReleaseStatus.releaseDateLabel}${
+                                c.verifiedBy
+                                  ? isLo
+                                    ? ` · ໂດຍ ${c.verifiedBy}`
+                                    : ` · by ${c.verifiedBy}`
+                                  : ''
                               }`}
                         </div>
                       </div>
@@ -3506,12 +3399,16 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       <div className="space-y-0.5">
                         <span className="inline-flex items-center gap-1 font-semibold text-amber-800">
                           <Lock className="h-3.5 w-3.5" />
-                          Pending Verification
+                          {isLo ? 'ລໍຖ້າການຢືນຢັນ' : 'Pending Verification'}
                         </span>
                         <div className="text-[11px] text-slate-500">
                           {c.completedCount >= 1
-                            ? `Needs Admin check · Releases ${projectReleaseStatus.releaseDateLabel}`
-                            : `No completed shift yet · Releases ${projectReleaseStatus.releaseDateLabel}`}
+                            ? isLo
+                              ? `ລໍຖ້າຜູ້ດູແລລະບົບກວດສອບ · ອອກວັນທີ ${projectReleaseStatus.releaseDateLabel}`
+                              : `Needs Admin check · Releases ${projectReleaseStatus.releaseDateLabel}`
+                            : isLo
+                              ? `ຍັງບໍ່ມີຮອບທີ່ສຳເລັດ · ອອກວັນທີ ${projectReleaseStatus.releaseDateLabel}`
+                              : `No completed shift yet · Releases ${projectReleaseStatus.releaseDateLabel}`}
                         </div>
                       </div>
                     )}
@@ -3533,10 +3430,16 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         >
                           <ShieldCheck className="h-3.5 w-3.5" />
                           {c.verified
-                            ? 'Revoke'
+                            ? isLo
+                              ? 'ຍົກເລີກ'
+                              : 'Revoke'
                             : projectReleaseStatus.projectEnded
-                              ? 'Verify'
-                              : 'Pre-Verify'}
+                              ? isLo
+                                ? 'ຢືນຢັນ'
+                                : 'Verify'
+                              : isLo
+                                ? 'ຢືນຢັນລ່ວງໜ້າ'
+                                : 'Pre-Verify'}
                         </button>
                       )}
                       <button
@@ -3544,18 +3447,26 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         onClick={() => setSelectedCertificate(c)}
                         className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold whitespace-nowrap ${
                           c.verified && projectReleaseStatus.projectEnded
-                            ? 'bg-orange-700 text-white hover:bg-orange-800'
+                            ? 'bg-[#FB5A0A] text-white hover:bg-[#E04D05]'
                             : 'border border-slate-200 text-slate-700 hover:bg-slate-50'
                         }`}
                       >
                         <Award className="h-3.5 w-3.5" />
                         {isLead
-                          ? 'Type / View'
+                          ? isLo
+                            ? 'ປະເພດ / ເບິ່ງ'
+                            : 'Type / View'
                           : c.verified && projectReleaseStatus.projectEnded
-                            ? 'Print / Save'
+                            ? isLo
+                              ? 'ພິມ / ບັນທຶກ'
+                              : 'Print / Save'
                             : c.verified
-                              ? `Releases ${projectReleaseStatus.releaseDateLabel}`
-                              : 'Status'}
+                              ? isLo
+                                ? `ອອກວັນທີ ${projectReleaseStatus.releaseDateLabel}`
+                                : `Releases ${projectReleaseStatus.releaseDateLabel}`
+                              : isLo
+                                ? 'ສະຖານະ'
+                                : 'Status'}
                       </button>
                     </div>
                   </td>
@@ -3568,13 +3479,16 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
       <ConfirmDialog
         open={Boolean(cancelTarget)}
-        title="Cancel Upcoming Shift?"
+        lang={lang}
+        title={isLo ? 'ຢືນຢັນການຍົກເລີກຮອບອາສາ?' : 'Cancel Upcoming Shift?'}
         description={
           cancelTarget
-            ? `Are you sure you want to leave the ${cancelTarget.date} (${cancelTarget.timeRange}) shift? Please notify the volunteer WhatsApp group so the team can rebalance coverage.`
+            ? isLo
+              ? `ທ່ານແນ່ໃຈບໍ່ວ່າຕ້ອງການຍົກເລີກຮອບວັນທີ ${cancelTarget.date} (${cancelTarget.timeRange})? ກະລຸນາແຈ້ງໃນກຸ່ມ WhatsApp ອາສາສະໝັກເພື່ອໃຫ້ທີມຈັດສັນຄົນແທນ.`
+              : `Are you sure you want to leave the ${cancelTarget.date} (${cancelTarget.timeRange}) shift? Please notify the volunteer WhatsApp group so the team can rebalance coverage.`
             : ''
         }
-        confirmLabel="Cancel Shift"
+        confirmLabel={copy.schedule.leaveShift}
         tone="danger"
         loading={busy}
         onConfirm={handleConfirmCancelShift}
@@ -3594,7 +3508,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
       {editShiftTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="edit-my-shift-title"
@@ -3604,20 +3518,20 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               <div>
                 <h2
                   id="edit-my-shift-title"
-                  className="text-lg font-bold text-[#0F2942]"
+                  className="text-lg font-bold text-[#111111]"
                 >
                   {copy.schedule.editShift}
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
                   {editShiftTarget.date} · {editShiftTarget.timeRange} —{' '}
-                  {editShiftTarget.activities.join(', ')}
+                  {getShiftActivitiesText(editShiftTarget, lang)}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setEditShiftTarget(null)}
-                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
-                aria-label="Close modal"
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+                aria-label={copy.common.close}
               >
                 <X className="h-5 w-5" />
               </button>
@@ -3625,28 +3539,35 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
             <form onSubmit={handleSaveMyShiftEdit} className="mt-4 space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  Shift Date &amp; Activity (Change / Reschedule Shift)
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {isLo
+                    ? 'ວັນທີ ແລະ ກິດຈະກຳ (ປ່ຽນ ຫຼື ຍ້າຍຮອບອາສາ)'
+                    : 'Shift Date & Activity (Change / Reschedule Shift)'}
                 </label>
                 <select
                   value={editTargetShiftId}
                   onChange={(e) => setEditTargetShiftId(e.target.value)}
-                  className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-[#0F2942]"
+                  className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-[#111111]"
                 >
                   <option value={editShiftTarget.id}>
-                    Keep current: {editShiftTarget.date} ({editShiftTarget.timeRange}) —{' '}
-                    {editShiftTarget.activities.join(', ')}
+                    {isLo ? 'ຄົງໄວ້ຮອບເດີມ: ' : 'Keep current: '}
+                    {editShiftTarget.date} ({editShiftTarget.timeRange}) —{' '}
+                    {getShiftActivitiesText(editShiftTarget, lang)}
                   </option>
                   {availableRescheduleShifts.map((s) => {
                     const sCap = getShiftCapacityState(s);
                     const exempt = isExemptFromShiftLimit(currentUser);
                     const suffix =
                       !exempt && sCap.needsAdminApproval
-                        ? `${sCap.regularCount}/${sCap.standardLimit} · Needs Admin Approval`
-                        : `${sCap.regularCount}/${sCap.standardLimit} Vol`;
+                        ? isLo
+                          ? `${sCap.regularCount}/${sCap.standardLimit} · ຕ້ອງໃຫ້ຜູ້ດູແລລະບົບອະນຸມັດ`
+                          : `${sCap.regularCount}/${sCap.standardLimit} · Needs Admin Approval`
+                        : `${sCap.regularCount}/${sCap.standardLimit} ${isLo ? 'ຄົນ' : 'Vol'}`;
                     return (
                       <option key={s.id} value={s.id}>
-                        Move to: {s.date} ({s.timeRange}) — {s.activities.join(', ')} ({suffix})
+                        {isLo ? 'ຍ້າຍໄປ: ' : 'Move to: '}
+                        {s.date} ({s.timeRange}) —{' '}
+                        {getShiftActivitiesText(s, lang)} ({suffix})
                       </option>
                     );
                   })}
@@ -3655,7 +3576,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+                  <label className="block text-xs font-semibold text-[#111111] mb-1">
                     {copy.account.roleLabel}
                   </label>
                   <select
@@ -3663,19 +3584,25 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                     onChange={(e) =>
                       setEditSlotRole(e.target.value as VolunteerRole)
                     }
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-[#0F2942]"
+                    className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-[#111111]"
                   >
-                    <option value="Volunteer">Volunteer</option>
-                    <option value="Registration/Translation">
-                      Registration/Translation
+                    <option value="Volunteer">
+                      {getRoleLabel('Volunteer', lang)}
                     </option>
-                    <option value="Donation">Donation</option>
-                    <option value="Fundraising">Fundraising</option>
+                    <option value="Registration/Translation">
+                      {getRoleLabel('Registration/Translation', lang)}
+                    </option>
+                    <option value="Donation">
+                      {getRoleLabel('Donation', lang)}
+                    </option>
+                    <option value="Fundraising">
+                      {getRoleLabel('Fundraising', lang)}
+                    </option>
                   </select>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+                  <label className="block text-xs font-semibold text-[#111111] mb-1">
                     {copy.account.languagesLabel}
                   </label>
                   <select
@@ -3683,17 +3610,19 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                     onChange={(e) =>
                       setEditSlotLang(e.target.value as SpokenLanguages)
                     }
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-[#0F2942]"
+                    className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-[#111111]"
                   >
-                    <option value="LA">LA (ພາສາລາວ)</option>
-                    <option value="EN">EN (ອັງກິດ)</option>
-                    <option value="LA+EN">LA+EN (ລາວ + ອັງກິດ)</option>
+                    <option value="LA">{getSpokenLangLabel('LA', lang)}</option>
+                    <option value="EN">{getSpokenLangLabel('EN', lang)}</option>
+                    <option value="LA+EN">
+                      {getSpokenLangLabel('LA+EN', lang)}
+                    </option>
                   </select>
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
                   {copy.account.modeLabel}
                 </label>
                 <select
@@ -3701,36 +3630,46 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   onChange={(e) =>
                     setEditSlotMode(e.target.value as ParticipationMode)
                   }
-                  className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-[#0F2942]"
+                  className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-[#111111]"
                 >
                   <option value="onsite">{copy.account.modeOnsite}</option>
                   <option value="online">{copy.account.modeOnline}</option>
-                  <option value="core_team">BTG Core Team</option>
+                  <option value="core_team">
+                    {getModeLabel('core_team', lang)}
+                  </option>
                 </select>
               </div>
 
-              {(shifts.find((s) => s.id === editTargetShiftId) || editShiftTarget)
-                .category === 'registration' && (
+              {(
+                shifts.find((s) => s.id === editTargetShiftId) ||
+                editShiftTarget
+              ).category === 'registration' && (
                 <div>
-                  <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                    Registration Desk Assignment
+                  <label className="block text-xs font-semibold text-[#111111] mb-1">
+                    {isLo
+                      ? 'ຈຸດປະຈຳການມື້ລົງທະບຽນ'
+                      : 'Registration Desk Assignment'}
                   </label>
                   <select
                     value={editSlotDesk}
                     onChange={(e) =>
                       setEditSlotDesk(e.target.value as RegistrationDeskType)
                     }
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-[#0F2942]"
+                    className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-[#111111]"
                   >
-                    <option value="Registration Desk">Registration Desk</option>
-                    <option value="Computer Desk">Computer Desk</option>
-                    <option value="Discharge Desk">Discharge Desk</option>
-                    <option value="Nurses Desk Support">
-                      Nurses Desk Support
-                    </option>
-                    <option value="Exam Room Translation">
-                      Exam Room Translation
-                    </option>
+                    {(
+                      [
+                        'Registration Desk',
+                        'Computer Desk',
+                        'Discharge Desk',
+                        'Nurses Desk Support',
+                        'Exam Room Translation',
+                      ] as RegistrationDeskType[]
+                    ).map((desk) => (
+                      <option key={desk} value={desk}>
+                        {getRegistrationDeskLabel(desk, lang)}
+                      </option>
+                    ))}
                   </select>
                 </div>
               )}
@@ -3741,14 +3680,20 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   onClick={() => setEditShiftTarget(null)}
                   className="min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
-                  Cancel
+                  {copy.common.cancel}
                 </button>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="min-h-[40px] rounded-lg bg-orange-700 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-800 disabled:opacity-50"
+                  className="min-h-[40px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05] disabled:opacity-50"
                 >
-                  {busy ? 'Updating...' : 'Save Shift Update'}
+                  {busy
+                    ? isLo
+                      ? 'ກຳລັງອັບເດດ...'
+                      : 'Updating...'
+                    : isLo
+                      ? 'ບັນທຶກການປ່ຽນແປງ'
+                      : 'Save Shift Update'}
                 </button>
               </div>
             </form>
@@ -3770,13 +3715,21 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
       <ConfirmDialog
         open={Boolean(revokeGrantTarget)}
-        title="Revoke Volunteer Leader Authorization?"
+        lang={lang}
+        title={
+          isLo
+            ? 'ຖອນສິດຜູ້ນຳອາສາ?'
+            : 'Revoke Volunteer Leader Authorization?'
+        }
         description={
           revokeGrantTarget
-            ? `Remove individual Volunteer Leader code access for ${revokeGrantTarget.fullName} (${revokeGrantTarget.phone})? They will no longer be able to register or reset a Volunteer Leader account with that code unless re-authorized.`
+            ? isLo
+              ? `ຕ້ອງການລຶບລະຫັດສ່ວນບຸກຄົນຂອງຜູ້ນຳອາສາ ${revokeGrantTarget.fullName} (${revokeGrantTarget.phone}) ບໍ່? ເຂົາເຈົ້າຈະບໍ່ສາມາດໃຊ້ລະຫັດນີ້ລົງທະບຽນ ຫຼື ຕັ້ງລະຫັດຜ່ານໃໝ່ໄດ້ຈົນກວ່າຈະໄດ້ຮັບອະນຸມັດອີກຄັ້ງ.`
+              : `Remove individual Volunteer Leader code access for ${revokeGrantTarget.fullName} (${revokeGrantTarget.phone})? They will no longer be able to register or reset a Volunteer Leader account with that code unless re-authorized.`
             : ''
         }
-        confirmLabel="Revoke Access"
+        confirmLabel={isLo ? 'ຖອນສິດ' : 'Revoke Access'}
+        tone="danger"
         onConfirm={handleConfirmRevokeLeadGrant}
         onCancel={() => setRevokeGrantTarget(null)}
       />

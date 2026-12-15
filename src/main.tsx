@@ -27,7 +27,7 @@ class RootErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-[#FAF9F6] p-6 text-[#0F2942]">
+        <div className="min-h-screen flex items-center justify-center bg-[#FCFCFA] p-6 text-[#111111]">
           <div className="max-w-md w-full rounded-2xl border border-slate-200 bg-white p-6 shadow-sm text-center space-y-3">
             <h1 className="text-lg font-bold">
               Bridge the Gap (BtG) Laos — Mahosot Hospital
@@ -41,7 +41,7 @@ class RootErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="min-h-[40px] rounded-lg bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+              className="min-h-[40px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
             >
               Reload Page
             </button>

@@ -20,6 +20,9 @@ import {
 import type {
   CertificateType,
   CertificateVerificationRecord,
+  DuplicateCheckResult,
+  DuplicateMatchCandidate,
+  DuplicateMatchReason,
   LeaderContact,
   ParticipationMode,
   RegistrationDeskType,
@@ -38,10 +41,12 @@ import type {
 import {
   getParticipantApprovalStatus,
   getShiftCapacityState,
+  getShiftYear,
   isExemptFromShiftLimit,
   isLeadOrAdminRole,
   isShiftWithin72Hours,
   isShiftWithinOneWeek,
+  maskEmailAddress,
   maskPhoneNumber,
   MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
 } from './src/utils/shiftHelpers.ts';
@@ -1130,6 +1135,426 @@ async function createServer() {
     res.json({ ok: true });
   });
 
+  // Screen potential duplicate volunteer profiles (1 Person = 1 Profile)
+  app.post('/api/auth/check-duplicates', (req: AuthedRequest, res: Response) => {
+    const { fullName, nickname, phone, email, excludeUserId } = req.body as {
+      fullName?: string;
+      nickname?: string;
+      phone?: string;
+      email?: string;
+      excludeUserId?: string;
+    };
+
+    const normText = (v?: string) =>
+      String(v || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
+    const queryFull = normText(fullName);
+    const queryNick = normText(nickname);
+    const queryPhone = typeof phone === 'string' ? phoneLookupKey(phone) : '';
+    const queryEmail = normText(email);
+    const viewerIsPrivileged = Boolean(
+      req.authUser && isLeadOrAdminRole(req.authUser.preferredRole),
+    );
+
+    if (
+      queryFull.length < 2 &&
+      queryNick.length < 2 &&
+      queryPhone.length < 7 &&
+      queryEmail.length < 4
+    ) {
+      const empty: DuplicateCheckResult = { hasMatches: false, matches: [] };
+      res.json(empty);
+      return;
+    }
+
+    const matches: DuplicateMatchCandidate[] = [];
+    const seenKeys = new Set<string>();
+
+    // Helper to count shifts & years for a given user/person
+    const getParticipationStats = (
+      userId?: string,
+      pName?: string,
+      pPhone?: string,
+      pEmail?: string,
+    ) => {
+      const years = new Set<number>();
+      let totalShifts = 0;
+      const nName = normText(pName);
+      const nPhone = pPhone ? phoneLookupKey(pPhone) : '';
+      const nEmail = normText(pEmail);
+      for (const s of scheduleStore) {
+        const matched = s.participants.some((p) => {
+          if (userId && p.volunteerId === userId) return true;
+          if (nPhone && p.phone && phoneLookupKey(p.phone) === nPhone) return true;
+          if (nEmail && p.email && normText(p.email) === nEmail) return true;
+          if (nName && normText(p.name) === nName) return true;
+          return false;
+        });
+        if (matched) {
+          totalShifts += 1;
+          years.add(getShiftYear(s));
+        }
+      }
+      return {
+        totalShifts,
+        cohortYears: Array.from(years).sort((a, b) => a - b),
+      };
+    };
+
+    // 1. Check registered user accounts
+    for (const user of usersById.values()) {
+      if (excludeUserId && user.id === excludeUserId) continue;
+      const reasons: DuplicateMatchReason[] = [];
+      const uFull = normText(user.fullName);
+      const uNick = normText(user.nickname);
+      const uPhone = phoneLookupKey(user.phone);
+      const uEmail = normText(user.email);
+
+      if (queryPhone.length >= 7 && uPhone && queryPhone === uPhone) {
+        reasons.push('phone');
+      }
+      if (queryEmail.length >= 4 && uEmail && queryEmail === uEmail) {
+        reasons.push('email');
+      }
+      if (
+        queryFull.length >= 2 &&
+        uFull &&
+        (queryFull === uFull ||
+          (queryFull.length >= 5 &&
+            (uFull.includes(queryFull) || queryFull.includes(uFull))))
+      ) {
+        reasons.push('fullName');
+      }
+      if (
+        queryNick.length >= 2 &&
+        ((uNick && queryNick === uNick) || (uFull && queryNick === uFull))
+      ) {
+        reasons.push('nickname');
+      }
+
+      if (reasons.length > 0) {
+        const stats = getParticipationStats(
+          user.id,
+          user.fullName,
+          user.phone,
+          user.email,
+        );
+        const dedupeKey = `user:${user.id}`;
+        seenKeys.add(dedupeKey);
+        matches.push({
+          source: 'registered_user',
+          userId: user.id,
+          fullName: user.fullName,
+          nickname: user.nickname,
+          phoneMasked: maskPhoneNumber(user.phone, false),
+          emailMasked: user.email ? maskEmailAddress(user.email) : undefined,
+          phone: viewerIsPrivileged ? user.phone : undefined,
+          email: viewerIsPrivileged ? user.email : undefined,
+          languages: user.languages,
+          preferredRole: user.preferredRole,
+          participationMode: user.participationMode,
+          reasons,
+          totalShifts: stats.totalShifts,
+          cohortYears: stats.cohortYears,
+        });
+      }
+    }
+
+    // 2. Check schedule participants not already represented by matched accounts
+    const matchedUserIds = new Set(
+      matches.map((m) => m.userId).filter(Boolean) as string[],
+    );
+    const matchedPhones = new Set<string>();
+    const matchedNames = new Set<string>();
+    for (const m of matches) {
+      if (m.userId) {
+        const u = usersById.get(m.userId);
+        if (u?.phone) matchedPhones.add(phoneLookupKey(u.phone));
+        if (u?.fullName) matchedNames.add(normText(u.fullName));
+      }
+    }
+
+    for (const shift of scheduleStore) {
+      for (const p of shift.participants) {
+        if (p.volunteerId && matchedUserIds.has(p.volunteerId)) continue;
+        const pPhone = p.phone ? phoneLookupKey(p.phone) : '';
+        const pName = normText(p.name);
+        const pNick = normText(p.nickname);
+        const pEmail = normText(p.email);
+        if (pPhone && matchedPhones.has(pPhone)) continue;
+        if (pName && matchedNames.has(pName)) continue;
+
+        const reasons: DuplicateMatchReason[] = [];
+        if (queryPhone.length >= 7 && pPhone && queryPhone === pPhone) {
+          reasons.push('phone');
+        }
+        if (queryEmail.length >= 4 && pEmail && queryEmail === pEmail) {
+          reasons.push('email');
+        }
+        if (
+          queryFull.length >= 2 &&
+          pName &&
+          (queryFull === pName ||
+            (queryFull.length >= 5 &&
+              (pName.includes(queryFull) || queryFull.includes(pName))))
+        ) {
+          reasons.push('fullName');
+        }
+        if (
+          queryNick.length >= 2 &&
+          ((pNick && queryNick === pNick) || (pName && queryNick === pName))
+        ) {
+          reasons.push('nickname');
+        }
+
+        if (reasons.length > 0) {
+          const dedupeKey = pPhone ? `p-phone:${pPhone}` : `p-name:${pName}`;
+          if (seenKeys.has(dedupeKey)) continue;
+          seenKeys.add(dedupeKey);
+          const stats = getParticipationStats(
+            p.volunteerId,
+            p.name,
+            p.phone,
+            p.email,
+          );
+          matches.push({
+            source: 'schedule_participant',
+            userId: p.volunteerId,
+            fullName: p.name,
+            nickname: p.nickname,
+            phoneMasked: maskPhoneNumber(p.phone || '', false),
+            emailMasked: p.email ? maskEmailAddress(p.email) : undefined,
+            phone: viewerIsPrivileged ? p.phone : undefined,
+            email: viewerIsPrivileged ? p.email : undefined,
+            languages: p.languages,
+            preferredRole: p.role,
+            participationMode: p.participationMode,
+            reasons,
+            totalShifts: stats.totalShifts,
+            cohortYears: stats.cohortYears,
+          });
+        }
+      }
+    }
+
+    matches.sort((a, b) => {
+      if (a.source !== b.source) return a.source === 'registered_user' ? -1 : 1;
+      return b.reasons.length - a.reasons.length;
+    });
+
+    const result: DuplicateCheckResult = {
+      hasMatches: matches.length > 0,
+      matches: matches.slice(0, 8),
+    };
+    res.json(result);
+  });
+
+  // Merge incoming details into an existing volunteer profile (1 Person = 1 Profile)
+  app.post('/api/auth/merge-profile', (req: AuthedRequest, res: Response) => {
+    const {
+      targetUserId,
+      fullName,
+      nickname,
+      phone,
+      email,
+      languages,
+      preferredRole,
+      participationMode,
+      verificationPassword,
+      resetCode,
+      newPassword,
+      leadAccessCode,
+    } = req.body as {
+      targetUserId?: string;
+      fullName?: string;
+      nickname?: string;
+      phone?: string;
+      email?: string;
+      languages?: SpokenLanguages;
+      preferredRole?: VolunteerRole;
+      participationMode?: ParticipationMode;
+      verificationPassword?: string;
+      resetCode?: string;
+      newPassword?: string;
+      leadAccessCode?: string;
+    };
+
+    if (!targetUserId || !usersById.has(targetUserId)) {
+      res.status(404).json({ error: 'Existing volunteer profile not found.' });
+      return;
+    }
+
+    const target = usersById.get(targetUserId)!;
+    const callerIsAdminOrLead = Boolean(
+      req.authUser && isLeadOrAdminRole(req.authUser.preferredRole),
+    );
+    const callerIsSelf = Boolean(req.authUser && req.authUser.id === target.id);
+
+    let verified = callerIsAdminOrLead || callerIsSelf;
+
+    if (!verified) {
+      if (
+        typeof verificationPassword === 'string' &&
+        verificationPassword.length > 0 &&
+        target.passwordHash &&
+        verifySecret(verificationPassword, target.passwordHash)
+      ) {
+        verified = true;
+      } else if (typeof resetCode === 'string' && resetCode.trim().length >= 4) {
+        if (isLeadOrAdminRole(target.preferredRole)) {
+          const adminCodeMatch = verifyAdminAccessCode(resetCode);
+          const individualGrant =
+            findLeadGrantForApplicant(target.fullName, target.phone) ||
+            volunteerLeadGrantsStore.find(
+              (g) => phoneLookupKey(g.phone) === phoneLookupKey(target.phone),
+            );
+          verified =
+            target.preferredRole === 'Admin'
+              ? Boolean(
+                  adminCodeMatch === 'admin' ||
+                    (adminCodeMatch === 'main_admin' && isMainAdminUser(target)),
+                )
+              : individualGrant
+                ? verifySecret(resetCode.trim(), individualGrant.codeHash)
+                : verifyLeadAccessCode(resetCode);
+        } else {
+          verified = isVolunteerResetCodeConfigured() && verifyVolunteerResetCode(resetCode);
+        }
+      }
+    }
+
+    if (!verified) {
+      res.status(403).json({
+        error:
+          'Please enter your existing account password or the team reset code to merge into this existing profile.',
+      });
+      return;
+    }
+
+    const oldPhoneKey = phoneLookupKey(target.phone);
+    const oldName = target.fullName;
+
+    if (typeof fullName === 'string' && fullName.trim().length >= 2) {
+      target.fullName = fullName.trim().slice(0, 100);
+    }
+    if (typeof nickname === 'string' && nickname.trim().length > 0) {
+      target.nickname = nickname.trim().replace(/\s+/g, ' ').slice(0, 60);
+    }
+    if (typeof phone === 'string' && phoneLookupKey(phone).length >= 7) {
+      const nextPhoneKey = phoneLookupKey(phone);
+      const conflict = usersByPhone.get(nextPhoneKey);
+      if (conflict && conflict.id !== target.id) {
+        res.status(409).json({
+          error: 'Another account already uses that phone number.',
+        });
+        return;
+      }
+      if (oldPhoneKey !== nextPhoneKey) {
+        usersByPhone.delete(oldPhoneKey);
+        target.phone = normalizePhone(phone);
+        usersByPhone.set(nextPhoneKey, target);
+      }
+    }
+    if (typeof email === 'string' && email.trim().length > 0) {
+      target.email = email.trim().slice(0, 120);
+    }
+    if (languages === 'LA' || languages === 'EN' || languages === 'LA+EN') {
+      target.languages = languages;
+    }
+    if (
+      participationMode === 'onsite' ||
+      participationMode === 'online' ||
+      participationMode === 'core_team'
+    ) {
+      if (participationMode !== 'core_team' || isLeadOrAdminRole(target.preferredRole) || callerIsAdminOrLead) {
+        target.participationMode = participationMode;
+      }
+    }
+    if (preferredRole) {
+      if (
+        preferredRole === 'Volunteer' ||
+        preferredRole === 'Registration/Translation' ||
+        preferredRole === 'Donation' ||
+        preferredRole === 'Fundraising'
+      ) {
+        if (!isLeadOrAdminRole(target.preferredRole) || callerIsAdminOrLead) {
+          target.preferredRole = preferredRole;
+        }
+      } else if (
+        preferredRole === 'Volunteer Lead' &&
+        (callerIsAdminOrLead ||
+          verifyIndividualLeadGrant(target.fullName, target.phone, leadAccessCode))
+      ) {
+        target.preferredRole = 'Volunteer Lead';
+      } else if (
+        preferredRole === 'Admin' &&
+        (callerIsAdminOrLead ||
+          (target.participationMode === 'core_team' &&
+            Boolean(verifyAdminAccessCode(leadAccessCode))))
+      ) {
+        target.preferredRole = 'Admin';
+      }
+    }
+
+    if (typeof newPassword === 'string' && newPassword.length >= 4) {
+      target.passwordHash = hashSecret(newPassword);
+    }
+    target.lastLoginAt = new Date().toISOString();
+
+    // Sync updated identity fields across existing schedule participations
+    for (const shift of scheduleStore) {
+      for (const p of shift.participants) {
+        const matchesParticipant =
+          p.volunteerId === target.id ||
+          (p.phone && phoneLookupKey(p.phone) === oldPhoneKey) ||
+          p.name.trim().toLowerCase() === oldName.trim().toLowerCase();
+        if (matchesParticipant) {
+          p.volunteerId = target.id;
+          p.name = target.fullName;
+          p.nickname = target.nickname;
+          p.phone = target.phone;
+          p.email = target.email;
+          p.languages = target.languages;
+        }
+      }
+    }
+
+    if (isLeadOrAdminRole(target.preferredRole)) {
+      syncLeadGrantToDirectory({
+        fullName: target.fullName,
+        nickname: target.nickname,
+        phone: target.phone,
+        languages: target.languages,
+      });
+    }
+
+    saveStoreToDisk();
+
+    if (!req.authUser || callerIsSelf) {
+      const token = signToken({
+        userId: target.id,
+        role: target.preferredRole,
+        exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+      });
+      setSessionCookie(req, res, token);
+      res.json({
+        token,
+        user: sanitizeUser(target),
+        merged: true,
+        selfSignedIn: true,
+      });
+      return;
+    }
+
+    res.json({
+      user: sanitizeUser(target),
+      merged: true,
+      selfSignedIn: false,
+    });
+  });
+
   // Register new volunteer (Admin requires Role=Admin + Mode=core_team + Admin/Main Admin Code)
   app.post('/api/auth/register', (req: Request, res: Response) => {
     const {
@@ -1733,6 +2158,10 @@ async function createServer() {
       maxVolunteers,
       status,
       notes,
+      notesLo,
+      roleLabelLo,
+      cohortYear,
+      programCycle,
       isPrepWindow,
     } = req.body as {
       date?: string;
@@ -1748,6 +2177,10 @@ async function createServer() {
       maxVolunteers?: number;
       status?: ShiftStatus;
       notes?: string;
+      notesLo?: string;
+      roleLabelLo?: string;
+      cohortYear?: number;
+      programCycle?: string;
       isPrepWindow?: boolean;
     };
 
@@ -1825,9 +2258,22 @@ async function createServer() {
       status:
         status === 'Complete' || status === 'Not show up' ? status : 'Pending',
       notes: typeof notes === 'string' ? notes.trim() : undefined,
+      notesLo: typeof notesLo === 'string' && notesLo.trim() ? notesLo.trim() : undefined,
       roleLabel:
         typeof (req.body as { roleLabel?: string }).roleLabel === 'string'
           ? (req.body as { roleLabel?: string }).roleLabel?.trim() || undefined
+          : undefined,
+      roleLabelLo:
+        typeof roleLabelLo === 'string' && roleLabelLo.trim()
+          ? roleLabelLo.trim()
+          : undefined,
+      cohortYear:
+        typeof cohortYear === 'number' && cohortYear >= 2020 && cohortYear <= 2100
+          ? cohortYear
+          : Number(date.slice(0, 4)),
+      programCycle:
+        typeof programCycle === 'string' && programCycle.trim()
+          ? programCycle.trim()
           : undefined,
       isPrepWindow:
         validCategory === 'activity' && Boolean(isPrepWindow) ? true : undefined,
@@ -1920,10 +2366,28 @@ async function createServer() {
             ? body.status
             : existing.status,
         notes: typeof body.notes === 'string' ? body.notes.trim() : existing.notes,
+        notesLo:
+          typeof body.notesLo === 'string'
+            ? body.notesLo.trim() || undefined
+            : existing.notesLo,
         roleLabel:
           typeof body.roleLabel === 'string'
             ? body.roleLabel.trim() || undefined
             : existing.roleLabel,
+        roleLabelLo:
+          typeof body.roleLabelLo === 'string'
+            ? body.roleLabelLo.trim() || undefined
+            : existing.roleLabelLo,
+        cohortYear:
+          typeof body.cohortYear === 'number' &&
+          body.cohortYear >= 2020 &&
+          body.cohortYear <= 2100
+            ? body.cohortYear
+            : existing.cohortYear,
+        programCycle:
+          typeof body.programCycle === 'string'
+            ? body.programCycle.trim() || undefined
+            : existing.programCycle,
         isPrepWindow:
           typeof body.isPrepWindow === 'boolean'
             ? body.isPrepWindow
@@ -2007,6 +2471,39 @@ async function createServer() {
 
       saveStoreToDisk();
       res.json({ ok: true, deletedShiftId: shiftId });
+    },
+  );
+
+  // Restore one or more shifts from a previous snapshot (Undo support for Admin / Lead)
+  app.post(
+    '/api/admin/shifts/restore',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const { shifts } = req.body as { shifts?: ShiftSlot[] };
+      if (!Array.isArray(shifts) || shifts.length === 0) {
+        res.status(400).json({ error: 'shifts array is required.' });
+        return;
+      }
+      const nextById = new Map<string, ShiftSlot>(
+        scheduleStore.map((s) => [s.id, s]),
+      );
+      for (const snap of shifts) {
+        if (
+          snap &&
+          typeof snap.id === 'string' &&
+          typeof snap.date === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(snap.date)
+        ) {
+          nextById.set(snap.id, snap);
+        }
+      }
+      scheduleStore = Array.from(nextById.values()).sort((a, b) =>
+        `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
+      );
+      saveStoreToDisk();
+      res.json({
+        shifts: sanitizeScheduleForViewer(scheduleStore, req.authUser),
+      });
     },
   );
 

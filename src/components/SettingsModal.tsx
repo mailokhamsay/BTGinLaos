@@ -29,6 +29,7 @@ import {
   syncScheduleToGoogleSheet,
 } from '../services/workspaceService.ts';
 import { UI_COPY } from '../data/translations.ts';
+import { getRoleLabel } from '../utils/shiftHelpers.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 
 interface SettingsModalProps {
@@ -81,7 +82,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     };
     onSaveConfig(next);
     setStatusMsg(
-      lang === 'lo' ? 'ບັນທຶກການຕັ້ງຄ່າແລ້ວ' : 'Connection settings saved.',
+      lang === 'lo' ? 'ບັນທຶກການຕັ້ງຄ່າແລ້ວ.' : 'Connection settings saved.',
     );
     setErrorMsg(null);
   };
@@ -92,7 +93,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setCopiedCode(true);
       setTimeout(() => setCopiedCode(false), 2000);
     } catch {
-      setErrorMsg('Could not copy to clipboard.');
+      setErrorMsg(
+        lang === 'lo'
+          ? 'ບໍ່ສາມາດສຳເນົາໄປຍັງຄລິບບອດໄດ້.'
+          : 'Could not copy to clipboard.',
+      );
     }
   };
 
@@ -106,11 +111,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         const session = await apiService.exchangeGoogleSession(res.accessToken);
         onAdminSessionLinked(session.user);
         setStatusMsg(
-          `Connected Google account: ${res.user.email || res.user.displayName} (${session.user.preferredRole})`,
+          lang === 'lo'
+            ? `ເຊື່ອມຕໍ່ບັນຊີ Google ແລ້ວ: ${res.user.email || res.user.displayName} (${getRoleLabel(session.user.preferredRole, lang)})`
+            : `Connected Google account: ${res.user.email || res.user.displayName} (${getRoleLabel(session.user.preferredRole, lang)})`,
         );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Google sign-in failed.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ການເຂົ້າສູ່ລະບົບດ້ວຍ Google ບໍ່ສຳເລັດ.'
+            : 'Google sign-in failed.',
+      );
     } finally {
       setBusy(false);
     }
@@ -119,7 +132,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleGoogleSignOut = async () => {
     await googleWorkspaceSignOut();
     setDriveFiles([]);
-    setStatusMsg('Disconnected Google Workspace session.');
+    setStatusMsg(
+      lang === 'lo'
+        ? 'ຕັດການເຊື່ອມຕໍ່ບັນຊີ Google ແລ້ວ.'
+        : 'Disconnected Google Workspace session.',
+    );
   };
 
   const handleBrowseDrive = async () => {
@@ -129,12 +146,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const files = await listDriveFiles(driveQuery);
       setDriveFiles(files);
       if (files.length === 0) {
-        setStatusMsg('No matching Google Drive files found.');
+        setStatusMsg(
+          lang === 'lo'
+            ? 'ບໍ່ພົບໄຟລ໌ທີ່ຕົງກັນໃນ Google Drive.'
+            : 'No matching Google Drive files found.',
+        );
       } else {
-        setStatusMsg(`Loaded ${files.length} recent file(s) from Google Drive.`);
+        setStatusMsg(
+          lang === 'lo'
+            ? `ໂຫຼດໄຟລ໌ລ່າສຸດ ${files.length} ລາຍການຈາກ Google Drive ແລ້ວ.`
+            : `Loaded ${files.length} recent file(s) from Google Drive.`,
+        );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to list Drive files.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດໂຫຼດລາຍຊື່ໄຟລ໌ໃນ Google Drive ໄດ້.'
+            : 'Failed to list Drive files.',
+      );
     } finally {
       setBusy(false);
     }
@@ -142,7 +173,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleInspectSheet = async () => {
     if (!spreadsheetId.trim()) {
-      setErrorMsg('Enter or pick a Google Spreadsheet ID first.');
+      setErrorMsg(
+        lang === 'lo'
+          ? 'ກະລຸນາປ້ອນ ຫຼື ເລືອກລະຫັດ Google Sheets ກ່ອນ.'
+          : 'Enter or pick a Google Spreadsheet ID first.',
+      );
       return;
     }
     setBusy(true);
@@ -150,10 +185,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const meta = await fetchSpreadsheetMetadata(spreadsheetId.trim());
       setStatusMsg(
-        `Connected "${meta.title}" · Tabs found: ${meta.sheetNames.join(', ')}`,
+        lang === 'lo'
+          ? `ເຊື່ອມຕໍ່ "${meta.title}" ແລ້ວ · ແທັບທີ່ພົບ: ${meta.sheetNames.join(', ')}`
+          : `Connected "${meta.title}" · Tabs found: ${meta.sheetNames.join(', ')}`,
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not inspect spreadsheet.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດກວດສອບຕາຕະລາງ Google Sheets ໄດ້.'
+            : 'Could not inspect spreadsheet.',
+      );
     } finally {
       setBusy(false);
     }
@@ -166,11 +209,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const result = await syncScheduleToGoogleSheet(spreadsheetId.trim(), shifts);
       setStatusMsg(
-        `Synced ${result.updatedRows} shift rows to "${result.spreadsheetTitle}" (tab: ${result.tabUsed}).`,
+        lang === 'lo'
+          ? `ສົ່ງຂໍ້ມູນ ${result.updatedRows} ແຖວໄປຍັງ "${result.spreadsheetTitle}" (ແທັບ: ${result.tabUsed}) ແລ້ວ.`
+          : `Synced ${result.updatedRows} shift rows to "${result.spreadsheetTitle}" (tab: ${result.tabUsed}).`,
       );
       setConfirmPushOpen(false);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to sync to Google Sheets.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດສົ່ງຂໍ້ມູນໄປຍັງ Google Sheets ໄດ້.'
+            : 'Failed to sync to Google Sheets.',
+      );
       setConfirmPushOpen(false);
     } finally {
       setBusy(false);
@@ -187,9 +238,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         sheetMode: webAppUrl.trim() ? 'apps_script' : 'preview',
       });
       await onFetchAppsScript();
-      setStatusMsg('Fetched latest schedule data.');
+      setStatusMsg(
+        lang === 'lo'
+          ? 'ໂຫຼດຂໍ້ມູນຕາຕະລາງລ່າສຸດແລ້ວ.'
+          : 'Fetched latest schedule data.',
+      );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Apps Script fetch failed.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດດຶງຂໍ້ມູນຈາກ Apps Script ໄດ້.'
+            : 'Apps Script fetch failed.',
+      );
     } finally {
       setBusy(false);
     }
@@ -198,38 +259,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <>
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
       >
-        <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 shadow-2xl p-6">
-          <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
+        <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-neutral-200 shadow-2xl p-6">
+          <div className="flex items-start justify-between gap-4 border-b border-neutral-200 pb-4">
             <div>
               <h2
                 id="settings-modal-title"
-                className="text-xl font-bold text-[#0F2942]"
+                className="text-xl font-bold text-[#111111]"
               >
                 {copy.settings.title}
               </h2>
-              <p className="mt-1 text-sm text-slate-600">
+              <p className="mt-1 text-sm text-neutral-700">
                 {lang === 'lo'
-                  ? 'ເຊື່ອມຕໍ່ຜ່ານ Google Sheets / Drive ຫຼື Google Apps Script Web App URL'
+                  ? 'ເຊື່ອມຕໍ່ຜ່ານ Google Sheets ແລະ Google Drive ຫຼື ວາງລິ້ງ Google Apps Script Web App.'
                   : 'Connect via Google Sheets & Drive or paste your Google Apps Script Web App URL.'}
               </p>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              aria-label="Close settings"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 hover:text-[#111111]"
+              aria-label={copy.common.close}
             >
               <X className="h-5 w-5" />
             </button>
           </div>
 
           {statusMsg && (
-            <div className="mt-4 rounded-xl bg-orange-50 border border-orange-200 px-4 py-3 text-sm text-orange-950">
+            <div className="mt-4 rounded-xl bg-[#FB5A0A]/10 border border-[#FB5A0A]/30 px-4 py-3 text-sm text-[#111111]">
               {statusMsg}
             </div>
           )}
@@ -239,29 +300,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
-          {/* Section 1: Google Workspace (Sheets + Drive) */}
+          {/* Section 1: Google Sheets & Google Drive */}
           <div className="mt-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-semibold text-[#0F2942]">
-                  1. Google Sheets & Google Drive Direct Sync
+                <h3 className="text-sm font-semibold text-[#111111]">
+                  {lang === 'lo'
+                    ? '1. ການເຊື່ອມຕໍ່ໂດຍກົງກັບ Google Sheets ແລະ Google Drive'
+                    : '1. Google Sheets & Google Drive Direct Sync'}
                 </h3>
-                <p className="text-xs text-slate-500">
-                  Sign in with Google (`mailokhamsay@gmail.com` automatically unlocks Admin editing) to browse Drive and sync Sheets.
+                <p className="text-xs text-neutral-600">
+                  {lang === 'lo'
+                    ? 'ເຂົ້າສູ່ລະບົບດ້ວຍບັນຊີ Google ເພື່ອຄົ້ນຫາໄຟລ໌ໃນ Google Drive ແລະ ອັບເດດຂໍ້ມູນໄປຍັງ Google Sheets.'
+                    : 'Sign in with Google (mailokhamsay@gmail.com automatically unlocks Admin editing) to browse Drive and sync Sheets.'}
                 </p>
               </div>
               {workspaceUser && workspaceToken ? (
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-medium text-orange-800">
+                  <span className="text-xs font-medium text-[#FB5A0A]">
                     {workspaceUser.email}
                   </span>
                   <button
                     type="button"
                     onClick={handleGoogleSignOut}
-                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 px-3 py-1.5 text-xs font-medium text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
                   >
                     <LogOut className="h-3.5 w-3.5" />
-                    Sign out
+                    {lang === 'lo' ? 'ອອກຈາກລະບົບ' : 'Sign out'}
                   </button>
                 </div>
               ) : isWorkspaceAuthEnabled() ? (
@@ -278,7 +343,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         version="1.1"
                         xmlns="http://www.w3.org/2000/svg"
                         viewBox="0 0 48 48"
-                        style={{ display: 'block' }}
+                        className="block"
                       >
                         <path
                           fill="#EA4335"
@@ -299,13 +364,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </svg>
                     </div>
                     <span className="gsi-material-button-contents">
-                      Sign in with Google
+                      {lang === 'lo'
+                        ? 'ເຂົ້າສູ່ລະບົບດ້ວຍ Google'
+                        : 'Sign in with Google'}
                     </span>
                   </div>
                 </button>
               ) : (
-                <span className="rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600">
-                  Google OAuth disabled on static host (use Apps Script URL below)
+                <span className="rounded-lg bg-[#FCFCFA] border border-neutral-200 px-3 py-1.5 text-xs font-medium text-neutral-600">
+                  {lang === 'lo'
+                    ? 'ໃຊ້ລິ້ງ Google Apps Script ດ້ານລຸ່ມໃນໂໝດນີ້'
+                    : 'Google OAuth disabled on static host (use Apps Script URL below)'}
                 </span>
               )}
             </div>
@@ -314,7 +383,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div>
                 <label
                   htmlFor="spreadsheet-id-input"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  className="block text-xs font-medium text-[#111111] mb-1"
                 >
                   {copy.settings.spreadsheetIdLabel}
                 </label>
@@ -323,8 +392,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="text"
                   value={spreadsheetId}
                   onChange={(e) => setSpreadsheetId(e.target.value)}
-                  placeholder="e.g. 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
-                  className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
+                  placeholder={
+                    lang === 'lo'
+                      ? 'ເຊັ່ນ: 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms'
+                      : 'e.g. 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms'
+                  }
+                  className="w-full min-h-[42px] rounded-lg border border-neutral-300 px-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
               </div>
               <div className="flex items-end gap-2">
@@ -332,22 +405,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="button"
                   onClick={handleInspectSheet}
                   disabled={busy || !workspaceToken}
-                  className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-medium text-[#111111] hover:bg-[#FCFCFA] disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  <FileSpreadsheet className="h-4 w-4 text-orange-600" />
-                  Verify Sheet
+                  <FileSpreadsheet className="h-4 w-4 text-[#FB5A0A]" />
+                  {lang === 'lo' ? 'ກວດສອບຕາຕະລາງ' : 'Verify Sheet'}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     if (!spreadsheetId.trim()) {
-                      setErrorMsg('Please enter or select a Spreadsheet ID first.');
+                      setErrorMsg(
+                        lang === 'lo'
+                          ? 'ກະລຸນາປ້ອນ ຫຼື ເລືອກລະຫັດ Google Sheets ກ່ອນ.'
+                          : 'Please enter or select a Spreadsheet ID first.',
+                      );
                       return;
                     }
                     setConfirmPushOpen(true);
                   }}
                   disabled={busy || !workspaceToken}
-                  className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg bg-orange-700 px-3 py-2 text-xs font-semibold text-white hover:bg-orange-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg bg-[#FB5A0A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#E04D05] disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <UploadCloud className="h-4 w-4" />
                   {copy.settings.pushSync}
@@ -356,28 +433,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             {workspaceToken && (
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
+              <div className="rounded-xl bg-[#FCFCFA] border border-neutral-200 p-4 space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="text"
                     value={driveQuery}
                     onChange={(e) => setDriveQuery(e.target.value)}
-                    placeholder="Search Google Drive (e.g. Mahosot, Schedule, Map)..."
-                    className="flex-1 min-w-[200px] min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F2942]"
+                    placeholder={
+                      lang === 'lo'
+                        ? 'ຄົ້ນຫາໃນ Google Drive (ເຊັ່ນ: ມະໂຫສົດ, ຕາຕະລາງ, ແຜນທີ່)...'
+                        : 'Search Google Drive (e.g. Mahosot, Schedule, Map)...'
+                    }
+                    className="flex-1 min-w-[200px] min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
                   />
                   <button
                     type="button"
                     onClick={handleBrowseDrive}
                     disabled={busy}
-                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F2942] px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#111111] px-3 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 whitespace-nowrap shrink-0"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
-                    Browse Google Drive
+                    {lang === 'lo' ? 'ຄົ້ນຫາໃນ Google Drive' : 'Browse Google Drive'}
                   </button>
                 </div>
 
                 {driveFiles.length > 0 && (
-                  <div className="max-h-44 overflow-y-auto divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
+                  <div className="max-h-44 overflow-y-auto divide-y divide-neutral-200 rounded-lg border border-neutral-200 bg-white">
                     {driveFiles.map((file) => {
                       const isSheet =
                         file.mimeType === 'application/vnd.google-apps.spreadsheet';
@@ -387,11 +468,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
                         >
                           <div className="min-w-0">
-                            <p className="font-medium text-[#0F2942] truncate">
+                            <p className="font-medium text-[#111111] truncate">
                               {file.name}
                             </p>
-                            <p className="text-slate-500 truncate">
-                              {isSheet ? 'Google Sheet' : 'Google Drive Document'}
+                            <p className="text-neutral-600 truncate">
+                              {isSheet
+                                ? 'Google Sheets'
+                                : lang === 'lo'
+                                  ? 'ເອກະສານ Google Drive'
+                                  : 'Google Drive Document'}
                             </p>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
@@ -400,11 +485,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 type="button"
                                 onClick={() => {
                                   setSpreadsheetId(file.id);
-                                  setStatusMsg(`Selected Spreadsheet: ${file.name}`);
+                                  setStatusMsg(
+                                    lang === 'lo'
+                                      ? `ເລືອກຕາຕະລາງແລ້ວ: ${file.name}`
+                                      : `Selected Spreadsheet: ${file.name}`,
+                                  );
                                 }}
-                                className="rounded-md bg-orange-50 px-2.5 py-1 font-medium text-orange-800 hover:bg-orange-100 whitespace-nowrap"
+                                className="rounded-md bg-[#FB5A0A]/10 px-2.5 py-1 font-medium text-[#FB5A0A] hover:bg-[#FB5A0A]/20 whitespace-nowrap"
                               >
-                                Use Sheet
+                                {lang === 'lo' ? 'ໃຊ້ຕາຕະລາງນີ້' : 'Use Sheet'}
                               </button>
                             )}
                             {file.webViewLink && file.webViewLink.startsWith('https://') && (
@@ -412,9 +501,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 href={file.webViewLink}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-slate-600 hover:text-[#0F2942]"
+                                className="inline-flex items-center gap-1 text-neutral-700 hover:text-[#111111]"
                               >
-                                Open <ExternalLink className="h-3 w-3" />
+                                {lang === 'lo' ? 'ເປີດ' : 'Open'}{' '}
+                                <ExternalLink className="h-3 w-3" />
                               </a>
                             )}
                           </div>
@@ -428,17 +518,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           {/* Section 2: Google Apps Script Web App URL */}
-          <div className="mt-6 pt-5 border-t border-slate-200 space-y-3">
+          <div className="mt-6 pt-5 border-t border-neutral-200 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold text-[#0F2942]">
-                  2. Google Apps Script Web App URL
+                <h3 className="text-sm font-semibold text-[#111111]">
+                  {lang === 'lo'
+                    ? '2. ລິ້ງ Google Apps Script Web App'
+                    : '2. Google Apps Script Web App URL'}
                 </h3>
-                <p className="text-xs text-slate-500">
-                  Optional endpoint for automatic `Volunteers`, `Schedule`, and `Registration_Day` tab sync.
+                <p className="text-xs text-neutral-600">
+                  {lang === 'lo'
+                    ? 'ທາງເລືອກເສີມສຳລັບການເຊື່ອມຕໍ່ອັດຕະໂນມັດກັບແທັບ Volunteers, Schedule ແລະ Registration_Day.'
+                    : 'Optional endpoint for automatic Volunteers, Schedule, and Registration_Day tab sync.'}
                 </p>
               </div>
-              <Database className="h-4 w-4 text-slate-400 shrink-0" />
+              <Database className="h-4 w-4 text-neutral-500 shrink-0" />
             </div>
 
             <input
@@ -446,7 +540,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               value={webAppUrl}
               onChange={(e) => setWebAppUrl(e.target.value)}
               placeholder="https://script.google.com/macros/s/YOUR_SCRIPT_ID/exec"
-              className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
+              className="w-full min-h-[42px] rounded-lg border border-neutral-300 px-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
             />
 
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -454,15 +548,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={handleSave}
-                  className="min-h-[40px] rounded-lg bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+                  className="min-h-[40px] rounded-lg bg-[#111111] px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800 whitespace-nowrap shrink-0"
                 >
-                  Save Settings
+                  {lang === 'lo' ? 'ບັນທຶກການຕັ້ງຄ່າ' : 'Save Settings'}
                 </button>
                 <button
                   type="button"
                   onClick={handleFetchAppsScriptClick}
                   disabled={busy}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-xs font-medium text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
                   {copy.settings.testSync}
@@ -471,36 +565,56 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <button
                 type="button"
                 onClick={handleCopyScript}
-                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 bg-[#FCFCFA] px-3 py-1.5 text-xs font-medium text-[#111111] hover:bg-neutral-100 whitespace-nowrap shrink-0"
               >
                 {copiedCode ? (
                   <>
-                    <Check className="h-3.5 w-3.5 text-orange-700" />
-                    Copied Apps Script
+                    <Check className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                    {lang === 'lo' ? 'ສຳເນົາໂຄດ Apps Script ແລ້ວ' : 'Copied Apps Script'}
                   </>
                 ) : (
                   <>
                     <Copy className="h-3.5 w-3.5" />
-                    Copy Apps Script Code
+                    {lang === 'lo' ? 'ສຳເນົາໂຄດ Apps Script' : 'Copy Apps Script Code'}
                   </>
                 )}
               </button>
             </div>
 
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs text-slate-600">
-              Expected Google Sheet tab names:{' '}
-              <span className="font-mono-tabular font-semibold text-[#0F2942]">
-                Volunteers
-              </span>
-              ,{' '}
-              <span className="font-mono-tabular font-semibold text-[#0F2942]">
-                Schedule
-              </span>
-              ,{' '}
-              <span className="font-mono-tabular font-semibold text-[#0F2942]">
-                Registration_Day
-              </span>
-              . Built-in sample data works immediately even without configuring a URL.
+            <div className="rounded-xl bg-[#FCFCFA] border border-neutral-200 p-3 text-xs text-neutral-700">
+              {lang === 'lo' ? (
+                <>
+                  ຊື່ແທັບ Google Sheets ທີ່ແນະນຳ:{' '}
+                  <span className="font-mono-tabular font-semibold text-[#111111]">
+                    Volunteers
+                  </span>
+                  ,{' '}
+                  <span className="font-mono-tabular font-semibold text-[#111111]">
+                    Schedule
+                  </span>
+                  ,{' '}
+                  <span className="font-mono-tabular font-semibold text-[#111111]">
+                    Registration_Day
+                  </span>
+                  . ຂໍ້ມູນໃນແອັບສາມາດໃຊ້ງານໄດ້ທັນທີເຖິງແມ່ນບໍ່ໄດ້ຕັ້ງຄ່າລິ້ງ.
+                </>
+              ) : (
+                <>
+                  Expected Google Sheet tab names:{' '}
+                  <span className="font-mono-tabular font-semibold text-[#111111]">
+                    Volunteers
+                  </span>
+                  ,{' '}
+                  <span className="font-mono-tabular font-semibold text-[#111111]">
+                    Schedule
+                  </span>
+                  ,{' '}
+                  <span className="font-mono-tabular font-semibold text-[#111111]">
+                    Registration_Day
+                  </span>
+                  . Built-in schedule data works immediately even without configuring a URL.
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -508,14 +622,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
       <ConfirmDialog
         open={confirmPushOpen}
-        title="Update Google Sheet Schedule?"
-        description={`This will write ${shifts.length} volunteer shift rows into your selected Google Spreadsheet (${spreadsheetId}). Existing cells in range A1:I${shifts.length + 1} of the Schedule tab will be overwritten.`}
-        details={[
-          `Spreadsheet ID: ${spreadsheetId}`,
-          `Total shift records to write: ${shifts.length}`,
-          'Target columns: ShiftID, Date, Time, Activity(ies), Languages, Role, Volunteer Info, Status, Capacity',
-        ]}
-        confirmLabel="Confirm & Sync to Sheets"
+        lang={lang}
+        title={
+          lang === 'lo'
+            ? 'ອັບເດດຕາຕະລາງໄປຍັງ Google Sheets ຫຼື ບໍ່?'
+            : 'Update Google Sheet Schedule?'
+        }
+        description={
+          lang === 'lo'
+            ? `ລະບົບຈະຂຽນຂໍ້ມູນຮອບອາສາ ${shifts.length} ແຖວລົງໃນ Google Sheets ທີ່ເລືອກ (${spreadsheetId}). ຂໍ້ມູນເດີມໃນຊ່ວງ A1:I${shifts.length + 1} ຂອງແທັບ Schedule ຈະຖືກຂຽນທັບ.`
+            : `This will write ${shifts.length} volunteer shift rows into your selected Google Spreadsheet (${spreadsheetId}). Existing cells in range A1:I${shifts.length + 1} of the Schedule tab will be overwritten.`
+        }
+        details={
+          lang === 'lo'
+            ? [
+                `ລະຫັດຕາຕະລາງ: ${spreadsheetId}`,
+                `ຈຳນວນລາຍການທີ່ຈະບັນທຶກ: ${shifts.length}`,
+                'ຄໍລຳປາຍທາງ: ShiftID, Date, Time, Activity(ies), Languages, Role, Volunteer Info, Status, Capacity',
+              ]
+            : [
+                `Spreadsheet ID: ${spreadsheetId}`,
+                `Total shift records to write: ${shifts.length}`,
+                'Target columns: ShiftID, Date, Time, Activity(ies), Languages, Role, Volunteer Info, Status, Capacity',
+              ]
+        }
+        confirmLabel={
+          lang === 'lo'
+            ? 'ຢືນຢັນ ແລະ ສົ່ງຂໍ້ມູນໄປ Google Sheets'
+            : 'Confirm & Sync to Sheets'
+        }
         loading={busy}
         onConfirm={handleConfirmedSyncToSheets}
         onCancel={() => setConfirmPushOpen(false)}

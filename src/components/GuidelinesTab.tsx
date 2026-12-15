@@ -43,7 +43,6 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
   const isAdminOrLead = isLeadOrAdminRole(currentUser?.preferredRole);
   const activeSections = guidelines.length ? guidelines : GUIDELINE_SECTIONS;
 
-  const [guideLangMode, setGuideLangMode] = useState<'both' | 'en' | 'lo'>('both');
   const [openBriefId, setOpenBriefId] = useState<string | null>('reg-desk');
   const [mapModalOpen, setMapModalOpen] = useState(false);
   const [driveModalOpen, setDriveModalOpen] = useState(false);
@@ -67,14 +66,22 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
       const files = await listDriveFiles();
       setDriveDocs(files);
     } catch (err) {
-      setDriveError(err instanceof Error ? err.message : 'Unable to load Drive files.');
+      setDriveError(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດໂຫຼດໄຟລ໌ຈາກ Google Drive ໄດ້.'
+            : 'Unable to load Drive files.',
+      );
     } finally {
       setDriveLoading(false);
     }
   };
 
   const handleAddChecklistItem = async (sectionId: string) => {
-    if (!newItemEn.trim()) return;
+    const cleanEn = newItemEn.trim();
+    const cleanLo = newItemLo.trim();
+    if (!cleanEn && !cleanLo) return;
     setBusy(true);
     try {
       const next = activeSections.map((sec) =>
@@ -85,8 +92,8 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
                 ...sec.items,
                 {
                   id: `custom-${Date.now()}`,
-                  en: newItemEn.trim(),
-                  lo: newItemLo.trim() || newItemEn.trim(),
+                  en: cleanEn || cleanLo,
+                  lo: cleanLo || cleanEn,
                 },
               ],
             }
@@ -115,19 +122,26 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
     }
   };
 
+  const formatBriefLanguageNeed = (raw: string) => {
+    if (lang === 'en') return raw;
+    if (raw.includes('LA+EN')) return 'ລາວ + ອັງກິດ';
+    if (raw.includes('LA')) return 'ພາສາລາວ';
+    return raw;
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Quick Action Cards */}
       <div className="grid gap-4 md:grid-cols-2">
-        <div className="rounded-2xl bg-white border border-slate-200 p-6 flex flex-col justify-between gap-4">
+        <div className="rounded-2xl bg-white border border-neutral-200 p-6 flex flex-col justify-between gap-4">
           <div>
-            <p className="text-xs font-semibold text-orange-700">
-              Mahosot Hospital · New Building · 4F · Zone A
+            <p className="text-xs font-semibold text-[#FB5A0A]">
+              {copy.locationBadge}
             </p>
-            <h2 className="mt-1 text-lg font-bold text-[#0F2942]">
+            <h2 className="mt-1 text-lg font-bold text-[#111111]">
               {copy.guidelines.seeMap}
             </h2>
-            <p className="mt-1 text-sm text-slate-600">
+            <p className="mt-1 text-sm text-neutral-700">
               {lang === 'lo'
                 ? 'ເບິ່ງແຜນຜັງຊັ້ນ 4 ໂຊນ A (ພະແນກສັນຍະກຳ), ຫ້ອງ 9/10 ແລະ ຈຸດຕ້ອນຮັບ.'
                 : 'View the 4th Floor Zone A Surgery Wing floor plan, Room 9/10 toy storage, and nurse reception.'}
@@ -138,7 +152,7 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
             <button
               type="button"
               onClick={() => setMapModalOpen(true)}
-              className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-orange-700 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-800 whitespace-nowrap shrink-0"
+              className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-[#FB5A0A] px-4 py-2 text-sm font-semibold text-white hover:bg-[#E04D05] whitespace-nowrap shrink-0"
             >
               <MapPin className="h-4 w-4" />
               {copy.guidelines.seeMap}
@@ -147,7 +161,7 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
               href="https://www.google.com/maps/search/?api=1&query=Mahosot+Hospital+Vientiane+Laos"
               target="_blank"
               rel="noreferrer"
-              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-[#0F2942] hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-sm font-medium text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
             >
               Google Maps
               <ExternalLink className="h-3.5 w-3.5" />
@@ -155,65 +169,44 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
           </div>
         </div>
 
-        <div className="rounded-2xl bg-white border border-slate-200 p-6 flex flex-col justify-between gap-4">
+        <div className="rounded-2xl bg-white border border-neutral-200 p-6 flex flex-col justify-between gap-4">
           <div>
-            <p className="text-xs font-semibold text-orange-700">
-              Bilingual Field Reference & Google Drive Docs
+            <p className="text-xs font-semibold text-[#FB5A0A]">
+              {lang === 'lo'
+                ? 'ຄູ່ມືພາກສະໜາມ ແລະ ເອກະສານ Google Drive'
+                : 'Field Reference & Google Drive Docs'}
             </p>
-            <h2 className="mt-1 text-lg font-bold text-[#0F2942]">
+            <h2 className="mt-1 text-lg font-bold text-[#111111]">
               {copy.guidelines.todoBtn}
             </h2>
-            <p className="mt-1 text-sm text-slate-600">
+            <p className="mt-1 text-sm text-neutral-700">
               {lang === 'lo'
-                ? 'ສະຫຼັບພາສາຄູ່ມືອາສາ ຫຼື ເປີດເອກະສານຄູ່ມືຈາກ Google Drive.'
-                : 'Toggle English/Lao view below or open team manuals stored in Google Drive.'}
+                ? 'ອ່ານຄຳແນະນຳສຳລັບອາສາສະໝັກດ້ານລຸ່ມ ຫຼື ເປີດເອກະສານຄູ່ມືທີມໃນ Google Drive.'
+                : 'Review volunteer instructions below or open shared team manuals stored in Google Drive.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="inline-flex items-center rounded-lg bg-slate-100 p-1">
-              {(
-                [
-                  { id: 'both', label: 'EN + ລາວ' },
-                  { id: 'en', label: 'EN' },
-                  { id: 'lo', label: 'ລາວ' },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setGuideLangMode(m.id)}
-                  className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold whitespace-nowrap ${
-                    guideLangMode === m.id
-                      ? 'bg-white text-[#0F2942] shadow-xs'
-                      : 'text-slate-600 hover:text-[#0F2942]'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-
             <button
               type="button"
               onClick={handleOpenDriveDocs}
-              className="min-h-[42px] inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#0F2942] hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="min-h-[42px] inline-flex items-center gap-2 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
             >
-              <FolderOpen className="h-4 w-4 text-orange-600" />
-              Drive Documents
+              <FolderOpen className="h-4 w-4 text-[#FB5A0A]" />
+              {lang === 'lo' ? 'ເອກະສານ Google Drive' : 'Drive Documents'}
             </button>
           </div>
         </div>
       </div>
 
       {/* Volunteer Guidelines Header */}
-      <div className="rounded-2xl bg-white border border-slate-200 p-6">
+      <div className="rounded-2xl bg-white border border-neutral-200 p-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-xl font-bold text-[#0F2942]">
+            <h1 className="text-xl font-bold text-[#111111]">
               {copy.guidelines.title}
             </h1>
-            <p className="mt-1 text-sm text-slate-600">{copy.guidelines.subtitle}</p>
+            <p className="mt-1 text-sm text-neutral-700">{copy.guidelines.subtitle}</p>
           </div>
           {isAdminOrLead && (
             <button
@@ -221,55 +214,49 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
               onClick={() => setEditMode((v) => !v)}
               className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
                 editMode
-                  ? 'border-orange-600 bg-orange-50 text-orange-800'
-                  : 'border-slate-300 bg-white text-[#0F2942]'
+                  ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A]'
+                  : 'border-neutral-300 bg-white text-[#111111] hover:bg-[#FCFCFA]'
               }`}
             >
               <Edit3 className="h-3.5 w-3.5" />
-              {editMode ? 'Done Editing' : 'Admin: Edit Guidelines'}
+              {editMode
+                ? lang === 'lo'
+                  ? 'ສຳເລັດການແກ້ໄຂ'
+                  : 'Done Editing'
+                : lang === 'lo'
+                  ? 'ແກ້ໄຂຄູ່ມືອາສາ'
+                  : 'Edit Guidelines'}
             </button>
           )}
         </div>
       </div>
 
-      {/* Volunteer Help & Guidelines Chatbot */}
+      {/* Volunteer Help & Guidelines Assistant */}
       <SupportChatbot lang={lang} />
 
-      {/* Structured Sections */}
+      {/* Structured Sections — strictly follows active UI language */}
       <div className="grid gap-6 lg:grid-cols-2">
         {activeSections.map((section) => (
           <section
             key={section.id}
-            className="rounded-2xl bg-white border border-slate-200 p-6"
+            className="rounded-2xl bg-white border border-neutral-200 p-6"
           >
-            <h2 className="text-lg font-bold text-[#0F2942]">
-              {guideLangMode === 'lo' ? section.titleLo : section.titleEn}
+            <h2 className="text-lg font-bold text-[#111111]">
+              {lang === 'lo' ? section.titleLo : section.titleEn}
             </h2>
-            {guideLangMode === 'both' && (
-              <p className="text-sm font-medium text-orange-700">{section.titleLo}</p>
-            )}
-            <p className="mt-1 text-xs text-slate-500">
-              {guideLangMode === 'lo' ? section.subtitleLo : section.subtitleEn}
+            <p className="mt-1 text-xs text-neutral-600">
+              {lang === 'lo' ? section.subtitleLo : section.subtitleEn}
             </p>
 
-            <div className="mt-4 divide-y divide-slate-100">
+            <div className="mt-4 divide-y divide-neutral-100">
               {section.items.map((item) => (
                 <div
                   key={item.id}
                   className="py-3.5 flex items-start justify-between gap-2"
                 >
-                  <div className="flex-1 space-y-1">
-                    {(guideLangMode === 'both' || guideLangMode === 'en') && (
-                      <p className="text-sm leading-relaxed text-[#0F2942]">
-                        {item.en}
-                      </p>
-                    )}
-                    {(guideLangMode === 'both' || guideLangMode === 'lo') && (
-                      <p className="text-xs leading-relaxed text-slate-600">
-                        {item.lo}
-                      </p>
-                    )}
-                  </div>
+                  <p className="flex-1 text-sm leading-relaxed text-[#111111]">
+                    {lang === 'lo' ? item.lo : item.en}
+                  </p>
 
                   {editMode && isAdminOrLead && (
                     <button
@@ -277,7 +264,7 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
                       disabled={busy}
                       onClick={() => handleDeleteChecklistItem(section.id, item.id)}
                       className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-rose-700 hover:bg-rose-50 shrink-0"
-                      title="Remove guideline item"
+                      title={lang === 'lo' ? 'ລຶບລາຍການນີ້' : 'Remove guideline item'}
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -287,38 +274,46 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
             </div>
 
             {editMode && isAdminOrLead && (
-              <div className="mt-3 pt-3 border-t border-slate-100">
+              <div className="mt-3 pt-3 border-t border-neutral-200">
                 {newItemSectionId === section.id ? (
                   <div className="space-y-2">
                     <input
                       type="text"
                       value={newItemEn}
                       onChange={(e) => setNewItemEn(e.target.value)}
-                      placeholder="New guideline rule (English)"
-                      className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                      placeholder={
+                        lang === 'lo'
+                          ? 'ຄຳແນະນຳໃໝ່ (ສະບັບພາສາອັງກິດ)'
+                          : 'New guideline rule (English version)'
+                      }
+                      className="w-full min-h-[38px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                     />
                     <input
                       type="text"
                       value={newItemLo}
                       onChange={(e) => setNewItemLo(e.target.value)}
-                      placeholder="ຄຳແນະນຳໃໝ່ (ພາສາລາວ)"
-                      className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                      placeholder={
+                        lang === 'lo'
+                          ? 'ຄຳແນະນຳໃໝ່ (ສະບັບພາສາລາວ)'
+                          : 'New guideline rule (Lao version)'
+                      }
+                      className="w-full min-h-[38px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                     />
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        disabled={busy || !newItemEn.trim()}
+                        disabled={busy || (!newItemEn.trim() && !newItemLo.trim())}
                         onClick={() => handleAddChecklistItem(section.id)}
-                        className="min-h-[36px] rounded-lg bg-orange-700 px-3 py-1.5 text-xs font-semibold text-white"
+                        className="min-h-[36px] rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
                       >
-                        Save Rule
+                        {lang === 'lo' ? 'ບັນທຶກຄຳແນະນຳ' : 'Save Rule'}
                       </button>
                       <button
                         type="button"
                         onClick={() => setNewItemSectionId(null)}
-                        className="min-h-[36px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600"
+                        className="min-h-[36px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs font-medium text-[#111111] hover:bg-[#FCFCFA]"
                       >
-                        Cancel
+                        {copy.common.cancel}
                       </button>
                     </div>
                   </div>
@@ -326,10 +321,10 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
                   <button
                     type="button"
                     onClick={() => setNewItemSectionId(section.id)}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-orange-700 hover:text-orange-900"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FB5A0A] hover:text-[#E04D05]"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    Add Checklist Item
+                    {lang === 'lo' ? 'ເພີ່ມລາຍການຄຳແນະນຳ' : 'Add Checklist Item'}
                   </button>
                 )}
               </div>
@@ -339,17 +334,17 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
       </div>
 
       {/* Registration Day Task Briefs */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-6">
-        <h2 className="text-lg font-bold text-[#0F2942]">
+      <section className="rounded-2xl bg-white border border-neutral-200 p-6">
+        <h2 className="text-lg font-bold text-[#111111]">
           {copy.support.briefsTitle}
         </h2>
-        <p className="mt-1 text-sm text-slate-600">
+        <p className="mt-1 text-sm text-neutral-700">
           {lang === 'lo'
             ? 'ກົດເບິ່ງລາຍລະອຽດໜ້າວຽກແຕ່ລະໂຕະສຳລັບມື້ລົງທະບຽນ.'
             : 'Expand each role below to review responsibilities before Registration Day.'}
         </p>
 
-        <div className="mt-4 divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+        <div className="mt-4 divide-y divide-neutral-200 border border-neutral-200 rounded-xl overflow-hidden">
           {REGISTRATION_TASK_BRIEFS.map((brief) => {
             const isOpen = openBriefId === brief.id;
             return (
@@ -357,66 +352,45 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setOpenBriefId(isOpen ? null : brief.id)}
-                  className="w-full min-h-[54px] flex items-center justify-between gap-4 px-5 py-4 text-left hover:bg-slate-50 transition-colors"
+                  className="w-full min-h-[54px] flex items-center justify-between gap-4 px-5 py-4 text-left hover:bg-[#FCFCFA] transition-colors"
                   aria-expanded={isOpen}
                 >
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
-                      {(guideLangMode === 'both' || guideLangMode === 'en') && (
-                        <span className="text-sm font-bold text-[#0F2942]">
-                          {brief.roleEn}
-                        </span>
-                      )}
-                      {guideLangMode === 'both' && (
-                        <span aria-hidden="true" className="text-slate-300">·</span>
-                      )}
-                      {(guideLangMode === 'both' || guideLangMode === 'lo') && (
-                        <span className="text-sm font-medium text-orange-700">
-                          {brief.roleLo}
-                        </span>
-                      )}
-                      <span aria-hidden="true" className="text-slate-300">·</span>
-                      <span className="text-xs text-slate-500">{brief.languageNeed}</span>
+                      <span className="text-sm font-bold text-[#111111]">
+                        {lang === 'lo' ? brief.roleLo : brief.roleEn}
+                      </span>
+                      <span aria-hidden="true" className="text-neutral-300">
+                        ·
+                      </span>
+                      <span className="text-xs font-medium text-[#FB5A0A]">
+                        {formatBriefLanguageNeed(brief.languageNeed)}
+                      </span>
                     </div>
-                    <p className="mt-0.5 text-xs text-slate-600">
-                      {guideLangMode === 'lo' || (guideLangMode === 'both' && lang === 'lo')
-                        ? brief.summaryLo
-                        : brief.summaryEn}
+                    <p className="mt-0.5 text-xs text-neutral-700">
+                      {lang === 'lo' ? brief.summaryLo : brief.summaryEn}
                     </p>
                   </div>
                   {isOpen ? (
-                    <ChevronUp className="h-5 w-5 text-slate-500 shrink-0" />
+                    <ChevronUp className="h-5 w-5 text-neutral-600 shrink-0" />
                   ) : (
-                    <ChevronDown className="h-5 w-5 text-slate-500 shrink-0" />
+                    <ChevronDown className="h-5 w-5 text-neutral-600 shrink-0" />
                   )}
                 </button>
 
                 {isOpen && (
-                  <div className="border-t border-slate-100 bg-[#FAF9F6] px-5 py-4 grid gap-4 sm:grid-cols-2 text-xs text-slate-700">
-                    {(guideLangMode === 'both' || guideLangMode === 'en') && (
-                      <div>
-                        <p className="font-semibold text-[#0F2942] mb-2">
-                          Key Responsibilities (EN)
-                        </p>
-                        <ul className="space-y-1.5 leading-relaxed">
-                          {brief.responsibilitiesEn.map((r, i) => (
-                            <li key={i}>• {r}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    {(guideLangMode === 'both' || guideLangMode === 'lo') && (
-                      <div>
-                        <p className="font-semibold text-[#0F2942] mb-2">
-                          ໜ້າທີ່ຫຼັກ (ລາວ)
-                        </p>
-                        <ul className="space-y-1.5 leading-relaxed">
-                          {brief.responsibilitiesLo.map((r, i) => (
-                            <li key={i}>• {r}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
+                  <div className="border-t border-neutral-200 bg-[#FCFCFA] px-5 py-4 text-xs text-[#111111]">
+                    <p className="font-semibold text-[#111111] mb-2">
+                      {lang === 'lo' ? 'ໜ້າທີ່ຮັບຜິດຊອບຫຼັກ' : 'Key Responsibilities'}
+                    </p>
+                    <ul className="space-y-1.5 leading-relaxed text-neutral-800">
+                      {(lang === 'lo'
+                        ? brief.responsibilitiesLo
+                        : brief.responsibilitiesEn
+                      ).map((r, i) => (
+                        <li key={i}>• {r}</li>
+                      ))}
+                    </ul>
                   </div>
                 )}
               </div>
@@ -428,52 +402,78 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
       {/* Embedded Map Modal */}
       {mapModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="map-modal-title"
         >
-          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 shadow-2xl p-6">
+          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-neutral-200 shadow-2xl p-6">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <h3 id="map-modal-title" className="text-lg font-bold text-[#0F2942]">
-                  Mahosot Hospital — 4th Floor, Zone A (Department of Surgery)
+                <h3 id="map-modal-title" className="text-lg font-bold text-[#111111]">
+                  {lang === 'lo'
+                    ? 'ໂຮງໝໍມະໂຫສົດ — ຕຶກໃໝ່, ຊັ້ນ 4, ໂຊນ A (ພະແນກສັນຍະກຳ)'
+                    : 'Mahosot Hospital — 4th Floor, Zone A (Department of Surgery)'}
                 </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  ໂຮງໝໍມະໂຫສົດ ຕຶກໃໝ່, ຊັ້ນ 4, ໂຊນ A — ພະແນກສັນຍະກຳ (ຫ້ອງ 9/10)
+                <p className="mt-0.5 text-xs text-neutral-600">
+                  {lang === 'lo'
+                    ? 'ຈຸດຕ້ອນຮັບພະຍາບານ, ຫ້ອງເກັບເຄື່ອງຫຼິ້ນ 9/10 ແລະ ເຂດຫຼິ້ນເດັກນ້ອຍ'
+                    : 'Nurse reception desk, Room 9/10 toy storage, and children play zone'}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setMapModalOpen(false)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
-                aria-label="Close map modal"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 hover:text-[#111111]"
+                aria-label={copy.common.close}
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-[#FAF9F6]">
+            <div className="mt-4 overflow-hidden rounded-xl border border-neutral-200 bg-[#FCFCFA]">
               <img
                 src="./src/assets/images/mahosot_floorplan_diagram_1796637980722.jpg"
-                alt="Mahosot Hospital 4th Floor Zone A Floor Plan"
+                alt={
+                  lang === 'lo'
+                    ? 'ແຜນຜັງໂຮງໝໍມະໂຫສົດ ຊັ້ນ 4 ໂຊນ A'
+                    : 'Mahosot Hospital 4th Floor Zone A Floor Plan'
+                }
                 referrerPolicy="no-referrer"
                 className="w-full object-contain max-h-[460px]"
               />
             </div>
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-3 text-xs text-slate-700">
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
-                <p className="font-semibold text-[#0F2942]">Reception & Nurse Desk</p>
-                <p className="mt-1">Sign attendance sheet, collect Room 10 key & badges.</p>
+            <div className="mt-4 grid gap-3 sm:grid-cols-3 text-xs text-neutral-800">
+              <div className="rounded-xl bg-[#FCFCFA] border border-neutral-200 p-3">
+                <p className="font-semibold text-[#111111]">
+                  {lang === 'lo' ? 'ຈຸດຕ້ອນຮັບ ແລະ ໂຕະພະຍາບານ' : 'Reception & Nurse Desk'}
+                </p>
+                <p className="mt-1">
+                  {lang === 'lo'
+                    ? 'ເຊັນໃບລົງຊື່ເຂົ້າຮ່ວມ, ຮັບກະແຈຫ້ອງ 10 ແລະ ປ້າຍອາສາ.'
+                    : 'Sign attendance sheet, collect Room 10 key & badges.'}
+                </p>
               </div>
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
-                <p className="font-semibold text-[#0F2942]">Room 9 / Room 10 Storage</p>
-                <p className="mt-1">Black toy box, clean volunteer play mats, art supplies.</p>
+              <div className="rounded-xl bg-[#FCFCFA] border border-neutral-200 p-3">
+                <p className="font-semibold text-[#111111]">
+                  {lang === 'lo' ? 'ຫ້ອງເກັບເຄື່ອງ 9 / 10' : 'Room 9 / Room 10 Storage'}
+                </p>
+                <p className="mt-1">
+                  {lang === 'lo'
+                    ? 'ກ່ອງເຄື່ອງຫຼິ້ນສີດຳ, ເສື່ອປູຫຼິ້ນທີ່ສະອາດ ແລະ ອຸປະກອນສິລະປະ.'
+                    : 'Black toy box, clean volunteer play mats, art supplies.'}
+                </p>
               </div>
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
-                <p className="font-semibold text-[#0F2942]">Children Play Zone</p>
-                <p className="mt-1">Keep toys inside Zone A mat area; sanitize after shift.</p>
+              <div className="rounded-xl bg-[#FCFCFA] border border-neutral-200 p-3">
+                <p className="font-semibold text-[#111111]">
+                  {lang === 'lo' ? 'ເຂດຫຼິ້ນເດັກນ້ອຍ' : 'Children Play Zone'}
+                </p>
+                <p className="mt-1">
+                  {lang === 'lo'
+                    ? 'ຮັກສາເຄື່ອງຫຼິ້ນໃນເຂດເສື່ອໂຊນ A ແລະ ທຳຄວາມສະອາດຫຼັງຈົບຮອບ.'
+                    : 'Keep toys inside Zone A mat area; sanitize after shift.'}
+                </p>
               </div>
             </div>
           </div>
@@ -483,36 +483,44 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
       {/* Google Drive Documents Modal */}
       {driveModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-xl rounded-2xl bg-white border border-slate-200 shadow-2xl p-6">
+          <div className="w-full max-w-xl rounded-2xl bg-white border border-neutral-200 shadow-2xl p-6">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <h3 className="text-lg font-bold text-[#0F2942]">
-                  Google Drive Volunteer Documents
+                <h3 className="text-lg font-bold text-[#111111]">
+                  {lang === 'lo'
+                    ? 'ເອກະສານອາສາສະໝັກໃນ Google Drive'
+                    : 'Google Drive Volunteer Documents'}
                 </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Access hospital maps, orientation PDFs, and volunteer checklists in Drive.
+                <p className="mt-0.5 text-xs text-neutral-600">
+                  {lang === 'lo'
+                    ? 'ເຂົ້າເຖິງແຜນຜັງໂຮງໝໍ, ໄຟລ໌ PDF ຄູ່ມື ແລະ ລາຍການກວດສອບອາສາ.'
+                    : 'Access hospital maps, orientation PDFs, and volunteer checklists in Drive.'}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setDriveModalOpen(false)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
-                aria-label="Close Drive documents"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 hover:text-[#111111]"
+                aria-label={copy.common.close}
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
             {!workspaceToken ? (
-              <div className="mt-4 rounded-xl bg-slate-50 border border-slate-200 p-5 text-center">
-                <p className="text-sm text-slate-700">
+              <div className="mt-4 rounded-xl bg-[#FCFCFA] border border-neutral-200 p-5 text-center">
+                <p className="text-sm text-neutral-700">
                   {currentUser
-                    ? 'Sign in with Google inside Settings to browse your Google Drive maps and volunteer docs.'
-                    : 'Please sign in first to access Google Workspace Settings and Drive documents.'}
+                    ? lang === 'lo'
+                      ? 'ກະລຸນາເຂົ້າສູ່ລະບົບດ້ວຍ Google ໃນໜ້າການຕັ້ງຄ່າ ເພື່ອເປີດແຜນຜັງ ແລະ ເອກະສານໃນ Google Drive.'
+                      : 'Sign in with Google inside Settings to browse your Google Drive maps and volunteer docs.'
+                    : lang === 'lo'
+                      ? 'ກະລຸນາເຂົ້າສູ່ລະບົບກ່ອນ ເພື່ອເຂົ້າເຖິງການຕັ້ງຄ່າ ແລະ ເອກະສານ Google Drive.'
+                      : 'Please sign in first to access Google Workspace Settings and Drive documents.'}
                 </p>
                 {currentUser && (
                   <button
@@ -521,25 +529,31 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
                       setDriveModalOpen(false);
                       onOpenSettings();
                     }}
-                    className="mt-3 min-h-[40px] rounded-lg bg-orange-700 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-800"
+                    className="mt-3 min-h-[40px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
                   >
-                    Open Google Workspace Settings
+                    {lang === 'lo'
+                      ? 'ເປີດການຕັ້ງຄ່າ Google Sheets & Drive'
+                      : 'Open Google Workspace Settings'}
                   </button>
                 )}
               </div>
             ) : driveLoading ? (
-              <p className="mt-6 text-center text-sm text-slate-500">
-                Loading Google Drive files...
+              <p className="mt-6 text-center text-sm text-neutral-600">
+                {lang === 'lo'
+                  ? 'ກຳລັງໂຫຼດໄຟລ໌ຈາກ Google Drive...'
+                  : 'Loading Google Drive files...'}
               </p>
             ) : driveError ? (
               <p className="mt-4 rounded-lg bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800">
                 {driveError}
               </p>
             ) : (
-              <div className="mt-4 max-h-72 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200">
+              <div className="mt-4 max-h-72 overflow-y-auto divide-y divide-neutral-100 rounded-xl border border-neutral-200">
                 {driveDocs.length === 0 ? (
-                  <p className="p-6 text-center text-xs text-slate-500">
-                    No files found in Google Drive.
+                  <p className="p-6 text-center text-xs text-neutral-600">
+                    {lang === 'lo'
+                      ? 'ບໍ່ພົບໄຟລ໌ໃນ Google Drive.'
+                      : 'No files found in Google Drive.'}
                   </p>
                 ) : (
                   driveDocs.map((doc) => (
@@ -548,8 +562,8 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
                       className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <FileText className="h-4 w-4 text-orange-600 shrink-0" />
-                        <span className="font-medium text-[#0F2942] truncate">
+                        <FileText className="h-4 w-4 text-[#FB5A0A] shrink-0" />
+                        <span className="font-medium text-[#111111] truncate">
                           {doc.name}
                         </span>
                       </div>
@@ -558,9 +572,10 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
                           href={doc.webViewLink}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1 font-semibold text-orange-700 hover:text-orange-900 shrink-0"
+                          className="inline-flex items-center gap-1 font-semibold text-[#FB5A0A] hover:text-[#E04D05] shrink-0"
                         >
-                          Open <ExternalLink className="h-3.5 w-3.5" />
+                          {lang === 'lo' ? 'ເປີດ' : 'Open'}{' '}
+                          <ExternalLink className="h-3.5 w-3.5" />
                         </a>
                       )}
                     </div>

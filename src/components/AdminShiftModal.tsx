@@ -1,6 +1,17 @@
-import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Plus, Trash2, UserPlus, X, XCircle } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
+  Plus,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  DuplicateMatchCandidate,
+  DuplicateMatchReason,
   ParticipationMode,
   RegistrationDeskType,
   ShiftCategory,
@@ -9,41 +20,85 @@ import {
   ShiftStatus,
   SpokenLanguages,
   TimePeriod,
+  UILanguage,
   VolunteerRole,
 } from '../types/volunteer.ts';
 import { apiService } from '../services/apiService.ts';
 import {
+  formatDateWithYear,
   getDisplayName,
+  getModeLabel,
   getParticipantApprovalStatus,
+  getPeriodLabel,
+  getRegistrationDeskLabel,
+  getRoleLabel,
+  getShiftActivitiesText,
   getShiftCapacityState,
+  getShiftCycleKey,
+  getShiftYear,
+  getSpokenLangLabel,
+  getStatusLabel,
   MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+  normalizeCertificateNameKey,
+  normalizePhoneKey,
+  screenDuplicateParticipantsClient,
 } from '../utils/shiftHelpers.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 
 interface AdminShiftModalProps {
   open: boolean;
+  lang: UILanguage;
   shift: ShiftSlot | null; // null = create new shift
+  shifts?: ShiftSlot[];
   defaultDate?: string;
   defaultIsPrepWindow?: boolean;
   isAdmin?: boolean;
-  onSaved: (updatedOrCreated: ShiftSlot) => void;
-  onDeleted: (deletedId: string) => void;
+  onDirtyChange?: (sourceKey: string, isDirty: boolean) => void;
+  onSaved: (updatedOrCreated: ShiftSlot, prevSnapshot?: ShiftSlot) => void;
+  onDeleted: (deletedId: string, deletedSnapshot?: ShiftSlot) => void;
   onClose: () => void;
+}
+
+const DIRTY_KEY = 'admin-shift-modal';
+
+function computeDefaultCycle(dateStr: string, isPrep: boolean): string {
+  const yr = getShiftYear(dateStr);
+  if (isPrep) return `prep-${yr}`;
+  const m = (dateStr || '').match(/^(\d{4})-(\d{2})-\d{2}$/);
+  return m ? `${m[1]}-${m[2]}` : String(yr);
+}
+
+function formatMatchReason(reason: DuplicateMatchReason, lang: UILanguage): string {
+  if (lang === 'lo') {
+    if (reason === 'fullName') return 'ຊື່ເຕັມ';
+    if (reason === 'nickname') return 'ຊື່ຫຼິ້ນ';
+    if (reason === 'phone') return 'ເບີໂທ';
+    return 'ອີເມວ';
+  }
+  if (reason === 'fullName') return 'Full Name';
+  if (reason === 'nickname') return 'Nickname';
+  if (reason === 'phone') return 'Phone';
+  return 'Email';
 }
 
 export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
   open,
+  lang,
   shift,
+  shifts = [],
   defaultDate,
   defaultIsPrepWindow = false,
   isAdmin = false,
+  onDirtyChange,
   onSaved,
   onDeleted,
   onClose,
 }) => {
   const isEditing = Boolean(shift);
+  const initialDate = shift?.date || defaultDate || '2027-01-11';
+  const initialPrep = Boolean(shift ? shift.isPrepWindow : defaultIsPrepWindow);
 
-  const [date, setDate] = useState(shift?.date || '2027-01-11');
+  const [date, setDate] = useState(initialDate);
   const [timeRange, setTimeRange] = useState(shift?.timeRange || '09:30 - 11:30');
   const [startTime, setStartTime] = useState(shift?.startTime || '09:30');
   const [period, setPeriod] = useState<TimePeriod>(shift?.period || 'Morning');
@@ -53,6 +108,8 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
   const [deskType, setDeskType] = useState<RegistrationDeskType>(
     shift?.deskType || 'Registration Desk',
   );
+  const [roleLabel, setRoleLabel] = useState(shift?.roleLabel || '');
+  const [roleLabelLo, setRoleLabelLo] = useState(shift?.roleLabelLo || '');
   const [activitiesText, setActivitiesText] = useState(
     shift?.activities.join(', ') || '',
   );
@@ -67,8 +124,13 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
   );
   const [status, setStatus] = useState<ShiftStatus>(shift?.status || 'Pending');
   const [notes, setNotes] = useState(shift?.notes || '');
-  const [isPrepWindow, setIsPrepWindow] = useState(
-    Boolean(shift?.isPrepWindow ?? defaultIsPrepWindow),
+  const [notesLo, setNotesLo] = useState(shift?.notesLo || '');
+  const [isPrepWindow, setIsPrepWindow] = useState(initialPrep);
+  const [cohortYear, setCohortYear] = useState<number>(
+    shift?.cohortYear || getShiftYear(initialDate),
+  );
+  const [programCycle, setProgramCycle] = useState<string>(
+    shift ? getShiftCycleKey(shift) : computeDefaultCycle(initialDate, initialPrep),
   );
 
   // Manual volunteer add form
@@ -85,35 +147,201 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
-  useEffect(() => {
-    if (!open) return;
-    setErrorMsg(null);
-    setDate(shift?.date || defaultDate || '2027-01-11');
-    setTimeRange(shift?.timeRange || '09:30 - 11:30');
-    setStartTime(shift?.startTime || '09:30');
-    setPeriod(shift?.period || 'Morning');
-    setCategory(shift?.category || 'activity');
-    setDeskType(shift?.deskType || 'Registration Desk');
-    setActivitiesText(shift?.activities.join(', ') || '');
-    setActivitiesLo(shift?.activitiesLo || '');
-    setLeadersText(shift?.leaders.join(', ') || '');
-    setMinVolunteers(shift?.minVolunteers ?? 2);
-    setMaxVolunteers(
+  const baselineValues = useMemo(() => {
+    const baseDate = shift?.date || defaultDate || '2027-01-11';
+    const basePrep = Boolean(shift ? shift.isPrepWindow : defaultIsPrepWindow);
+    const baseMax =
       shift?.category === 'registration'
         ? Math.max(1, shift.maxVolunteers ?? 1)
         : Math.max(
             MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
             shift?.maxVolunteers ?? MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-          ),
-    );
-    setStatus(shift?.status || 'Pending');
-    setNotes(shift?.notes || '');
-    setIsPrepWindow(Boolean(shift ? shift.isPrepWindow : defaultIsPrepWindow));
-    setVolMode(shift?.category === 'online' ? 'online' : 'onsite');
-    setVolStatus(shift?.status || 'Pending');
-  }, [open, shift, defaultDate, defaultIsPrepWindow]);
+          );
+    return {
+      date: baseDate,
+      timeRange: shift?.timeRange || '09:30 - 11:30',
+      startTime: shift?.startTime || '09:30',
+      period: shift?.period || ('Morning' as TimePeriod),
+      category: shift?.category || ('activity' as ShiftCategory),
+      deskType: shift?.deskType || ('Registration Desk' as RegistrationDeskType),
+      roleLabel: shift?.roleLabel || '',
+      roleLabelLo: shift?.roleLabelLo || '',
+      activitiesText: shift?.activities.join(', ') || '',
+      activitiesLo: shift?.activitiesLo || '',
+      leadersText: shift?.leaders.join(', ') || '',
+      minVolunteers: shift?.minVolunteers ?? 2,
+      maxVolunteers: baseMax,
+      status: shift?.status || ('Pending' as ShiftStatus),
+      notes: shift?.notes || '',
+      notesLo: shift?.notesLo || '',
+      isPrepWindow: basePrep,
+      cohortYear: shift?.cohortYear || getShiftYear(baseDate),
+      programCycle: shift
+        ? getShiftCycleKey(shift)
+        : computeDefaultCycle(baseDate, basePrep),
+    };
+  }, [shift, defaultDate, defaultIsPrepWindow]);
+
+  useEffect(() => {
+    if (!open) return;
+    setErrorMsg(null);
+    setDate(baselineValues.date);
+    setTimeRange(baselineValues.timeRange);
+    setStartTime(baselineValues.startTime);
+    setPeriod(baselineValues.period);
+    setCategory(baselineValues.category);
+    setDeskType(baselineValues.deskType);
+    setRoleLabel(baselineValues.roleLabel);
+    setRoleLabelLo(baselineValues.roleLabelLo);
+    setActivitiesText(baselineValues.activitiesText);
+    setActivitiesLo(baselineValues.activitiesLo);
+    setLeadersText(baselineValues.leadersText);
+    setMinVolunteers(baselineValues.minVolunteers);
+    setMaxVolunteers(baselineValues.maxVolunteers);
+    setStatus(baselineValues.status);
+    setNotes(baselineValues.notes);
+    setNotesLo(baselineValues.notesLo);
+    setIsPrepWindow(baselineValues.isPrepWindow);
+    setCohortYear(baselineValues.cohortYear);
+    setProgramCycle(baselineValues.programCycle);
+    setVolName('');
+    setVolNickname('');
+    setVolPhone('');
+    setVolEmail('');
+    setVolMode(baselineValues.category === 'online' ? 'online' : 'onsite');
+    setVolStatus(baselineValues.status);
+  }, [open, baselineValues]);
+
+  const isDirty = useMemo(() => {
+    if (!open) return false;
+    const shiftFormChanged =
+      date !== baselineValues.date ||
+      timeRange !== baselineValues.timeRange ||
+      startTime !== baselineValues.startTime ||
+      period !== baselineValues.period ||
+      category !== baselineValues.category ||
+      (category === 'registration' && deskType !== baselineValues.deskType) ||
+      roleLabel !== baselineValues.roleLabel ||
+      roleLabelLo !== baselineValues.roleLabelLo ||
+      activitiesText !== baselineValues.activitiesText ||
+      activitiesLo !== baselineValues.activitiesLo ||
+      leadersText !== baselineValues.leadersText ||
+      minVolunteers !== baselineValues.minVolunteers ||
+      maxVolunteers !== baselineValues.maxVolunteers ||
+      status !== baselineValues.status ||
+      notes !== baselineValues.notes ||
+      notesLo !== baselineValues.notesLo ||
+      isPrepWindow !== baselineValues.isPrepWindow ||
+      cohortYear !== baselineValues.cohortYear ||
+      programCycle !== baselineValues.programCycle;
+
+    const addParticipantDraft =
+      volName.trim().length > 0 ||
+      volNickname.trim().length > 0 ||
+      volPhone.trim().length > 0 ||
+      volEmail.trim().length > 0;
+
+    return shiftFormChanged || addParticipantDraft;
+  }, [
+    open,
+    date,
+    timeRange,
+    startTime,
+    period,
+    category,
+    deskType,
+    roleLabel,
+    roleLabelLo,
+    activitiesText,
+    activitiesLo,
+    leadersText,
+    minVolunteers,
+    maxVolunteers,
+    status,
+    notes,
+    notesLo,
+    isPrepWindow,
+    cohortYear,
+    programCycle,
+    volName,
+    volNickname,
+    volPhone,
+    volEmail,
+    baselineValues,
+  ]);
+
+  useEffect(() => {
+    onDirtyChange?.(DIRTY_KEY, isDirty);
+    return () => {
+      onDirtyChange?.(DIRTY_KEY, false);
+    };
+  }, [isDirty, onDirtyChange]);
+
+  // Duplicate volunteer screening against existing schedule roster
+  const duplicateMatches = useMemo(() => {
+    if (!open || !isEditing) return [];
+    return screenDuplicateParticipantsClient(
+      {
+        fullName: volName,
+        nickname: volNickname,
+        phone: volPhone,
+        email: volEmail,
+      },
+      shifts,
+    ).slice(0, 5);
+  }, [open, isEditing, volName, volNickname, volPhone, volEmail, shifts]);
+
+  const alreadyOnCurrentShift = useMemo(() => {
+    if (!shift) return false;
+    const qName = normalizeCertificateNameKey(volName);
+    const qPhone = normalizePhoneKey(volPhone);
+    const qEmail = volEmail.trim().toLowerCase();
+    return shift.participants.some((p) => {
+      const pName = normalizeCertificateNameKey(p.name);
+      const pPhone = normalizePhoneKey(p.phone);
+      const pEmail = (p.email || '').trim().toLowerCase();
+      return (
+        (qName.length >= 2 && pName === qName) ||
+        (qPhone.length >= 7 && pPhone && pPhone === qPhone) ||
+        (qEmail.length >= 3 && pEmail && pEmail === qEmail)
+      );
+    });
+  }, [shift, volName, volPhone, volEmail]);
 
   if (!open) return null;
+
+  const handleDateChange = (nextDate: string) => {
+    const prevDateYear = getShiftYear(date);
+    const prevDefaultCycle = computeDefaultCycle(date, isPrepWindow);
+    setDate(nextDate);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+      const nextYear = getShiftYear(nextDate);
+      if (cohortYear === prevDateYear) {
+        setCohortYear(nextYear);
+      }
+      if (!programCycle.trim() || programCycle.trim() === prevDefaultCycle) {
+        setProgramCycle(computeDefaultCycle(nextDate, isPrepWindow));
+      }
+    }
+  };
+
+  const handlePrepWindowToggle = (nextPrep: boolean) => {
+    const prevDefaultCycle = computeDefaultCycle(date, isPrepWindow);
+    setIsPrepWindow(nextPrep);
+    if (!programCycle.trim() || programCycle.trim() === prevDefaultCycle) {
+      setProgramCycle(computeDefaultCycle(date, nextPrep));
+    }
+  };
+
+  const handleApplyDuplicateProfile = (candidate: DuplicateMatchCandidate) => {
+    setVolName(candidate.fullName);
+    setVolNickname(candidate.nickname || '');
+    setVolPhone(candidate.phone || '');
+    setVolEmail(candidate.email || '');
+    if (candidate.languages) setVolLang(candidate.languages);
+    if (candidate.preferredRole) setVolRole(candidate.preferredRole);
+    if (candidate.participationMode) setVolMode(candidate.participationMode);
+  };
 
   const handleSaveShift = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,63 +356,64 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const parsedYear =
+      Number.isFinite(Number(cohortYear)) && Number(cohortYear) >= 2020
+        ? Number(cohortYear)
+        : getShiftYear(date);
+    const resolvedCycle =
+      programCycle.trim() ||
+      computeDefaultCycle(date, category === 'activity' ? isPrepWindow : false);
+
+    const payload = {
+      date,
+      timeRange,
+      startTime,
+      period,
+      category,
+      deskType: category === 'registration' ? deskType : undefined,
+      roleLabel: roleLabel.trim() || undefined,
+      roleLabelLo: roleLabelLo.trim() || undefined,
+      activities,
+      activitiesLo,
+      leaders,
+      minVolunteers: Number.isFinite(Number(minVolunteers))
+        ? Math.max(0, Number(minVolunteers))
+        : 2,
+      maxVolunteers:
+        category === 'registration'
+          ? Math.max(1, Number(maxVolunteers) || 1)
+          : Math.max(
+              MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+              Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+            ),
+      status,
+      notes,
+      notesLo,
+      isPrepWindow: category === 'activity' ? isPrepWindow : false,
+      cohortYear: parsedYear,
+      programCycle: resolvedCycle,
+    };
+
     try {
       if (isEditing && shift) {
-        const updated = await apiService.adminUpdateShift(shift.id, {
-          date,
-          timeRange,
-          startTime,
-          period,
-          category,
-          deskType: category === 'registration' ? deskType : undefined,
-          activities,
-          activitiesLo,
-          leaders,
-          minVolunteers: Number.isFinite(Number(minVolunteers))
-            ? Math.max(0, Number(minVolunteers))
-            : 2,
-          maxVolunteers:
-            category === 'registration'
-              ? Math.max(1, Number(maxVolunteers) || 1)
-              : Math.max(
-                  MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-                  Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-                ),
-          status,
-          notes,
-          isPrepWindow: category === 'activity' ? isPrepWindow : false,
-        });
-        onSaved(updated);
+        const prevSnapshot = structuredClone(shift);
+        const updated = await apiService.adminUpdateShift(shift.id, payload);
+        onDirtyChange?.(DIRTY_KEY, false);
+        onSaved(updated, prevSnapshot);
       } else {
-        const created = await apiService.adminCreateShift({
-          date,
-          timeRange,
-          startTime,
-          period,
-          category,
-          deskType: category === 'registration' ? deskType : undefined,
-          activities,
-          activitiesLo,
-          leaders,
-          minVolunteers: Number.isFinite(Number(minVolunteers))
-            ? Math.max(0, Number(minVolunteers))
-            : 2,
-          maxVolunteers:
-            category === 'registration'
-              ? Math.max(1, Number(maxVolunteers) || 1)
-              : Math.max(
-                  MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-                  Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-                ),
-          status,
-          notes,
-          isPrepWindow: category === 'activity' ? isPrepWindow : false,
-        });
+        const created = await apiService.adminCreateShift(payload);
+        onDirtyChange?.(DIRTY_KEY, false);
         onSaved(created);
       }
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save shift.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດບັນທຶກຮອບອາສາໄດ້.'
+            : 'Failed to save shift.',
+      );
     } finally {
       setBusy(false);
     }
@@ -194,6 +423,7 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
     if (!shift || volName.trim().length < 2) return;
     setBusy(true);
     setErrorMsg(null);
+    const prevSnapshot = structuredClone(shift);
     try {
       const updated = await apiService.adminAddParticipant(shift.id, {
         name: volName.trim(),
@@ -205,13 +435,19 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
         participationMode: volMode,
         status: volStatus,
       });
-      onSaved(updated);
+      onSaved(updated, prevSnapshot);
       setVolName('');
       setVolNickname('');
       setVolPhone('');
       setVolEmail('');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to add volunteer.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດເພີ່ມອາສາສະໝັກໄດ້.'
+            : 'Failed to add volunteer.',
+      );
     } finally {
       setBusy(false);
     }
@@ -224,15 +460,22 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
     if (!shift) return;
     setBusy(true);
     setErrorMsg(null);
+    const prevSnapshot = structuredClone(shift);
     try {
       const updated = await apiService.adminUpdateParticipant(
         shift.id,
         participant.id,
         patch,
       );
-      onSaved(updated);
+      onSaved(updated, prevSnapshot);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to update volunteer.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດປັບປຸງຂໍ້ມູນອາສາສະໝັກໄດ້.'
+            : 'Failed to update volunteer.',
+      );
     } finally {
       setBusy(false);
     }
@@ -242,11 +485,21 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
     if (!shift) return;
     setBusy(true);
     setErrorMsg(null);
+    const prevSnapshot = structuredClone(shift);
     try {
-      const updated = await apiService.adminRemoveParticipant(shift.id, participantId);
-      onSaved(updated);
+      const updated = await apiService.adminRemoveParticipant(
+        shift.id,
+        participantId,
+      );
+      onSaved(updated, prevSnapshot);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to remove volunteer.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດນຳອາສາສະໝັກອອກຈາກຮອບໄດ້.'
+            : 'Failed to remove volunteer.',
+      );
     } finally {
       setBusy(false);
     }
@@ -259,16 +512,21 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
     if (!shift) return;
     setBusy(true);
     setErrorMsg(null);
+    const prevSnapshot = structuredClone(shift);
     try {
       const updated = await apiService.adminDecideShiftApproval(
         shift.id,
         participantId,
         decision,
       );
-      onSaved(updated);
+      onSaved(updated, prevSnapshot);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to update volunteer approval.',
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດອັບເດດການອະນຸມັດໄດ້.'
+            : 'Failed to update volunteer approval.',
       );
     } finally {
       setBusy(false);
@@ -279,13 +537,21 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
     if (!shift) return;
     setBusy(true);
     setErrorMsg(null);
+    const deletedSnapshot = structuredClone(shift);
     try {
       await apiService.adminDeleteShift(shift.id);
       setConfirmDeleteOpen(false);
-      onDeleted(shift.id);
+      onDirtyChange?.(DIRTY_KEY, false);
+      onDeleted(shift.id, deletedSnapshot);
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete shift.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດລຶບຮອບອາສາໄດ້.'
+            : 'Failed to delete shift.',
+      );
       setConfirmDeleteOpen(false);
     } finally {
       setBusy(false);
@@ -295,29 +561,37 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
   return (
     <>
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
         role="dialog"
         aria-modal="true"
         aria-labelledby="admin-shift-modal-title"
       >
-        <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 shadow-2xl p-6">
-          <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
+        <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-neutral-200 shadow-2xl p-6 text-[#111111]">
+          <div className="flex items-start justify-between gap-4 border-b border-neutral-200 pb-4">
             <div>
               <h2
                 id="admin-shift-modal-title"
-                className="text-xl font-bold text-[#0F2942]"
+                className="text-xl font-bold text-[#111111]"
               >
-                {isEditing ? 'Admin: Edit Shift & Volunteers' : 'Admin: Add New Shift'}
+                {lang === 'lo'
+                  ? isEditing
+                    ? 'ຜູ້ດູແລລະບົບ: ແກ້ໄຂຮອບອາສາ ແລະ ລາຍຊື່ອາສາສະໝັກ'
+                    : 'ຜູ້ດູແລລະບົບ: ເພີ່ມຮອບອາສາໃໝ່'
+                  : isEditing
+                    ? 'Admin: Edit Shift & Volunteers'
+                    : 'Admin: Add New Shift'}
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Manually update shift schedule, capacity, leaders, and assigned volunteers.
+              <p className="mt-0.5 text-xs text-neutral-600">
+                {lang === 'lo'
+                  ? 'ປັບປຸງວັນທີ, ເວລາ, ຈຳນວນຮັບ, ຜູ້ນຳອາສາ ແລະ ລາຍຊື່ອາສາສະໝັກໃນຮອບນີ້.'
+                  : 'Manually update shift schedule, capacity, leaders, program cycle, and assigned volunteers.'}
               </p>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
-              aria-label="Close modal"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-neutral-500 hover:bg-[#FCFCFA] hover:text-[#111111]"
+              aria-label={lang === 'lo' ? 'ປິດໜ້າຕ່າງ' : 'Close modal'}
             >
               <X className="h-5 w-5" />
             </button>
@@ -332,20 +606,20 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
           <form onSubmit={handleSaveShift} className="mt-5 space-y-4">
             <div className="grid gap-3 sm:grid-cols-3">
               <div>
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  Date (ວ.ດ.ປ)
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo' ? 'ວັນທີ (YYYY-MM-DD)' : 'Date (YYYY-MM-DD)'}
                 </label>
                 <input
                   type="date"
                   required
                   value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  onChange={(e) => handleDateChange(e.target.value)}
+                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  Time Range (ເວລາ)
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo' ? 'ຊ່ວງເວລາ' : 'Time Range'}
                 </label>
                 <input
                   type="text"
@@ -353,190 +627,320 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                   value={timeRange}
                   onChange={(e) => setTimeRange(e.target.value)}
                   placeholder="09:30 - 11:30"
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  Start Time (24h)
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo' ? 'ເວລາເລີ່ມ (24 ຊົ່ວໂມງ)' : 'Start Time (24h)'}
                 </label>
                 <input
                   type="time"
                   required
                   value={startTime}
                   onChange={(e) => setStartTime(e.target.value)}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Multi-Year & Program Cycle */}
+            <div className="grid gap-3 sm:grid-cols-2 rounded-xl border border-neutral-200 bg-[#FCFCFA] p-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo' ? 'ປີໂຄງການ (4 ຕົວເລກ)' : 'Program Year (4-digit)'}
+                </label>
+                <input
+                  type="number"
+                  min={2024}
+                  max={2100}
+                  required
+                  value={cohortYear}
+                  onChange={(e) => setCohortYear(Number(e.target.value))}
+                  className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm font-mono-tabular text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo'
+                    ? 'ຮອບໂຄງການ / ລຸ້ນ (ຕົວຢ່າງ: 2027-01)'
+                    : 'Program Cycle / Cohort (e.g. 2027-01)'}
+                </label>
+                <input
+                  type="text"
+                  value={programCycle}
+                  onChange={(e) => setProgramCycle(e.target.value)}
+                  placeholder={lang === 'lo' ? 'ຕົວຢ່າງ: 2027-01 ຫຼື prep-2026' : 'e.g. 2027-01 or prep-2026'}
+                  className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
               </div>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-3">
               <div>
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  Period
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo' ? 'ຊ່ວງເວລາຂອງມື້' : 'Period'}
                 </label>
                 <select
                   value={period}
                   onChange={(e) => setPeriod(e.target.value as TimePeriod)}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 >
-                  <option value="Morning">Morning</option>
-                  <option value="Afternoon">Afternoon</option>
-                  <option value="Evening">Evening</option>
+                  <option value="Morning">{getPeriodLabel('Morning', lang)}</option>
+                  <option value="Afternoon">
+                    {getPeriodLabel('Afternoon', lang)}
+                  </option>
+                  <option value="Evening">{getPeriodLabel('Evening', lang)}</option>
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  Shift Category
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo' ? 'ປະເພດຮອບອາສາ' : 'Shift Category'}
                 </label>
                 <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value as ShiftCategory)}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 >
-                  <option value="activity">Activity Shift (PLAY/Movie)</option>
-                  <option value="registration">Registration Day Shift</option>
-                  <option value="online">Online Volunteer Task (Remote)</option>
+                  <option value="activity">
+                    {lang === 'lo'
+                      ? 'ຮອບກິດຈະກຳ (PLAY / ເບິ່ງໜັງ)'
+                      : 'Activity Shift (PLAY/Movie)'}
+                  </option>
+                  <option value="registration">
+                    {lang === 'lo'
+                      ? 'ຮອບວັນລົງທະບຽນ'
+                      : 'Registration Day Shift'}
+                  </option>
+                  <option value="online">
+                    {lang === 'lo'
+                      ? 'ໜ້າວຽກອາສາອອນລາຍ'
+                      : 'Online Volunteer Task (Remote)'}
+                  </option>
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  Status
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo' ? 'ສະຖານະ' : 'Status'}
                 </label>
                 <select
                   value={status}
                   onChange={(e) => setStatus(e.target.value as ShiftStatus)}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 >
-                  <option value="Pending">Pending (ລໍຖ້າ)</option>
-                  <option value="Complete">Complete (ສຳເລັດ)</option>
-                  <option value="Not show up">Not show up (ບໍ່ໄດ້ມາ)</option>
+                  <option value="Pending">{getStatusLabel('Pending', lang)}</option>
+                  <option value="Complete">
+                    {getStatusLabel('Complete', lang)}
+                  </option>
+                  <option value="Not show up">
+                    {getStatusLabel('Not show up', lang)}
+                  </option>
                 </select>
               </div>
             </div>
 
             {category === 'registration' && (
-              <div>
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  Registration Desk Role
-                </label>
-                <select
-                  value={deskType}
-                  onChange={(e) =>
-                    setDeskType(e.target.value as RegistrationDeskType)
-                  }
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                >
-                  <option value="Registration Desk">Registration Desk</option>
-                  <option value="Computer Desk">Computer Desk</option>
-                  <option value="Discharge Desk">Discharge Desk</option>
-                  <option value="Nurses Desk Support">Nurses Desk Support</option>
-                  <option value="Exam Room Translation">
-                    Exam Room Translation
-                  </option>
-                </select>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#111111] mb-1">
+                    {lang === 'lo' ? 'ຈຸດປະຈຳການວັນລົງທະບຽນ' : 'Registration Desk Role'}
+                  </label>
+                  <select
+                    value={deskType}
+                    onChange={(e) =>
+                      setDeskType(e.target.value as RegistrationDeskType)
+                    }
+                    className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                  >
+                    <option value="Registration Desk">
+                      {getRegistrationDeskLabel('Registration Desk', lang)}
+                    </option>
+                    <option value="Computer Desk">
+                      {getRegistrationDeskLabel('Computer Desk', lang)}
+                    </option>
+                    <option value="Discharge Desk">
+                      {getRegistrationDeskLabel('Discharge Desk', lang)}
+                    </option>
+                    <option value="Nurses Desk Support">
+                      {getRegistrationDeskLabel('Nurses Desk Support', lang)}
+                    </option>
+                    <option value="Exam Room Translation">
+                      {getRegistrationDeskLabel('Exam Room Translation', lang)}
+                    </option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#111111] mb-1">
+                    {lang === 'lo' ? 'ປ້າຍບົດບາດ (ພາສາອັງກິດ)' : 'Role Label (English)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={roleLabel}
+                    onChange={(e) => setRoleLabel(e.target.value)}
+                    placeholder={lang === 'lo' ? 'ຕົວຢ່າງ: Volunteer' : 'e.g. Volunteer'}
+                    className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#111111] mb-1">
+                    {lang === 'lo' ? 'ປ້າຍບົດບາດ (ພາສາລາວ)' : 'Role Label (Lao)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={roleLabelLo}
+                    onChange={(e) => setRoleLabelLo(e.target.value)}
+                    placeholder={lang === 'lo' ? 'ຕົວຢ່າງ: ອາສາສະໝັກ' : 'Lao role label'}
+                    className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                  />
+                </div>
               </div>
             )}
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  Activities (EN, comma-separated)
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo'
+                    ? 'ກິດຈະກຳ (ພາສາອັງກິດ, ຂັ້ນດ້ວຍຈຸດ)'
+                    : 'Activities (English, comma-separated)'}
                 </label>
                 <input
                   type="text"
                   required
                   value={activitiesText}
                   onChange={(e) => setActivitiesText(e.target.value)}
-                  placeholder="PLAY, Storytelling"
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  placeholder={lang === 'lo' ? 'PLAY, Storytelling' : 'PLAY, Storytelling'}
+                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  Activities (ພາສາລາວ)
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo' ? 'ກິດຈະກຳ (ພາສາລາວ)' : 'Activities (Lao)'}
                 </label>
                 <input
                   type="text"
                   value={activitiesLo}
                   onChange={(e) => setActivitiesLo(e.target.value)}
-                  placeholder="ກິດຈະກຳຫຼິ້ນຮ່ວມກັບເດັກ"
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  placeholder={
+                    lang === 'lo'
+                      ? 'ກິດຈະກຳຫຼິ້ນຮ່ວມກັບເດັກ'
+                      : 'Lao translation of activities'
+                  }
+                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
               </div>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="sm:col-span-1">
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  Volunteer Leaders
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo' ? 'ຜູ້ນຳອາສາ' : 'Volunteer Leaders'}
                 </label>
                 <input
                   type="text"
                   value={leadersText}
                   onChange={(e) => setLeadersText(e.target.value)}
                   placeholder="Mailo, Lina"
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  Min Volunteers
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo' ? 'ອາສາຂັ້ນຕ່ຳ' : 'Min Volunteers'}
                 </label>
                 <input
                   type="number"
-                  min={1}
+                  min={0}
                   max={20}
                   value={minVolunteers}
                   onChange={(e) => setMinVolunteers(Number(e.target.value))}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono-tabular"
+                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm font-mono-tabular text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                  {category === 'registration'
-                    ? 'Standard Volunteers (Min 1)'
-                    : 'Standard Volunteers (Min 5)'}
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo'
+                    ? category === 'registration'
+                      ? 'ຈຳນວນຮັບມາດຕະຖານ (ຂັ້ນຕ່ຳ 1)'
+                      : 'ຈຳນວນຮັບມາດຕະຖານ (ຂັ້ນຕ່ຳ 5)'
+                    : category === 'registration'
+                      ? 'Standard Volunteers (Min 1)'
+                      : 'Standard Volunteers (Min 5)'}
                 </label>
                 <input
                   type="number"
-                  min={category === 'registration' ? 1 : MIN_STANDARD_VOLUNTEERS_PER_SHIFT}
+                  min={
+                    category === 'registration'
+                      ? 1
+                      : MIN_STANDARD_VOLUNTEERS_PER_SHIFT
+                  }
                   max={30}
                   value={maxVolunteers}
                   onChange={(e) => setMaxVolunteers(Number(e.target.value))}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono-tabular"
+                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm font-mono-tabular text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
-                <p className="mt-1 text-[10px] text-slate-500">
-                  {category === 'registration'
-                    ? 'Extra volunteers above limit require Admin approval'
-                    : '6+ needs Admin approval; Leads & Core Team unlimited'}
+                <p className="mt-1 text-[10px] text-neutral-600">
+                  {lang === 'lo'
+                    ? category === 'registration'
+                      ? 'ຄົນທີ່ເກີນຈຳນວນຕ້ອງລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ'
+                      : 'ຄົນທີ 6+ ຕ້ອງລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ; ຜູ້ນຳ ແລະ ທີມຫຼັກບໍ່ຈຳກັດ'
+                    : category === 'registration'
+                      ? 'Extra volunteers above limit require Admin approval'
+                      : '6+ needs Admin approval; Leads & Core Team unlimited'}
                 </p>
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-[#0F2942] mb-1">
-                Admin Notes (Optional)
-              </label>
-              <input
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Special instructions or supply reminders..."
-                className="w-full min-h-[40px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-              />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo'
+                    ? 'ໝາຍເຫດ (ພາສາອັງກິດ, ບໍ່ບັງຄັບ)'
+                    : 'Notes (English, Optional)'}
+                </label>
+                <input
+                  type="text"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder={
+                    lang === 'lo'
+                      ? 'ຄຳແນະນຳເພີ່ມເຕີມເປັນພາສາອັງກິດ...'
+                      : 'Special instructions or supply reminders...'
+                  }
+                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#111111] mb-1">
+                  {lang === 'lo'
+                    ? 'ໝາຍເຫດ (ພາສາລາວ, ບໍ່ບັງຄັບ)'
+                    : 'Notes (Lao, Optional)'}
+                </label>
+                <input
+                  type="text"
+                  value={notesLo}
+                  onChange={(e) => setNotesLo(e.target.value)}
+                  placeholder={
+                    lang === 'lo'
+                      ? 'ຄຳແນະນຳພິເສດ ຫຼື ອຸປະກອນທີ່ຕ້ອງກຽມ...'
+                      : 'Lao notes or supply reminders...'
+                  }
+                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                />
+              </div>
             </div>
 
             {category === 'activity' && (
-              <label className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-[#FAF9F6] px-3 py-2 text-xs font-medium text-[#0F2942] cursor-pointer">
+              <label className="flex items-center gap-2.5 rounded-lg border border-neutral-200 bg-[#FCFCFA] px-3 py-2 text-xs font-medium text-[#111111] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={isPrepWindow}
-                  onChange={(e) => setIsPrepWindow(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-orange-700 focus:ring-orange-600"
+                  onChange={(e) => handlePrepWindowToggle(e.target.checked)}
+                  className="h-4 w-4 rounded border-neutral-300 accent-[#FB5A0A]"
                 />
                 <span>
-                  72h Prep Window (list under &ldquo;Next 72h Prep&rdquo; on Schedule Calendar)
+                  {lang === 'lo'
+                    ? 'ຊ່ວງກະກຽມ 72 ຊົ່ວໂມງ (ສະແດງໃນໝວດຊ່ວງກະກຽມເທິງປະຕິທິນ)'
+                    : '72h Prep Window (list under Prep Window on Schedule Calendar)'}
                 </span>
               </label>
             )}
@@ -549,7 +953,7 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                   className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  Delete Shift
+                  {lang === 'lo' ? 'ລຶບຮອບອາສາ' : 'Delete Shift'}
                 </button>
               ) : (
                 <span />
@@ -559,239 +963,430 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
+                  className="min-h-[40px] rounded-lg border border-neutral-300 bg-white px-4 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA]"
                 >
-                  Cancel
+                  {lang === 'lo' ? 'ຍົກເລີກ' : 'Cancel'}
                 </button>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="min-h-[40px] rounded-lg bg-orange-700 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-800 disabled:opacity-50"
+                  className="min-h-[40px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05] disabled:opacity-50"
                 >
-                  {busy ? 'Saving...' : isEditing ? 'Save Shift Changes' : 'Create Shift'}
+                  {busy
+                    ? lang === 'lo'
+                      ? 'ກຳລັງບັນທຶກ...'
+                      : 'Saving...'
+                    : isEditing
+                      ? lang === 'lo'
+                        ? 'ບັນທຶກການປ່ຽນແປງ'
+                        : 'Save Shift Changes'
+                      : lang === 'lo'
+                        ? 'ສ້າງຮອບອາສາ'
+                        : 'Create Shift'}
                 </button>
               </div>
             </div>
           </form>
 
           {/* Manage Participants Manually (when editing existing shift) */}
-          {isEditing && shift && (() => {
-            const cap = getShiftCapacityState(shift);
-            return (
-            <div className="mt-6 pt-5 border-t border-slate-200 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-[#0F2942]">
-                  Assigned Volunteers ({cap.regularCount}/{cap.standardLimit} Regular · {cap.unlimitedCount} Lead/Core ∞)
-                </h3>
-                {cap.pendingApprovalCount > 0 && (
-                  <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
-                    {cap.pendingApprovalCount} Pending Admin Approval
-                  </span>
-                )}
-              </div>
-
-              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-[#FAF9F6]">
-                {shift.participants.map((p) => {
-                  const isPending =
-                    getParticipantApprovalStatus(p) === 'pending_admin';
-                  const modeText =
-                    p.participationMode === 'core_team'
-                      ? 'BTG Core Team'
-                      : p.participationMode === 'online' ||
-                          shift.category === 'online'
-                        ? 'Online'
-                        : 'On-Site';
-                  return (
-                  <div
-                    key={p.id}
-                    className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
-                  >
-                    <div>
-                      <span className="font-semibold text-[#0F2942]">
-                        {getDisplayName(p)}
-                      </span>{' '}
-                      <span className="text-slate-500">
-                        · {p.role} · {modeText} · {p.languages} ·{' '}
-                        <span className="font-mono-tabular">{p.phone}</span>
+          {isEditing &&
+            shift &&
+            (() => {
+              const cap = getShiftCapacityState(shift);
+              return (
+                <div className="mt-6 pt-5 border-t border-neutral-200 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-[#111111]">
+                      {lang === 'lo'
+                        ? `ອາສາສະໝັກໃນຮອບ (${cap.regularCount}/${cap.standardLimit} ທົ່ວໄປ · ${cap.unlimitedCount} ຜູ້ນຳ/ທີມຫຼັກ ∞)`
+                        : `Assigned Volunteers (${cap.regularCount}/${cap.standardLimit} Regular · ${cap.unlimitedCount} Lead/Core ∞)`}
+                    </h3>
+                    {cap.pendingApprovalCount > 0 && (
+                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
+                        {lang === 'lo'
+                          ? `${cap.pendingApprovalCount} ລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ`
+                          : `${cap.pendingApprovalCount} Pending Admin Approval`}
                       </span>
-                      {isPending && (
-                        <span className="ml-2 inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
-                          Pending Admin Approval
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {isPending && isAdmin && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleDecideApproval(p.id, 'approve')}
-                            className="min-h-[30px] inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
-                          >
-                            <CheckCircle2 className="h-3 w-3" />
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleDecideApproval(p.id, 'decline')}
-                            className="min-h-[30px] inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
-                          >
-                            <XCircle className="h-3 w-3" />
-                            Decline
-                          </button>
-                        </>
-                      )}
-                      <select
-                        aria-label={`Mode for ${getDisplayName(p)}`}
-                        value={
-                          p.participationMode ||
-                          (shift.category === 'online' ? 'online' : 'onsite')
-                        }
-                        onChange={(e) =>
-                          handleUpdateParticipant(p, {
-                            participationMode: e.target.value as ParticipationMode,
-                          })
-                        }
-                        className="min-h-[32px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
-                      >
-                        <option value="onsite">On-Site</option>
-                        <option value="online">Online</option>
-                        <option value="core_team">BTG Core Team</option>
-                      </select>
-                      <select
-                        aria-label={`Status for ${getDisplayName(p)}`}
-                        value={p.status}
-                        onChange={(e) =>
-                          handleUpdateParticipant(p, {
-                            status: e.target.value as ShiftStatus,
-                          })
-                        }
-                        className="min-h-[32px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
-                      >
-                        <option value="Pending">Pending</option>
-                        <option value="Complete">Complete</option>
-                        <option value="Not show up">Not show up</option>
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveParticipant(p.id)}
-                        disabled={busy}
-                        className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-md text-rose-700 hover:bg-rose-100"
-                        title="Remove volunteer from shift"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                    )}
                   </div>
-                  );
-                })}
-              </div>
 
-              {/* Add Volunteer Manually */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
-                <p className="text-xs font-semibold text-[#0F2942] flex items-center gap-1.5">
-                  <UserPlus className="h-3.5 w-3.5 text-orange-700" />
-                  Manually Add Volunteer to Shift
-                </p>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <input
-                    type="text"
-                    value={volName}
-                    onChange={(e) => setVolName(e.target.value)}
-                    placeholder="English Full Name (Certificate)"
-                    className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
-                  />
-                  <input
-                    type="text"
-                    value={volNickname}
-                    onChange={(e) => setVolNickname(e.target.value)}
-                    placeholder="Nickname (optional)"
-                    className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
-                  />
-                  <input
-                    type="tel"
-                    value={volPhone}
-                    onChange={(e) => setVolPhone(e.target.value)}
-                    placeholder="Phone (e.g. 020 xxxx xxxx)"
-                    className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
-                  />
-                  <input
-                    type="email"
-                    value={volEmail}
-                    onChange={(e) => setVolEmail(e.target.value)}
-                    placeholder="Email (optional)"
-                    className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
-                  />
-                  <div className="flex gap-2">
-                    <select
-                      value={volMode}
-                      onChange={(e) => setVolMode(e.target.value as ParticipationMode)}
-                      className="flex-1 min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
-                    >
-                      <option value="onsite">On-Site (Hospital)</option>
-                      <option value="online">Online (Remote)</option>
-                      <option value="core_team">BTG Core Team</option>
-                    </select>
-                    <select
-                      value={volLang}
-                      onChange={(e) => setVolLang(e.target.value as SpokenLanguages)}
-                      className="w-24 min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
-                    >
-                      <option value="LA">LA</option>
-                      <option value="EN">EN</option>
-                      <option value="LA+EN">LA+EN</option>
-                    </select>
+                  <div className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-[#FCFCFA]">
+                    {shift.participants.length === 0 ? (
+                      <p className="px-4 py-4 text-xs text-neutral-600 text-center">
+                        {lang === 'lo'
+                          ? 'ຍັງບໍ່ມີອາສາສະໝັກໃນຮອບນີ້.'
+                          : 'No volunteers assigned to this shift yet.'}
+                      </p>
+                    ) : (
+                      shift.participants.map((p) => {
+                        const isPending =
+                          getParticipantApprovalStatus(p) === 'pending_admin';
+                        const resolvedMode: ParticipationMode =
+                          p.participationMode ||
+                          (shift.category === 'online' ? 'online' : 'onsite');
+                        const modeText = getModeLabel(resolvedMode, lang);
+                        return (
+                          <div
+                            key={p.id}
+                            className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                          >
+                            <div>
+                              <span className="font-semibold text-[#111111]">
+                                {getDisplayName(
+                                  p,
+                                  lang === 'lo' ? 'ອາສາສະໝັກ' : 'Volunteer',
+                                )}
+                              </span>{' '}
+                              <span className="text-neutral-600">
+                                · {getRoleLabel(p.role, lang)} · {modeText} ·{' '}
+                                {getSpokenLangLabel(p.languages, lang)} ·{' '}
+                                <span className="font-mono-tabular">
+                                  {p.phone}
+                                </span>
+                              </span>
+                              {isPending && (
+                                <span className="ml-2 inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                                  {lang === 'lo'
+                                    ? 'ລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ'
+                                    : 'Pending Admin Approval'}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {isPending && isAdmin && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      handleDecideApproval(p.id, 'approve')
+                                    }
+                                    className="min-h-[30px] inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                                  >
+                                    <CheckCircle2 className="h-3 w-3" />
+                                    {lang === 'lo' ? 'ອະນຸມັດ' : 'Approve'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      handleDecideApproval(p.id, 'decline')
+                                    }
+                                    className="min-h-[30px] inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+                                  >
+                                    <XCircle className="h-3 w-3" />
+                                    {lang === 'lo' ? 'ປະຕິເສດ' : 'Decline'}
+                                  </button>
+                                </>
+                              )}
+                              <select
+                                aria-label={
+                                  lang === 'lo'
+                                    ? `ຮູບແບບຂອງ ${getDisplayName(p)}`
+                                    : `Mode for ${getDisplayName(p)}`
+                                }
+                                value={resolvedMode}
+                                onChange={(e) =>
+                                  handleUpdateParticipant(p, {
+                                    participationMode: e.target
+                                      .value as ParticipationMode,
+                                  })
+                                }
+                                className="min-h-[32px] rounded-md border border-neutral-300 bg-white px-2 py-1 text-xs text-[#111111]"
+                              >
+                                <option value="onsite">
+                                  {getModeLabel('onsite', lang)}
+                                </option>
+                                <option value="online">
+                                  {getModeLabel('online', lang)}
+                                </option>
+                                <option value="core_team">
+                                  {getModeLabel('core_team', lang)}
+                                </option>
+                              </select>
+                              <select
+                                aria-label={
+                                  lang === 'lo'
+                                    ? `ສະຖານະຂອງ ${getDisplayName(p)}`
+                                    : `Status for ${getDisplayName(p)}`
+                                }
+                                value={p.status}
+                                onChange={(e) =>
+                                  handleUpdateParticipant(p, {
+                                    status: e.target.value as ShiftStatus,
+                                  })
+                                }
+                                className="min-h-[32px] rounded-md border border-neutral-300 bg-white px-2 py-1 text-xs text-[#111111]"
+                              >
+                                <option value="Pending">
+                                  {getStatusLabel('Pending', lang)}
+                                </option>
+                                <option value="Complete">
+                                  {getStatusLabel('Complete', lang)}
+                                </option>
+                                <option value="Not show up">
+                                  {getStatusLabel('Not show up', lang)}
+                                </option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveParticipant(p.id)}
+                                disabled={busy}
+                                className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-md text-rose-700 hover:bg-rose-100"
+                                title={
+                                  lang === 'lo'
+                                    ? 'ນຳອາສາສະໝັກອອກຈາກຮອບ'
+                                    : 'Remove volunteer from shift'
+                                }
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
-                  <select
-                    value={volRole}
-                    onChange={(e) => setVolRole(e.target.value as VolunteerRole)}
-                    className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
-                  >
-                    <option value="Volunteer">Volunteer</option>
-                    <option value="Volunteer Lead">Volunteer Lead</option>
-                    <option value="Registration/Translation">
-                      Reg / Translation
-                    </option>
-                    <option value="Donation">Donation</option>
-                    <option value="Fundraising">Fundraising</option>
-                  </select>
-                  <select
-                    value={volStatus}
-                    onChange={(e) => setVolStatus(e.target.value as ShiftStatus)}
-                    className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
-                  >
-                    <option value="Pending">Status: Pending</option>
-                    <option value="Complete">Status: Complete (Certificate Ready)</option>
-                    <option value="Not show up">Status: Not show up</option>
-                  </select>
+
+                  {/* Add Volunteer Manually with Duplicate Screening */}
+                  <div className="rounded-xl border border-neutral-200 bg-[#FCFCFA] p-3.5 space-y-2.5">
+                    <p className="text-xs font-semibold text-[#111111] flex items-center gap-1.5">
+                      <UserPlus className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                      {lang === 'lo'
+                        ? 'ເພີ່ມອາສາສະໝັກເຂົ້າຮອບດ້ວຍຕົນເອງ'
+                        : 'Manually Add Volunteer to Shift'}
+                    </p>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        value={volName}
+                        onChange={(e) => setVolName(e.target.value)}
+                        placeholder={
+                          lang === 'lo'
+                            ? 'ຊື່ ແລະ ນາມສະກຸນພາສາອັງກິດ (ສຳລັບໃບຢັ້ງຢືນ)'
+                            : 'English Full Name (Certificate)'
+                        }
+                        className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={volNickname}
+                        onChange={(e) => setVolNickname(e.target.value)}
+                        placeholder={
+                          lang === 'lo'
+                            ? 'ຊື່ຫຼິ້ນ (ບໍ່ບັງຄັບ)'
+                            : 'Nickname (optional)'
+                        }
+                        className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                      />
+                      <input
+                        type="tel"
+                        value={volPhone}
+                        onChange={(e) => setVolPhone(e.target.value)}
+                        placeholder={
+                          lang === 'lo'
+                            ? 'ເບີໂທ (ຕົວຢ່າງ: 020 xxxx xxxx)'
+                            : 'Phone (e.g. 020 xxxx xxxx)'
+                        }
+                        className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                      />
+                      <input
+                        type="email"
+                        value={volEmail}
+                        onChange={(e) => setVolEmail(e.target.value)}
+                        placeholder={
+                          lang === 'lo'
+                            ? 'ອີເມວ (ບໍ່ບັງຄັບ)'
+                            : 'Email (optional)'
+                        }
+                        className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                      />
+                      <div className="flex gap-2">
+                        <select
+                          value={volMode}
+                          onChange={(e) =>
+                            setVolMode(e.target.value as ParticipationMode)
+                          }
+                          className="flex-1 min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs text-[#111111]"
+                        >
+                          <option value="onsite">
+                            {lang === 'lo'
+                              ? 'ລົງພື້ນທີ່ (ໂຮງໝໍ)'
+                              : 'On-Site (Hospital)'}
+                          </option>
+                          <option value="online">
+                            {lang === 'lo'
+                              ? 'ອອນລາຍ (ທາງໄກ)'
+                              : 'Online (Remote)'}
+                          </option>
+                          <option value="core_team">
+                            {getModeLabel('core_team', lang)}
+                          </option>
+                        </select>
+                        <select
+                          value={volLang}
+                          onChange={(e) =>
+                            setVolLang(e.target.value as SpokenLanguages)
+                          }
+                          className="w-28 min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs text-[#111111]"
+                        >
+                          <option value="LA">
+                            {getSpokenLangLabel('LA', lang)}
+                          </option>
+                          <option value="EN">
+                            {getSpokenLangLabel('EN', lang)}
+                          </option>
+                          <option value="LA+EN">
+                            {getSpokenLangLabel('LA+EN', lang)}
+                          </option>
+                        </select>
+                      </div>
+                      <select
+                        value={volRole}
+                        onChange={(e) =>
+                          setVolRole(e.target.value as VolunteerRole)
+                        }
+                        className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs text-[#111111]"
+                      >
+                        <option value="Volunteer">
+                          {getRoleLabel('Volunteer', lang)}
+                        </option>
+                        <option value="Volunteer Lead">
+                          {getRoleLabel('Volunteer Lead', lang)}
+                        </option>
+                        <option value="Registration/Translation">
+                          {getRoleLabel('Registration/Translation', lang)}
+                        </option>
+                        <option value="Donation">
+                          {getRoleLabel('Donation', lang)}
+                        </option>
+                        <option value="Fundraising">
+                          {getRoleLabel('Fundraising', lang)}
+                        </option>
+                      </select>
+                      <select
+                        value={volStatus}
+                        onChange={(e) =>
+                          setVolStatus(e.target.value as ShiftStatus)
+                        }
+                        className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs text-[#111111]"
+                      >
+                        <option value="Pending">
+                          {lang === 'lo'
+                            ? 'ສະຖານະ: ລໍຖ້າ'
+                            : 'Status: Pending'}
+                        </option>
+                        <option value="Complete">
+                          {lang === 'lo'
+                            ? 'ສະຖານະ: ສຳເລັດ (ພ້ອມອອກໃບຢັ້ງຢືນ)'
+                            : 'Status: Complete (Certificate Ready)'}
+                        </option>
+                        <option value="Not show up">
+                          {lang === 'lo'
+                            ? 'ສະຖານະ: ບໍ່ໄດ້ມາ'
+                            : 'Status: Not show up'}
+                        </option>
+                      </select>
+                    </div>
+
+                    {/* Duplicate Volunteer Screening Banner (1 Person = 1 Profile) */}
+                    {(alreadyOnCurrentShift || duplicateMatches.length > 0) && (
+                      <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="h-4 w-4 text-[#FB5A0A] shrink-0 mt-0.5" />
+                          <div className="text-xs text-[#111111]">
+                            <p className="font-bold">
+                              {alreadyOnCurrentShift
+                                ? lang === 'lo'
+                                  ? 'ອາສາສະໝັກທ່ານນີ້ມີລາຍຊື່ໃນຮອບນີ້ແລ້ວ'
+                                  : 'This volunteer is already assigned to this shift'
+                                : lang === 'lo'
+                                  ? 'ພົບຂໍ້ມູນອາສາສະໝັກທີ່ກົງກັນ (1 ຄົນ = 1 ບັນຊີ)'
+                                  : 'Matching Existing Volunteer Found (1 Person = 1 Profile)'}
+                            </p>
+                            <p className="text-[11px] text-neutral-700">
+                              {lang === 'lo'
+                                ? 'ກົດເລືອກຂໍ້ມູນທີ່ມີຢູ່ແລ້ວ ເພື່ອໃຊ້ຊື່ ແລະ ເບີໂທດຽວກັນ ບໍ່ໃຫ້ນັບຊ້ຳ.'
+                                : 'Use the existing profile below to keep spelling, phone, and certificate records unified without duplicating this person.'}
+                            </p>
+                          </div>
+                        </div>
+                        {duplicateMatches.length > 0 && (
+                          <div className="space-y-1.5">
+                            {duplicateMatches.map((m, idx) => (
+                              <div
+                                key={`${m.fullName}-${m.phone || idx}`}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white px-2.5 py-2 text-[11px]"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-[#111111]">
+                                    {m.fullName}
+                                    {m.nickname ? ` (${m.nickname})` : ''}
+                                  </p>
+                                  <p className="text-neutral-600">
+                                    {m.phone || m.phoneMasked}
+                                    {m.email ? ` · ${m.email}` : ''}
+                                    {m.totalShifts
+                                      ? lang === 'lo'
+                                        ? ` · ${m.totalShifts} ຮອບ`
+                                        : ` · ${m.totalShifts} shift(s)`
+                                      : ''}
+                                    {m.cohortYears && m.cohortYears.length > 0
+                                      ? ` · ${m.cohortYears.join(', ')}`
+                                      : ''}
+                                  </p>
+                                  <p className="text-[10px] font-semibold text-[#FB5A0A]">
+                                    {lang === 'lo' ? 'ກົງກັນທີ່: ' : 'Matched on: '}
+                                    {m.reasons
+                                      .map((r) => formatMatchReason(r, lang))
+                                      .join(', ')}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleApplyDuplicateProfile(m)}
+                                  className="min-h-[30px] inline-flex items-center gap-1 rounded-lg border border-[#FB5A0A] bg-[#FB5A0A]/10 px-2.5 py-1 text-[11px] font-semibold text-[#111111] hover:bg-[#FB5A0A] hover:text-white transition-colors shrink-0"
+                                >
+                                  <UserCheck className="h-3.5 w-3.5" />
+                                  {lang === 'lo'
+                                    ? 'ໃຊ້ຂໍ້ມູນທີ່ມີຢູ່ແລ້ວ'
+                                    : 'Use Existing Profile'}
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleAddParticipant}
+                      disabled={busy || volName.trim().length < 2}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-[#111111] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {lang === 'lo' ? 'ເພີ່ມອາສາສະໝັກ' : 'Add Volunteer'}
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleAddParticipant}
-                  disabled={busy || volName.trim().length < 2}
-                  className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Add Volunteer
-                </button>
-              </div>
-            </div>
-            );
-          })()}
+              );
+            })()}
         </div>
       </div>
 
       <ConfirmDialog
         open={confirmDeleteOpen}
-        title="Delete Shift?"
+        lang={lang}
+        title={lang === 'lo' ? 'ລຶບຮອບອາສານີ້ບໍ?' : 'Delete Shift?'}
         description={
           shift
-            ? `Permanently delete ${shift.date} (${shift.timeRange}) — ${shift.activities.join(', ')}?`
+            ? lang === 'lo'
+              ? `ຢືນຢັນການລຶບຮອບວັນທີ ${formatDateWithYear(shift.date, lang)} (${shift.timeRange}) — ${getShiftActivitiesText(shift, lang)}?`
+              : `Delete ${formatDateWithYear(shift.date, lang)} (${shift.timeRange}) — ${getShiftActivitiesText(shift, lang)}?`
             : ''
         }
-        confirmLabel="Delete Shift"
+        confirmLabel={lang === 'lo' ? 'ລຶບຮອບອາສາ' : 'Delete Shift'}
         tone="danger"
         loading={busy}
         onConfirm={handleConfirmDelete}

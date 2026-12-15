@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BookOpen,
@@ -11,8 +11,11 @@ import {
   CheckCheck,
   HelpCircle,
   LayoutDashboard,
+  RefreshCw,
+  RotateCcw,
   Settings,
   UserCircle2,
+  X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -28,6 +31,7 @@ import {
 import {
   getDisplayName,
   getNotificationBadgeMeta,
+  getRoleLabel,
   resolveLeaderDisplayName,
 } from './utils/shiftHelpers.ts';
 import {
@@ -46,8 +50,15 @@ import { SupportTab } from './components/SupportTab.tsx';
 import { AccountTab } from './components/AccountTab.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { AdminShiftModal } from './components/AdminShiftModal.tsx';
+import { ConfirmDialog } from './components/ConfirmDialog.tsx';
 
 type ActiveTab = 'overview' | 'schedule' | 'guidelines' | 'support' | 'account';
+
+interface UndoToastState {
+  id: string;
+  label: string;
+  undo: () => Promise<void>;
+}
 
 export default function App() {
   const [lang, setLang] = useState<UILanguage>('en');
@@ -61,6 +72,7 @@ export default function App() {
     CertificateVerificationRecord[]
   >([]);
   const [loading, setLoading] = useState(true);
+  const [reloading, setReloading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [currentUser, setCurrentUser] = useState<VolunteerUser | null>(null);
@@ -68,6 +80,92 @@ export default function App() {
     loadAppsScriptConfig(),
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
+
+  // Unsaved-changes guard across forms & modals
+  const [dirtySources, setDirtySources] = useState<Record<string, boolean>>({});
+  const hasUnsavedChanges = useMemo(
+    () => Object.values(dirtySources).some(Boolean),
+    [dirtySources],
+  );
+
+  const handleDirtyChange = useCallback((sourceKey: string, isDirty: boolean) => {
+    setDirtySources((prev) => {
+      if (Boolean(prev[sourceKey]) === isDirty) return prev;
+      if (!isDirty) {
+        const next = { ...prev };
+        delete next[sourceKey];
+        return next;
+      }
+      return { ...prev, [sourceKey]: true };
+    });
+  }, []);
+
+  // Floating Undo Toast state
+  const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const [undoFeedback, setUndoFeedback] = useState<string | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+
+  const clearUndoToast = useCallback(() => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setUndoToast(null);
+  }, []);
+
+  const showBriefFeedback = useCallback((msg: string) => {
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    setUndoFeedback(msg);
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setUndoFeedback(null);
+      feedbackTimerRef.current = null;
+    }, 3500);
+  }, []);
+
+  const pushUndoAction = useCallback(
+    (label: string, undo: () => Promise<void>) => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+      setUndoFeedback(null);
+      setUndoToast({
+        id: `undo-${Date.now()}`,
+        label,
+        undo,
+      });
+      undoTimerRef.current = window.setTimeout(() => {
+        setUndoToast(null);
+        undoTimerRef.current = null;
+      }, 9500);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Browser reload / leave page guard when unsaved changes exist
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = UI_COPY[lang].common.unsavedLeaveWarning;
+      return UI_COPY[lang].common.unsavedLeaveWarning;
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedChanges, lang]);
 
   // Admin shift modal state
   const [adminShiftModalOpen, setAdminShiftModalOpen] = useState(false);
@@ -89,23 +187,35 @@ export default function App() {
 
   const copy = UI_COPY[lang];
 
-  const fetchSchedule = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const res = await apiService.getSchedule(config.webAppUrl || undefined);
-      setShifts(res.shifts);
-      if (res.directory) setDirectory(res.directory);
-      if (res.guidelines) setGuidelines(res.guidelines);
-      if (res.certificateRecords) setCertificateRecords(res.certificateRecords);
-    } catch (err) {
-      setLoadError(
-        err instanceof Error ? err.message : 'Could not load volunteer schedule.',
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [config.webAppUrl]);
+  const fetchSchedule = useCallback(
+    async (isManualReload = false) => {
+      if (isManualReload) {
+        setReloading(true);
+      } else {
+        setLoading(true);
+      }
+      setLoadError(null);
+      try {
+        const res = await apiService.getSchedule(config.webAppUrl || undefined);
+        setShifts(res.shifts);
+        if (res.directory) setDirectory(res.directory);
+        if (res.guidelines) setGuidelines(res.guidelines);
+        if (res.certificateRecords) setCertificateRecords(res.certificateRecords);
+      } catch (err) {
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : lang === 'lo'
+              ? 'ບໍ່ສາມາດໂຫຼດຕາຕະລາງອາສາສະໝັກໄດ້.'
+              : 'Could not load volunteer schedule.',
+        );
+      } finally {
+        setLoading(false);
+        setReloading(false);
+      }
+    },
+    [config.webAppUrl, lang],
+  );
 
   useEffect(() => {
     fetchSchedule();
@@ -154,7 +264,9 @@ export default function App() {
       const raw = window.localStorage.getItem(storageKey);
       const parsed = raw ? (JSON.parse(raw) as unknown) : [];
       setFollowedShiftIds(
-        Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [],
+        Array.isArray(parsed)
+          ? parsed.filter((id): id is string => typeof id === 'string')
+          : [],
       );
     } catch {
       setFollowedShiftIds([]);
@@ -244,18 +356,49 @@ export default function App() {
   };
 
   const handleDeleteCalendarShift = async (shift: ShiftSlot) => {
+    const snapshot = structuredClone(shift);
     await apiService.adminDeleteShift(shift.id);
     handleShiftDeleted(shift.id);
     refreshNotifications();
+    pushUndoAction(
+      lang === 'lo'
+        ? `ລຶບຮອບອາສາ ${shift.date} (${shift.timeRange}) ແລ້ວ`
+        : `Deleted shift ${shift.date} (${shift.timeRange})`,
+      async () => {
+        const restored = await apiService.adminRestoreShifts([snapshot]);
+        setShifts(restored);
+        refreshNotifications();
+      },
+    );
   };
 
   const handleRemoveCalendarDate = async (
     date: string,
     scope: 'project' | 'prep',
   ) => {
+    const removedSnapshots = shifts
+      .filter((s) => {
+        if (s.category !== 'activity' || s.date !== date) return false;
+        if (scope === 'prep') return Boolean(s.isPrepWindow);
+        return !s.isPrepWindow;
+      })
+      .map((s) => structuredClone(s));
+
     const res = await apiService.adminRemoveCalendarDate(date, scope);
     setShifts(res.shifts);
     refreshNotifications();
+    if (removedSnapshots.length > 0) {
+      pushUndoAction(
+        lang === 'lo'
+          ? `ລຶບວັນທີ ${date} (${removedSnapshots.length} ຮອບ) ແລ້ວ`
+          : `Removed ${date} (${removedSnapshots.length} shift${removedSnapshots.length > 1 ? 's' : ''})`,
+        async () => {
+          const restored = await apiService.adminRestoreShifts(removedSnapshots);
+          setShifts(restored);
+          refreshNotifications();
+        },
+      );
+    }
   };
 
   const handleJoinShift = async (shift: ShiftSlot): Promise<boolean> => {
@@ -271,6 +414,17 @@ export default function App() {
     );
     replaceShiftInState(res.shift);
     refreshNotifications();
+    const joinedShift = res.shift;
+    pushUndoAction(
+      lang === 'lo'
+        ? `ເຂົ້າຮ່ວມຮອບ ${shift.date} (${shift.timeRange}) ແລ້ວ`
+        : `Joined shift ${shift.date} (${shift.timeRange})`,
+      async () => {
+        const left = await apiService.cancelShift(joinedShift);
+        replaceShiftInState(left.shift);
+        refreshNotifications();
+      },
+    );
     return res.pendingAdminApproval;
   };
 
@@ -279,6 +433,7 @@ export default function App() {
     participantId: string,
     decision: 'approve' | 'decline',
   ) => {
+    const prevSnapshot = structuredClone(shift);
     const updated = await apiService.adminDecideShiftApproval(
       shift.id,
       participantId,
@@ -286,6 +441,20 @@ export default function App() {
     );
     replaceShiftInState(updated);
     refreshNotifications();
+    pushUndoAction(
+      lang === 'lo'
+        ? decision === 'approve'
+          ? `ອະນຸມັດອາສາໃນຮອບ ${shift.date} ແລ້ວ`
+          : `ປະຕິເສດຄຳຂໍໃນຮອບ ${shift.date} ແລ້ວ`
+        : decision === 'approve'
+          ? `Approved volunteer on ${shift.date}`
+          : `Declined volunteer request on ${shift.date}`,
+      async () => {
+        const restored = await apiService.adminRestoreShifts([prevSnapshot]);
+        setShifts(restored);
+        refreshNotifications();
+      },
+    );
   };
 
   const handleLeaveShift = async (
@@ -302,6 +471,41 @@ export default function App() {
     const res = await apiService.cancelShift(shift, options);
     replaceShiftInState(res.shift);
     refreshNotifications();
+
+    if (res.pendingCancelApproval) {
+      const updatedShift = res.shift;
+      pushUndoAction(
+        lang === 'lo'
+          ? `ສົ່ງຄຳຂໍຍົກເລີກຮອບ ${shift.date} ແລ້ວ`
+          : `Submitted cancel request for ${shift.date}`,
+        async () => {
+          const withdrawn = await apiService.cancelShift(updatedShift, {
+            withdrawCancelRequest: true,
+          });
+          replaceShiftInState(withdrawn.shift);
+          refreshNotifications();
+        },
+      );
+    } else if (!res.withdrewCancelRequest && currentUser) {
+      const userSnap = currentUser;
+      const updatedShift = res.shift;
+      pushUndoAction(
+        lang === 'lo'
+          ? `ຍົກເລີກການເຂົ້າຮ່ວມຮອບ ${shift.date} ແລ້ວ`
+          : `Canceled shift ${shift.date} (${shift.timeRange})`,
+        async () => {
+          const rejoined = await apiService.bookShift(
+            updatedShift,
+            userSnap,
+            undefined,
+            config.webAppUrl || undefined,
+          );
+          replaceShiftInState(rejoined.shift);
+          refreshNotifications();
+        },
+      );
+    }
+
     return {
       pendingCancelApproval: res.pendingCancelApproval,
       withdrewCancelRequest: res.withdrewCancelRequest,
@@ -314,6 +518,7 @@ export default function App() {
     decision: 'approve' | 'decline',
     note?: string,
   ) => {
+    const prevSnapshot = structuredClone(shift);
     const updated = await apiService.decideCancelRequest(
       shift.id,
       participantId,
@@ -322,9 +527,24 @@ export default function App() {
     );
     replaceShiftInState(updated);
     refreshNotifications();
+    pushUndoAction(
+      lang === 'lo'
+        ? decision === 'approve'
+          ? `ອະນຸມັດການຍົກເລີກຮອບ ${shift.date} ແລ້ວ`
+          : `ປະຕິເສດການຍົກເລີກຮອບ ${shift.date} ແລ້ວ`
+        : decision === 'approve'
+          ? `Approved cancellation for ${shift.date}`
+          : `Declined cancellation for ${shift.date}`,
+      async () => {
+        const restored = await apiService.adminRestoreShifts([prevSnapshot]);
+        setShifts(restored);
+        refreshNotifications();
+      },
+    );
   };
 
   const handleUpdateStatus = async (shift: ShiftSlot, status: ShiftStatus) => {
+    const prevStatus = shift.status;
     const updated = await apiService.updateShiftStatus(
       shift,
       status,
@@ -333,6 +553,23 @@ export default function App() {
     );
     replaceShiftInState(updated);
     refreshNotifications();
+    if (prevStatus !== status) {
+      pushUndoAction(
+        lang === 'lo'
+          ? `ປ່ຽນສະຖານະຮອບ ${shift.date} ແລ້ວ`
+          : `Updated status for ${shift.date} (${shift.timeRange})`,
+        async () => {
+          const reverted = await apiService.updateShiftStatus(
+            updated,
+            prevStatus,
+            undefined,
+            config.webAppUrl || undefined,
+          );
+          replaceShiftInState(reverted);
+          refreshNotifications();
+        },
+      );
+    }
   };
 
   const handleAddIdea = async (shift: ShiftSlot, ideaText: string) => {
@@ -380,7 +617,30 @@ export default function App() {
     setNotifMenuOpen(false);
     setNotifications([]);
     setUnreadNotificationCount(0);
+    setDirtySources({});
     fetchSchedule();
+  };
+
+  const handleExecuteUndo = async () => {
+    if (!undoToast || undoBusy) return;
+    setUndoBusy(true);
+    try {
+      await undoToast.undo();
+      clearUndoToast();
+      showBriefFeedback(copy.common.undoneToast);
+    } catch {
+      clearUndoToast();
+      showBriefFeedback(copy.common.undoFailedToast);
+    } finally {
+      setUndoBusy(false);
+    }
+  };
+
+  const handleConfirmReload = async () => {
+    setReloadConfirmOpen(false);
+    setDirtySources({});
+    await fetchSchedule(true);
+    refreshNotifications();
   };
 
   const navItems: Array<{
@@ -423,17 +683,41 @@ export default function App() {
     },
   ];
 
+  const renderNotifSubtitle = () => {
+    if (!currentUser) return '';
+    if (lang === 'lo') {
+      if (currentUser.preferredRole === 'Admin') {
+        return 'ການອັບເດດຈາກຜູ້ດູແລລະບົບ, ການເຂົ້າຮ່ວມ, ການຍົກເລີກ ແລະ ການອະນຸມັດ';
+      }
+      if (currentUser.preferredRole === 'Volunteer Lead') {
+        return 'ແຈ້ງເຕືອນຜູ້ນຳຮອບອາສາ, ການອັບເດດຈາກຜູ້ດູແລລະບົບ ແລະ ຮອບຂອງທ່ານ';
+      }
+      return 'ການອັບເດດຈາກຜູ້ດູແລລະບົບ, ຜູ້ນຳອາສາ ແລະ ຮອບຂອງທ່ານ';
+    }
+    if (currentUser.preferredRole === 'Admin') {
+      return 'Admin updates, shift joins, cancellations & approvals';
+    }
+    if (currentUser.preferredRole === 'Volunteer Lead') {
+      return 'Shift lead alerts, Admin updates & your shift changes';
+    }
+    return 'Updates from Admin, Volunteer Leader & your shifts';
+  };
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF9F6] text-[#0F2942] pb-20 md:pb-0">
-      {/* Top Bar Contract: 3 clean zones separated by gap-8 */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
+    <div className="min-h-screen flex flex-col bg-[#FCFCFA] text-[#111111] pb-20 md:pb-0">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-neutral-200 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex min-h-24 sm:min-h-28 py-2 max-w-7xl items-center justify-between gap-4 md:gap-8 px-4 sm:px-6">
           {/* Zone 1: Official Bridge the Gap Volunteer Team Logo */}
           <button
             type="button"
             onClick={() => setActiveTab('overview')}
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left focus-visible:outline-2 focus-visible:outline-orange-600 rounded-lg"
-            aria-label="Bridge the Gap Volunteer Team Home"
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left focus-visible:outline-2 focus-visible:outline-[#FB5A0A] rounded-lg"
+            aria-label={
+              lang === 'lo'
+                ? 'ໜ້າຫຼັກ Bridge the Gap ລາວ'
+                : 'Bridge the Gap Volunteer Team Home'
+            }
           >
             <img
               src="./assets/aistudio/WhatsApp_Image_2026-11-27_at_17.37.42_a76e6123.jpeg"
@@ -444,7 +728,7 @@ export default function App() {
 
           {/* Zone 2: 5 concise single-line nav links on desktop */}
           <nav
-            aria-label="Primary navigation"
+            aria-label={lang === 'lo' ? 'ເມນູຫຼັກ' : 'Primary navigation'}
             className="hidden md:flex items-center gap-6 text-sm font-medium"
           >
             {navItems.map((item) => {
@@ -461,8 +745,8 @@ export default function App() {
                       onClick={() => setActiveTab(item.id)}
                       className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                         isActive
-                          ? 'border-orange-600 text-[#0F2942] font-semibold'
-                          : 'border-transparent text-slate-600 hover:text-[#0F2942]'
+                          ? 'border-[#FB5A0A] text-[#111111] font-semibold'
+                          : 'border-transparent text-neutral-600 hover:text-[#111111]'
                       }`}
                     >
                       {item.label}
@@ -476,15 +760,15 @@ export default function App() {
                       }}
                       className={`relative inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
                         notifMenuOpen
-                          ? 'border-orange-400 bg-orange-50 text-orange-800'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-orange-50 hover:border-orange-300'
+                          ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A]'
+                          : 'border-neutral-200 bg-white text-[#111111] hover:bg-[#FCFCFA] hover:border-[#FB5A0A]/50'
                       }`}
-                      aria-label="Notifications from Admin, Volunteer Leader & Your Updates"
-                      title="Notifications from Admin, Volunteer Leader & Your Updates"
+                      aria-label={copy.common.notificationsTitle}
+                      title={copy.common.notificationsTitle}
                     >
                       <Bell className="h-4 w-4" />
                       {unreadNotificationCount > 0 && (
-                        <span className="absolute -right-1.5 -top-1.5 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-orange-600 px-1 text-[10px] font-bold text-white">
+                        <span className="absolute -right-1.5 -top-1.5 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[#FB5A0A] px-1 text-[10px] font-bold text-white">
                           {unreadNotificationCount > 99
                             ? '99+'
                             : unreadNotificationCount}
@@ -493,41 +777,38 @@ export default function App() {
                     </button>
 
                     {notifMenuOpen && (
-                      <div className="absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-2xl border border-slate-200 bg-white shadow-xl z-50 overflow-hidden">
-                        <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3 bg-[#FAF9F6]">
+                      <div className="absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-2xl border border-neutral-200 bg-white shadow-xl z-50 overflow-hidden">
+                        <div className="flex items-center justify-between gap-2 border-b border-neutral-200 px-4 py-3 bg-[#FCFCFA]">
                           <div>
-                            <p className="text-xs font-bold text-[#0F2942]">
-                              Notifications ({unreadNotificationCount} unread)
+                            <p className="text-xs font-bold text-[#111111]">
+                              {copy.common.notificationsTitle} ({unreadNotificationCount}{' '}
+                              {copy.common.unreadSuffix})
                             </p>
-                            <p className="text-[11px] text-slate-500">
-                              {currentUser.preferredRole === 'Admin'
-                                ? 'Admin updates, shift joins, cancellations & approvals'
-                                : currentUser.preferredRole === 'Volunteer Lead'
-                                  ? 'Shift lead alerts, Admin updates & your shift changes'
-                                  : 'Updates from Admin, Volunteer Leader & your shifts'}
+                            <p className="text-[11px] text-neutral-600">
+                              {renderNotifSubtitle()}
                             </p>
                           </div>
                           {unreadNotificationCount > 0 && (
                             <button
                               type="button"
                               onClick={() => handleMarkNotificationsRead()}
-                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-[#0F2942] hover:bg-slate-50 shrink-0"
+                              className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] font-semibold text-[#111111] hover:bg-[#FCFCFA] shrink-0"
                             >
-                              <CheckCheck className="h-3.5 w-3.5 text-orange-700" />
-                              Mark all read
+                              <CheckCheck className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                              {copy.common.markAllRead}
                             </button>
                           )}
                         </div>
 
-                        <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                        <div className="max-h-80 overflow-y-auto divide-y divide-neutral-100">
                           {notifications.length === 0 ? (
-                            <p className="px-4 py-6 text-center text-xs text-slate-500">
-                              No notifications from Admin, Volunteer Leader, or shift updates yet.
+                            <p className="px-4 py-6 text-center text-xs text-neutral-600">
+                              {copy.common.noNotifications}
                             </p>
                           ) : (
                             notifications.slice(0, 25).map((n) => {
                               const isUnread = !n.readByUserIds.includes(currentUser.id);
-                              const badge = getNotificationBadgeMeta(n);
+                              const badge = getNotificationBadgeMeta(n, lang);
                               return (
                                 <button
                                   key={n.id}
@@ -537,8 +818,8 @@ export default function App() {
                                     setNotifMenuOpen(false);
                                     setActiveTab(n.targetTab || 'schedule');
                                   }}
-                                  className={`w-full text-left px-4 py-3 transition-colors hover:bg-orange-50/40 ${
-                                    isUnread ? 'bg-orange-50/50' : 'bg-white'
+                                  className={`w-full text-left px-4 py-3 transition-colors hover:bg-[#FCFCFA] ${
+                                    isUnread ? 'bg-[#FB5A0A]/5' : 'bg-white'
                                   }`}
                                 >
                                   <div className="flex items-center justify-between gap-2">
@@ -547,31 +828,37 @@ export default function App() {
                                     >
                                       {badge.label}
                                     </span>
-                                    <span className="text-[10px] font-mono-tabular text-slate-400">
+                                    <span className="text-[10px] font-mono-tabular text-neutral-500">
                                       {new Date(n.createdAt).toLocaleString()}
                                     </span>
                                   </div>
                                   {n.summary ? (
-                                    <p className="mt-1 text-xs font-semibold text-[#0F2942]">
+                                    <p className="mt-1 text-xs font-semibold text-[#111111]">
                                       {n.summary}
                                     </p>
                                   ) : (
-                                    <p className="mt-1 text-xs font-semibold text-[#0F2942]">
+                                    <p className="mt-1 text-xs font-semibold text-[#111111]">
                                       {n.volunteerName}{' '}
-                                      <span className="font-normal text-slate-500">
+                                      <span className="font-normal text-neutral-600">
                                         ({n.volunteerPhone})
                                       </span>
                                     </p>
                                   )}
-                                  <p className="text-[11px] text-slate-600 truncate">
+                                  <p className="text-[11px] text-neutral-700 truncate">
                                     {n.shiftDate} ({n.shiftTimeRange}) ·{' '}
                                     {n.shiftActivities.join(', ')}
                                   </p>
-                                  <p className="text-[10px] text-slate-500">
+                                  <p className="text-[10px] text-neutral-600">
                                     {n.actorName
-                                      ? `From ${n.actorRole || 'Team'}: ${n.actorName} · `
+                                      ? `${lang === 'lo' ? 'ຈາກ' : 'From'} ${
+                                          n.actorRole
+                                            ? getRoleLabel(n.actorRole, lang)
+                                            : lang === 'lo'
+                                              ? 'ທີມງານ'
+                                              : 'Team'
+                                        }: ${n.actorName} · `
                                       : ''}
-                                    Lead(s):{' '}
+                                    {lang === 'lo' ? 'ຜູ້ນຳ:' : 'Lead(s):'}{' '}
                                     {n.shiftLeaders
                                       .map((l) =>
                                         resolveLeaderDisplayName(
@@ -579,7 +866,8 @@ export default function App() {
                                           directory?.leaders,
                                         ),
                                       )
-                                      .join(', ') || 'Admin'}
+                                      .join(', ') ||
+                                      (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}
                                   </p>
                                 </button>
                               );
@@ -599,8 +887,8 @@ export default function App() {
                   onClick={() => setActiveTab(item.id)}
                   className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                     isActive
-                      ? 'border-orange-600 text-[#0F2942] font-semibold'
-                      : 'border-transparent text-slate-600 hover:text-[#0F2942]'
+                      ? 'border-[#FB5A0A] text-[#111111] font-semibold'
+                      : 'border-transparent text-neutral-600 hover:text-[#111111]'
                   }`}
                 >
                   {item.label}
@@ -609,20 +897,20 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Language Switcher (EN | ລາວ) + Mobile Bell + Settings */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Zone 3: Language Switcher (EN | ລາວ) + Reload Data + Mobile Bell + Settings */}
+          <div className="flex items-center gap-2 shrink-0">
             <div
-              className="inline-flex items-center rounded-lg bg-slate-100 p-0.5"
+              className="inline-flex items-center rounded-lg bg-neutral-100 p-0.5 border border-neutral-200"
               role="group"
-              aria-label="Language toggle"
+              aria-label={lang === 'lo' ? 'ປ່ຽນພາສາ' : 'Language toggle'}
             >
               <button
                 type="button"
                 onClick={() => setLang('en')}
                 className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   lang === 'en'
-                    ? 'bg-white text-[#0F2942] shadow-xs'
-                    : 'text-slate-600 hover:text-[#0F2942]'
+                    ? 'bg-white text-[#111111] shadow-xs ring-1 ring-neutral-200'
+                    : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
                 EN
@@ -632,13 +920,34 @@ export default function App() {
                 onClick={() => setLang('lo')}
                 className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   lang === 'lo'
-                    ? 'bg-white text-[#0F2942] shadow-xs'
-                    : 'text-slate-600 hover:text-[#0F2942]'
+                    ? 'bg-white text-[#111111] shadow-xs ring-1 ring-neutral-200'
+                    : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
                 ລາວ
               </button>
             </div>
+
+            {/* Explicit Reload Data button with confirmation popup */}
+            <button
+              type="button"
+              onClick={() => setReloadConfirmOpen(true)}
+              disabled={reloading}
+              className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors shrink-0 ${
+                hasUnsavedChanges
+                  ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#111111] hover:bg-[#FB5A0A]/20'
+                  : 'border-neutral-200 bg-white text-[#111111] hover:bg-[#FCFCFA] hover:border-neutral-300'
+              }`}
+              title={copy.common.reloadBtn}
+              aria-label={copy.common.reloadBtn}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-[#FB5A0A] ${reloading ? 'animate-spin' : ''}`}
+              />
+              <span className="hidden lg:inline">
+                {reloading ? copy.common.reloading : copy.common.reloadBtn}
+              </span>
+            </button>
 
             {currentUser && (
               <div ref={notifMobileRef} className="relative md:hidden">
@@ -648,13 +957,13 @@ export default function App() {
                     setNotifMenuOpen((v) => !v);
                     refreshNotifications();
                   }}
-                  className="relative min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-orange-50 hover:border-orange-300"
-                  aria-label="Notifications"
-                  title="Notifications"
+                  className="relative min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-neutral-200 bg-white text-[#111111] hover:bg-[#FCFCFA]"
+                  aria-label={copy.common.notificationsTitle}
+                  title={copy.common.notificationsTitle}
                 >
                   <Bell className="h-4 w-4" />
                   {unreadNotificationCount > 0 && (
-                    <span className="absolute -right-1.5 -top-1.5 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-orange-600 px-1 text-[10px] font-bold text-white">
+                    <span className="absolute -right-1.5 -top-1.5 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[#FB5A0A] px-1 text-[10px] font-bold text-white">
                       {unreadNotificationCount > 99
                         ? '99+'
                         : unreadNotificationCount}
@@ -663,36 +972,37 @@ export default function App() {
                 </button>
 
                 {notifMenuOpen && (
-                  <div className="absolute right-0 mt-2 w-80 rounded-2xl border border-slate-200 bg-white shadow-xl z-50 overflow-hidden">
-                    <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3 bg-[#FAF9F6]">
+                  <div className="absolute right-0 mt-2 w-80 rounded-2xl border border-neutral-200 bg-white shadow-xl z-50 overflow-hidden">
+                    <div className="flex items-center justify-between gap-2 border-b border-neutral-200 px-4 py-3 bg-[#FCFCFA]">
                       <div>
-                        <p className="text-xs font-bold text-[#0F2942]">
-                          Notifications ({unreadNotificationCount} unread)
+                        <p className="text-xs font-bold text-[#111111]">
+                          {copy.common.notificationsTitle} ({unreadNotificationCount}{' '}
+                          {copy.common.unreadSuffix})
                         </p>
-                        <p className="text-[11px] text-slate-500">
-                          Admin, Volunteer Leader &amp; your updates
+                        <p className="text-[11px] text-neutral-600">
+                          {renderNotifSubtitle()}
                         </p>
                       </div>
                       {unreadNotificationCount > 0 && (
                         <button
                           type="button"
                           onClick={() => handleMarkNotificationsRead()}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-[#0F2942]"
+                          className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] font-semibold text-[#111111]"
                         >
-                          <CheckCheck className="h-3.5 w-3.5 text-orange-700" />
-                          Read all
+                          <CheckCheck className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                          {copy.common.markAllRead}
                         </button>
                       )}
                     </div>
-                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                    <div className="max-h-72 overflow-y-auto divide-y divide-neutral-100">
                       {notifications.length === 0 ? (
-                        <p className="px-4 py-5 text-center text-xs text-slate-500">
-                          No notifications yet.
+                        <p className="px-4 py-5 text-center text-xs text-neutral-600">
+                          {copy.common.noNotifications}
                         </p>
                       ) : (
                         notifications.slice(0, 20).map((n) => {
                           const isUnread = !n.readByUserIds.includes(currentUser.id);
-                          const badge = getNotificationBadgeMeta(n);
+                          const badge = getNotificationBadgeMeta(n, lang);
                           return (
                             <button
                               key={n.id}
@@ -703,7 +1013,7 @@ export default function App() {
                                 setActiveTab(n.targetTab || 'schedule');
                               }}
                               className={`w-full text-left px-4 py-3 ${
-                                isUnread ? 'bg-orange-50/50' : 'bg-white'
+                                isUnread ? 'bg-[#FB5A0A]/5' : 'bg-white'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-2">
@@ -712,15 +1022,16 @@ export default function App() {
                                 >
                                   {badge.label}
                                 </span>
-                                <span className="text-[10px] font-mono-tabular text-slate-400">
+                                <span className="text-[10px] font-mono-tabular text-neutral-500">
                                   {new Date(n.createdAt).toLocaleString()}
                                 </span>
                               </div>
-                              <p className="mt-1 text-xs font-semibold text-[#0F2942]">
+                              <p className="mt-1 text-xs font-semibold text-[#111111]">
                                 {n.summary || `${n.volunteerName} (${n.volunteerPhone})`}
                               </p>
-                              <p className="text-[11px] text-slate-600 truncate">
-                                {n.shiftDate} ({n.shiftTimeRange}) · {n.shiftActivities.join(', ')}
+                              <p className="text-[11px] text-neutral-700 truncate">
+                                {n.shiftDate} ({n.shiftTimeRange}) ·{' '}
+                                {n.shiftActivities.join(', ')}
                               </p>
                             </button>
                           );
@@ -736,9 +1047,9 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
-                className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-orange-50 hover:border-orange-300"
-                aria-label="Google Sheets and Drive Settings"
-                title="Google Sheets & Drive Settings"
+                className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-neutral-200 bg-white text-[#111111] hover:bg-[#FCFCFA] hover:border-[#FB5A0A]/50"
+                aria-label={copy.common.settingsLink}
+                title={copy.common.settingsLink}
               >
                 <Settings className="h-4 w-4" />
               </button>
@@ -751,18 +1062,18 @@ export default function App() {
       <main className="flex-1 mx-auto w-full max-w-7xl px-4 sm:px-6 py-6 sm:py-8">
         {loading && shifts.length === 0 ? (
           <div className="space-y-4">
-            <div className="h-48 rounded-2xl bg-white border border-slate-200 animate-pulse" />
-            <div className="h-64 rounded-2xl bg-white border border-slate-200 animate-pulse" />
+            <div className="h-48 rounded-2xl bg-white border border-neutral-200 animate-pulse" />
+            <div className="h-64 rounded-2xl bg-white border border-neutral-200 animate-pulse" />
           </div>
         ) : loadError ? (
           <div className="rounded-2xl bg-white border border-rose-200 p-6 text-center">
             <p className="text-sm text-rose-800">{loadError}</p>
             <button
               type="button"
-              onClick={fetchSchedule}
-              className="mt-3 min-h-[40px] rounded-lg bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white"
+              onClick={() => fetchSchedule()}
+              className="mt-3 min-h-[40px] rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-4 py-2 text-xs font-semibold text-white"
             >
-              Retry
+              {copy.common.retry}
             </button>
           </div>
         ) : (
@@ -878,6 +1189,12 @@ export default function App() {
                 onVerifyCertificate={handleVerifyCertificate}
                 onDirectoryUpdated={setDirectory}
                 onNavigateSchedule={() => setActiveTab('schedule')}
+                onDirtyChange={handleDirtyChange}
+                onPushUndo={pushUndoAction}
+                onRestoreShiftsState={(restored) => {
+                  setShifts(restored);
+                  refreshNotifications();
+                }}
               />
             )}
           </>
@@ -885,27 +1202,63 @@ export default function App() {
       </main>
 
       {/* Clean Minimal Footer */}
-      <footer className="hidden md:block border-t border-slate-200 bg-white mt-12">
-        <div className="mx-auto max-w-7xl px-6 py-5 flex items-center justify-between text-xs text-slate-500">
-          <span>
-            Bridge the Gap (BtG) Laos — Mahosot Hospital New Building, 4F, Zone A
-          </span>
+      <footer className="hidden md:block border-t border-neutral-200 bg-white mt-12">
+        <div className="mx-auto max-w-7xl px-6 py-5 flex items-center justify-between text-xs text-neutral-600">
+          <span>{copy.common.footerText}</span>
           {currentUser && (
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="font-semibold text-orange-700 hover:text-orange-900"
+              className="font-semibold text-[#FB5A0A] hover:text-[#E04D05]"
             >
-              Google Sheets & Drive Sync Settings
+              {copy.common.settingsLink}
             </button>
           )}
         </div>
       </footer>
 
-      {/* Mobile Fixed Bottom Navigation (compact <=15% viewport height cap) */}
+      {/* Floating Undo Toast */}
+      {(undoToast || undoFeedback) && (
+        <div
+          className="fixed bottom-20 md:bottom-6 right-4 left-4 md:left-auto z-50 flex justify-end pointer-events-none"
+          role="status"
+          aria-live="polite"
+        >
+          {undoToast ? (
+            <div className="pointer-events-auto flex items-center gap-3 rounded-xl bg-[#111111] text-white shadow-2xl border border-neutral-800 px-4 py-3 max-w-md w-full md:w-auto">
+              <span className="text-xs sm:text-sm font-medium leading-snug flex-1">
+                {undoToast.label}
+              </span>
+              <button
+                type="button"
+                disabled={undoBusy}
+                onClick={handleExecuteUndo}
+                className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-3 py-1.5 text-xs font-bold text-white transition-colors shrink-0 disabled:opacity-60"
+              >
+                <RotateCcw className={`h-3.5 w-3.5 ${undoBusy ? 'animate-spin' : ''}`} />
+                {copy.common.undoBtn}
+              </button>
+              <button
+                type="button"
+                onClick={clearUndoToast}
+                className="p-1 text-neutral-400 hover:text-white rounded-md shrink-0"
+                aria-label={copy.common.dismiss}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
+            <div className="pointer-events-auto flex items-center gap-2 rounded-xl bg-[#111111] text-white shadow-xl border border-neutral-800 px-4 py-2.5 text-xs font-medium">
+              <span>{undoFeedback}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Mobile Fixed Bottom Navigation */}
       <nav
-        aria-label="Mobile bottom navigation"
-        className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-5 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden h-16"
+        aria-label={lang === 'lo' ? 'ເມນູດ້ານລຸ່ມ' : 'Mobile bottom navigation'}
+        className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-5 border-t border-neutral-200 bg-white/95 backdrop-blur-md md:hidden h-16"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -916,7 +1269,7 @@ export default function App() {
               type="button"
               onClick={() => setActiveTab(item.id)}
               className={`flex flex-col items-center justify-center min-h-[44px] px-1 transition-colors ${
-                isActive ? 'text-orange-700' : 'text-slate-500'
+                isActive ? 'text-[#FB5A0A]' : 'text-neutral-600'
               }`}
             >
               <Icon className="h-5 w-5" />
@@ -937,29 +1290,89 @@ export default function App() {
         workspaceToken={workspaceToken}
         onAdminSessionLinked={handleAuthSuccess}
         onSaveConfig={handleSaveConfig}
-        onFetchAppsScript={fetchSchedule}
+        onFetchAppsScript={() => fetchSchedule(true)}
         onClose={() => setSettingsOpen(false)}
       />
 
       <AdminShiftModal
         open={adminShiftModalOpen}
+        lang={lang}
         shift={
           editingShift
             ? shifts.find((s) => s.id === editingShift.id) || editingShift
             : null
         }
+        shifts={shifts}
         defaultDate={defaultShiftDate}
         defaultIsPrepWindow={defaultShiftPrep}
         isAdmin={currentUser?.preferredRole === 'Admin'}
-        onSaved={(updated) => {
+        onDirtyChange={handleDirtyChange}
+        onSaved={(updated, prevSnapshot) => {
           replaceShiftInState(updated);
           refreshNotifications();
+          if (prevSnapshot) {
+            pushUndoAction(
+              lang === 'lo'
+                ? `ແກ້ໄຂຮອບອາສາ ${updated.date} (${updated.timeRange}) ແລ້ວ`
+                : `Updated shift ${updated.date} (${updated.timeRange})`,
+              async () => {
+                const restored = await apiService.adminRestoreShifts([prevSnapshot]);
+                setShifts(restored);
+                refreshNotifications();
+              },
+            );
+          } else {
+            pushUndoAction(
+              lang === 'lo'
+                ? `ສ້າງຮອບອາສາ ${updated.date} (${updated.timeRange}) ແລ້ວ`
+                : `Created shift ${updated.date} (${updated.timeRange})`,
+              async () => {
+                await apiService.adminDeleteShift(updated.id);
+                handleShiftDeleted(updated.id);
+                refreshNotifications();
+              },
+            );
+          }
         }}
-        onDeleted={(deletedId) => {
+        onDeleted={(deletedId, deletedSnapshot) => {
           handleShiftDeleted(deletedId);
           refreshNotifications();
+          if (deletedSnapshot) {
+            pushUndoAction(
+              lang === 'lo'
+                ? `ລຶບຮອບອາສາ ${deletedSnapshot.date} (${deletedSnapshot.timeRange}) ແລ້ວ`
+                : `Deleted shift ${deletedSnapshot.date} (${deletedSnapshot.timeRange})`,
+              async () => {
+                const restored = await apiService.adminRestoreShifts([
+                  deletedSnapshot,
+                ]);
+                setShifts(restored);
+                refreshNotifications();
+              },
+            );
+          }
         }}
-        onClose={() => setAdminShiftModalOpen(false)}
+        onClose={() => {
+          handleDirtyChange('admin-shift-modal', false);
+          setAdminShiftModalOpen(false);
+        }}
+      />
+
+      {/* Explicit Reload Data Confirmation Modal */}
+      <ConfirmDialog
+        open={reloadConfirmOpen}
+        lang={lang}
+        title={copy.common.reloadConfirmTitle}
+        description={
+          hasUnsavedChanges
+            ? copy.common.reloadUnsavedWarning
+            : copy.common.reloadConfirmDesc
+        }
+        tone={hasUnsavedChanges ? 'danger' : 'primary'}
+        confirmLabel={copy.common.reloadConfirmBtn}
+        loading={reloading}
+        onConfirm={handleConfirmReload}
+        onCancel={() => setReloadConfirmOpen(false)}
       />
     </div>
   );

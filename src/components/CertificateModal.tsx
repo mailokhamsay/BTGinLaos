@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import {
   CertificateType,
-  ParticipationMode,
   UILanguage,
   VolunteerCertificateSummary,
   VolunteerUser,
@@ -23,7 +22,11 @@ import { UI_COPY } from '../data/translations.ts';
 import {
   getCertificateCitationParts,
   getCertificateTypeLabel,
+  getModeLabel,
   getProjectCertificateReleaseStatus,
+  getRoleLabel,
+  getSpokenLangLabel,
+  inferProjectPeriodLabel,
   normalizeCertificateNameKey,
   ProjectCertificateReleaseStatus,
 } from '../utils/shiftHelpers.ts';
@@ -209,12 +212,6 @@ function drawPresidentSignatureCanvas(
   ctx.restore();
 }
 
-function formatParticipationMode(mode: ParticipationMode): string {
-  if (mode === 'online') return 'Online Volunteer';
-  if (mode === 'core_team') return 'BTG Core Team';
-  return 'On-Site';
-}
-
 export const CertificateModal: React.FC<CertificateModalProps> = ({
   open,
   lang,
@@ -233,7 +230,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   const [previewMode, setPreviewMode] = useState<PreviewPageMode>('page2');
   const [selectedType, setSelectedType] =
     useState<CertificateType>('volunteer');
-  const [periodInput, setPeriodInput] = useState('January 2027');
+  const [periodInput, setPeriodInput] = useState('');
   const [noteInput, setNoteInput] = useState('');
   const [matchedProfile, setMatchedProfile] = useState<VolunteerUser | null>(
     null,
@@ -243,7 +240,9 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   useEffect(() => {
     if (summary) {
       setSelectedType(summary.certificateType);
-      setPeriodInput(summary.periodLabel || 'January 2027');
+      setPeriodInput(
+        summary.periodLabel || inferProjectPeriodLabel(summary.completedDates),
+      );
       setNoteInput(summary.verificationNote || '');
       setVerifyError(null);
     }
@@ -283,6 +282,9 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
 
   if (!open || !summary) return null;
 
+  const defaultPeriod =
+    summary.periodLabel || inferProjectPeriodLabel(summary.completedDates);
+
   const isSelfSummary = Boolean(
     currentUser &&
       (normalizeCertificateNameKey(currentUser.fullName) === summary.key ||
@@ -292,15 +294,14 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
     matchedProfile || (isSelfSummary ? currentUser ?? null : null);
 
   const effectiveReleaseStatus =
-    projectReleaseStatus || getProjectCertificateReleaseStatus([]);
+    projectReleaseStatus ||
+    getProjectCertificateReleaseStatus([], Date.now(), lang);
   const isProjectEnded = effectiveReleaseStatus.projectEnded;
   const isVerified = Boolean(summary.verified);
   const canDownloadOrPrint = isVerified && isProjectEnded;
   const activeType = canVerify ? selectedType : summary.certificateType;
   const activePeriod =
-    canVerify && periodInput.trim()
-      ? periodInput.trim()
-      : summary.periodLabel || 'January 2027';
+    canVerify && periodInput.trim() ? periodInput.trim() : defaultPeriod;
   const citation = getCertificateCitationParts(activeType, activePeriod);
 
   const handleToggleVerify = async (verified: boolean) => {
@@ -311,18 +312,28 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
       await onVerifyChange({
         fullName: summary.fullName,
         certificateType: selectedType,
-        periodLabel: periodInput.trim() || 'January 2027',
+        periodLabel: periodInput.trim() || defaultPeriod,
         verified,
         note: noteInput.trim() || undefined,
         source: summary.source,
       });
     } catch (err) {
       setVerifyError(
-        err instanceof Error ? err.message : 'Failed to update verification.',
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດບັນທຶກການຢືນຢັນໄດ້.'
+            : 'Failed to update verification.',
       );
     } finally {
       setSavingVerify(false);
     }
+  };
+
+  const handlePrintCertificate = () => {
+    if (!canDownloadOrPrint) return;
+    document.body.removeAttribute('data-print-target');
+    window.print();
   };
 
   const handleDownloadCertificatePng = async () => {
@@ -372,6 +383,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
         645,
       );
 
+      // Official certificate ALWAYS uses English Full Name only (never Nickname)
       const cleanName = summary.fullName.trim();
       let scriptSize = 112;
       ctx.font = `400 ${scriptSize}px "Alex Brush", cursive`;
@@ -395,8 +407,8 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
         984,
         1080,
         54,
-        summary.certificateType,
-        summary.periodLabel,
+        activeType,
+        activePeriod,
       );
 
       const leftCenterX = 395;
@@ -449,26 +461,26 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/65 backdrop-blur-xs p-2 sm:p-5 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 backdrop-blur-xs p-2 sm:p-5 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="certificate-modal-title"
     >
-      <div className="my-auto w-full max-w-3xl rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+      <div className="my-auto w-full max-w-3xl rounded-2xl bg-white border border-neutral-200 shadow-2xl overflow-hidden text-[#111111]">
         {/* Toolbar */}
-        <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 sm:px-5 py-3.5 bg-slate-50">
+        <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 px-4 sm:px-5 py-3.5 bg-[#FCFCFA]">
           <div className="flex items-center gap-2">
-            <Award className="h-5 w-5 text-orange-600 shrink-0" />
+            <Award className="h-5 w-5 text-[#FB5A0A] shrink-0" />
             <div>
               <h2
                 id="certificate-modal-title"
-                className="text-sm font-bold text-[#0F2942]"
+                className="text-sm font-bold text-[#111111]"
               >
                 {copy.certificates.title}
               </h2>
-              <p className="text-[11px] text-slate-500 font-mono-tabular">
-                {getCertificateTypeLabel(activeType, 'en')} · {activePeriod} · ID:{' '}
-                {summary.certificateId}
+              <p className="text-[11px] text-neutral-600 font-mono-tabular">
+                {getCertificateTypeLabel(activeType, lang)} · {activePeriod} ·{' '}
+                {lang === 'lo' ? 'ລະຫັດ' : 'ID'}: {summary.certificateId}
               </p>
             </div>
           </div>
@@ -480,18 +492,23 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                   type="button"
                   onClick={handleDownloadCertificatePng}
                   disabled={downloading}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-orange-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-orange-800 disabled:opacity-60 whitespace-nowrap"
+                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#FB5A0A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#E04D05] disabled:opacity-60 whitespace-nowrap"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  {downloading ? 'Preparing...' : copy.certificates.downloadPngBtn}
+                  {downloading
+                    ? lang === 'lo'
+                      ? 'ກຳລັງກະກຽມ...'
+                      : 'Preparing...'
+                    : copy.certificates.downloadPngBtn}
                 </button>
                 <button
                   type="button"
-                  onClick={() => window.print()}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#0F2942] hover:bg-slate-50 whitespace-nowrap"
+                  onClick={handlePrintCertificate}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap"
                 >
                   <Printer className="h-3.5 w-3.5" />
-                  {copy.certificates.printPdfBtn} (2 Pages)
+                  {copy.certificates.printPdfBtn}{' '}
+                  {lang === 'lo' ? '(2 ໜ້າ)' : '(2 Pages)'}
                 </button>
               </>
             ) : isVerified && !isProjectEnded ? (
@@ -510,8 +527,12 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200"
-              aria-label="Close certificate preview"
+              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200 hover:text-[#111111]"
+              aria-label={
+                lang === 'lo'
+                  ? 'ປິດຕົວຢ່າງໃບຢັ້ງຢືນ'
+                  : 'Close certificate preview'
+              }
             >
               <X className="h-4 w-4" />
             </button>
@@ -520,42 +541,54 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
 
         {/* Admin / Team Lead Verification & Certificate Type Controls */}
         {canVerify && onVerifyChange && (
-          <div className="no-print border-b border-slate-200 bg-orange-50/60 px-4 sm:px-5 py-3.5 space-y-2.5">
+          <div className="no-print border-b border-neutral-200 bg-[#FB5A0A]/5 px-4 sm:px-5 py-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F2942]">
-                <ShieldCheck className="h-4 w-4 text-orange-700" />
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[#111111]">
+                <ShieldCheck className="h-4 w-4 text-[#FB5A0A]" />
                 <span>
-                  Admin / Volunteer Lead Verification &amp; Certificate Type
+                  {lang === 'lo'
+                    ? 'ການຢືນຢັນໂດຍຜູ້ດູແລລະບົບ / ຜູ້ນຳອາສາ ແລະ ປະເພດໃບຢັ້ງຢືນ'
+                    : 'Admin / Volunteer Lead Verification & Certificate Type'}
                 </span>
               </div>
               {isVerified && summary.verifiedBy && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  Verified by {summary.verifiedBy}
+                  {lang === 'lo'
+                    ? `ຢືນຢັນໂດຍ ${summary.verifiedBy}`
+                    : `Verified by ${summary.verifiedBy}`}
                 </span>
               )}
             </div>
 
             {/* Profile & Attendance Recheck Card + Link to Profile before Verify & Unlock */}
-            <div className="rounded-xl border border-orange-200/80 bg-white px-3.5 py-3 space-y-2">
+            <div className="rounded-xl border border-[#FB5A0A]/25 bg-white px-3.5 py-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0F2942]">
-                    <UserCheck className="h-3.5 w-3.5 text-orange-700" />
-                    Profile &amp; Shift Info Recheck
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#111111]">
+                    <UserCheck className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                    {lang === 'lo'
+                      ? 'ກວດສອບຂໍ້ມູນສ່ວນຕົວ ແລະ ການເຂົ້າຮ່ວມຮອບ'
+                      : 'Profile & Shift Info Recheck'}
                   </span>
                   <span
                     className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                       resolvedProfile
                         ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        : 'bg-slate-100 text-slate-600 border border-slate-200'
+                        : 'bg-neutral-100 text-neutral-700 border border-neutral-200'
                     }`}
                   >
                     {loadingProfile
-                      ? 'Checking Profile...'
+                      ? lang === 'lo'
+                        ? 'ກຳລັງກວດສອບຂໍ້ມູນ...'
+                        : 'Checking Profile...'
                       : resolvedProfile
-                        ? 'Registered Profile Matched'
-                        : 'Shift / Roster Record'}
+                        ? lang === 'lo'
+                          ? 'ກົງກັບບັນຊີທີ່ລົງທະບຽນແລ້ວ'
+                          : 'Registered Profile Matched'
+                        : lang === 'lo'
+                          ? 'ຂໍ້ມູນຈາກຕາຕະລາງຮອບອາສາ'
+                          : 'Shift / Roster Record'}
                   </span>
                 </div>
 
@@ -563,67 +596,95 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                   <button
                     type="button"
                     onClick={() => onGoToProfile(summary, resolvedProfile)}
-                    className="min-h-[30px] inline-flex items-center gap-1.5 rounded-lg border border-orange-300 bg-orange-50 px-2.5 py-1 text-[11px] font-semibold text-orange-900 hover:bg-orange-100 whitespace-nowrap"
+                    className="min-h-[30px] inline-flex items-center gap-1.5 rounded-lg border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-2.5 py-1 text-[11px] font-semibold text-[#111111] hover:bg-[#FB5A0A]/20 whitespace-nowrap"
                   >
-                    <ExternalLink className="h-3 w-3" />
-                    {isSelfSummary
-                      ? 'Go to My Profile (Edit / Recheck)'
-                      : 'Go to Profile & Shift Check'}
+                    <ExternalLink className="h-3 w-3 text-[#FB5A0A]" />
+                    {lang === 'lo'
+                      ? isSelfSummary
+                        ? 'ໄປທີ່ບັນຊີຂອງຂ້ອຍ (ແກ້ໄຂ / ກວດສອບ)'
+                        : 'ໄປກວດສອບຂໍ້ມູນ ແລະ ຮອບອາສາ'
+                      : isSelfSummary
+                        ? 'Go to My Profile (Edit / Recheck)'
+                        : 'Go to Profile & Shift Check'}
                   </button>
                 )}
               </div>
 
               <div className="grid gap-x-4 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-3 text-[11px]">
                 <div>
-                  <span className="text-slate-500">Profile / Cert Name: </span>
-                  <span className="font-semibold text-[#0F2942]">
+                  <span className="text-neutral-600">
+                    {lang === 'lo'
+                      ? 'ຊື່ເຕັມສຳລັບໃບຢັ້ງຢືນ: '
+                      : 'Certificate Full Name: '}
+                  </span>
+                  <span className="font-semibold text-[#111111]">
                     {resolvedProfile?.fullName || summary.fullName}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-500">Phone / WhatsApp: </span>
-                  <span className="font-mono-tabular font-semibold text-[#0F2942]">
+                  <span className="text-neutral-600">
+                    {lang === 'lo' ? 'ເບີໂທ / WhatsApp: ' : 'Phone / WhatsApp: '}
+                  </span>
+                  <span className="font-mono-tabular font-semibold text-[#111111]">
                     {resolvedProfile?.phone ||
                       (summary.phones && summary.phones.length > 0
                         ? summary.phones.join(', ')
-                        : 'Not listed')}
+                        : lang === 'lo'
+                          ? 'ບໍ່ໄດ້ລະບຸ'
+                          : 'Not listed')}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-500">Email: </span>
-                  <span className="font-semibold text-[#0F2942]">
+                  <span className="text-neutral-600">
+                    {lang === 'lo' ? 'ອີເມວ: ' : 'Email: '}
+                  </span>
+                  <span className="font-semibold text-[#111111]">
                     {resolvedProfile?.email ||
                       (summary.emails && summary.emails.length > 0
                         ? summary.emails.join(', ')
-                        : 'Not listed')}
+                        : lang === 'lo'
+                          ? 'ບໍ່ໄດ້ລະບຸ'
+                          : 'Not listed')}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-500">Role &amp; Mode: </span>
-                  <span className="font-semibold text-[#0F2942]">
-                    {resolvedProfile?.preferredRole ||
-                      (summary.roles.length > 0
-                        ? summary.roles.join(', ')
-                        : 'Volunteer')}{' '}
+                  <span className="text-neutral-600">
+                    {lang === 'lo' ? 'ບົດບາດ ແລະ ຮູບແບບ: ' : 'Role & Mode: '}
+                  </span>
+                  <span className="font-semibold text-[#111111]">
+                    {resolvedProfile?.preferredRole
+                      ? getRoleLabel(resolvedProfile.preferredRole, lang)
+                      : summary.roles.length > 0
+                        ? summary.roles
+                            .map((r) => getRoleLabel(r, lang))
+                            .join(', ')
+                        : getRoleLabel('Volunteer', lang)}{' '}
                     ·{' '}
                     {resolvedProfile?.participationMode
-                      ? formatParticipationMode(resolvedProfile.participationMode)
+                      ? getModeLabel(resolvedProfile.participationMode, lang)
                       : summary.participationTypes.length > 0
                         ? summary.participationTypes
-                            .map(formatParticipationMode)
+                            .map((m) => getModeLabel(m, lang))
                             .join(', ')
-                        : 'On-Site'}
+                        : getModeLabel('onsite', lang)}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-500">Languages: </span>
-                  <span className="font-semibold text-[#0F2942]">
-                    {resolvedProfile?.languages || summary.languages}
+                  <span className="text-neutral-600">
+                    {lang === 'lo' ? 'ພາສາ: ' : 'Languages: '}
+                  </span>
+                  <span className="font-semibold text-[#111111]">
+                    {getSpokenLangLabel(
+                      resolvedProfile?.languages || summary.languages,
+                      lang,
+                    )}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-500">Completed Shifts: </span>
-                  <span className="font-mono-tabular font-semibold text-[#0F2942]">
+                  <span className="text-neutral-600">
+                    {lang === 'lo' ? 'ຮອບທີ່ສຳເລັດ: ' : 'Completed Shifts: '}
+                  </span>
+                  <span className="font-mono-tabular font-semibold text-[#111111]">
                     {summary.completedCount} / {summary.totalJoinedCount}
                     {summary.completedDates.length > 0
                       ? ` (${summary.completedDates.join(', ')})`
@@ -635,10 +696,10 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
               {resolvedProfile &&
                 resolvedProfile.fullName.trim().toLowerCase() !==
                   summary.fullName.trim().toLowerCase() && (
-                  <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1">
-                    Notice: Certificate name ({summary.fullName}) differs from
-                    Profile name ({resolvedProfile.fullName}). Click &ldquo;Go to
-                    Profile&rdquo; to verify spelling before Verify &amp; Unlock.
+                  <p className="text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1">
+                    {lang === 'lo'
+                      ? `ແຈ້ງເຕືອນ: ຊື່ເທິງໃບຢັ້ງຢືນ (${summary.fullName}) ຕ່າງຈາກຊື່ໃນບັນຊີ (${resolvedProfile.fullName}). ກະລຸນາກວດສອບຕົວສະກົດກ່ອນຢືນຢັນ.`
+                      : `Notice: Certificate name (${summary.fullName}) differs from Profile name (${resolvedProfile.fullName}). Click "Go to Profile" to verify spelling before verifying.`}
                   </p>
                 )}
             </div>
@@ -649,46 +710,60 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
 
             <div className="grid gap-2 sm:grid-cols-12 items-end">
               <div className="sm:col-span-4">
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Certificate Type
+                <label className="block text-[11px] font-semibold text-neutral-700 mb-1">
+                  {lang === 'lo' ? 'ປະເພດໃບຢັ້ງຢືນ' : 'Certificate Type'}
                 </label>
                 <select
                   value={selectedType}
                   onChange={(e) =>
                     setSelectedType(e.target.value as CertificateType)
                   }
-                  className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-[#0F2942]"
+                  className="w-full min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 >
-                  <option value="volunteer">Volunteer</option>
-                  <option value="volunteer_leader">Volunteer Leader</option>
-                  <option value="fundraising">Fundraising &amp; Donations</option>
-                  <option value="donation">Generous Donation</option>
+                  <option value="volunteer">
+                    {getCertificateTypeLabel('volunteer', lang)}
+                  </option>
+                  <option value="volunteer_leader">
+                    {getCertificateTypeLabel('volunteer_leader', lang)}
+                  </option>
+                  <option value="fundraising">
+                    {getCertificateTypeLabel('fundraising', lang)}
+                  </option>
+                  <option value="donation">
+                    {getCertificateTypeLabel('donation', lang)}
+                  </option>
                 </select>
               </div>
 
               <div className="sm:col-span-3">
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Month / Year
+                <label className="block text-[11px] font-semibold text-neutral-700 mb-1">
+                  {lang === 'lo' ? 'ເດືອນ / ປີ (ພາສາອັງກິດ)' : 'Month / Year'}
                 </label>
                 <input
                   type="text"
                   value={periodInput}
                   onChange={(e) => setPeriodInput(e.target.value)}
-                  placeholder="e.g. January 2027"
-                  className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-[#0F2942]"
+                  placeholder="January 2027"
+                  className="w-full min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
               </div>
 
               <div className="sm:col-span-3">
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Attendance / Verification Note
+                <label className="block text-[11px] font-semibold text-neutral-700 mb-1">
+                  {lang === 'lo'
+                    ? 'ໝາຍເຫດການເຂົ້າຮ່ວມ'
+                    : 'Attendance / Verification Note'}
                 </label>
                 <input
                   type="text"
                   value={noteInput}
                   onChange={(e) => setNoteInput(e.target.value)}
-                  placeholder="Optional (e.g. Attended Jan 9)"
-                  className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-[#0F2942]"
+                  placeholder={
+                    lang === 'lo'
+                      ? 'ບໍ່ບັງຄັບ (ຕົວຢ່າງ: ເຂົ້າຮ່ວມ 2027-01-10)'
+                      : 'Optional (e.g. Attended 2027-01-10)'
+                  }
+                  className="w-full min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
               </div>
 
@@ -701,10 +776,16 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                     className="w-full min-h-[36px] rounded-lg bg-emerald-700 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 whitespace-nowrap"
                   >
                     {savingVerify
-                      ? 'Saving...'
+                      ? lang === 'lo'
+                        ? 'ກຳລັງບັນທຶກ...'
+                        : 'Saving...'
                       : isProjectEnded
-                        ? 'Verify & Unlock'
-                        : 'Pre-Verify'}
+                        ? lang === 'lo'
+                          ? 'ຢືນຢັນ ແລະ ເປີດໃຊ້'
+                          : 'Verify & Unlock'
+                        : lang === 'lo'
+                          ? 'ຢືນຢັນລ່ວງໜ້າ'
+                          : 'Pre-Verify'}
                   </button>
                 ) : (
                   <>
@@ -712,10 +793,14 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                       type="button"
                       disabled={savingVerify}
                       onClick={() => handleToggleVerify(true)}
-                      className="flex-1 min-h-[36px] rounded-lg bg-[#0F2942] px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap"
-                      title="Save updated certificate type or period"
+                      className="flex-1 min-h-[36px] rounded-lg bg-[#111111] px-2.5 py-1 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-60 whitespace-nowrap"
+                      title={
+                        lang === 'lo'
+                          ? 'ບັນທຶກປະເພດໃບຢັ້ງຢືນ ຫຼື ເດືອນ/ປີ'
+                          : 'Save updated certificate type or period'
+                      }
                     >
-                      Save
+                      {lang === 'lo' ? 'ບັນທຶກ' : 'Save'}
                     </button>
                     <button
                       type="button"
@@ -723,7 +808,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                       onClick={() => handleToggleVerify(false)}
                       className="min-h-[36px] rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60 whitespace-nowrap"
                     >
-                      Revoke
+                      {lang === 'lo' ? 'ຍົກເລີກ' : 'Revoke'}
                     </button>
                   </>
                 )}
@@ -734,59 +819,65 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
 
         {/* Page Switcher Bar */}
         {(isVerified || canVerify) && (
-          <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 sm:px-5 py-2.5 text-xs">
-            <div className="inline-flex rounded-lg bg-slate-100 p-1">
+          <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 bg-white px-4 sm:px-5 py-2.5 text-xs">
+            <div className="inline-flex rounded-lg bg-neutral-100 p-1">
               <button
                 type="button"
                 onClick={() => setPreviewMode('page2')}
                 className={`rounded-md px-3 py-1 font-semibold transition-colors ${
                   previewMode === 'page2'
-                    ? 'bg-white text-[#0F2942] shadow-xs'
-                    : 'text-slate-600 hover:text-[#0F2942]'
+                    ? 'bg-white text-[#111111] shadow-xs ring-1 ring-neutral-200'
+                    : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
-                Page 2: Certificate
+                {lang === 'lo' ? 'ໜ້າ 2: ໃບຢັ້ງຢືນ' : 'Page 2: Certificate'}
               </button>
               <button
                 type="button"
                 onClick={() => setPreviewMode('page1')}
                 className={`rounded-md px-3 py-1 font-semibold transition-colors ${
                   previewMode === 'page1'
-                    ? 'bg-white text-[#0F2942] shadow-xs'
-                    : 'text-slate-600 hover:text-[#0F2942]'
+                    ? 'bg-white text-[#111111] shadow-xs ring-1 ring-neutral-200'
+                    : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
-                Page 1: Thank You Cover
+                {lang === 'lo' ? 'ໜ້າ 1: ໜ້າປົກຂອບໃຈ' : 'Page 1: Thank You Cover'}
               </button>
               <button
                 type="button"
                 onClick={() => setPreviewMode('both')}
                 className={`rounded-md px-3 py-1 font-semibold transition-colors ${
                   previewMode === 'both'
-                    ? 'bg-white text-[#0F2942] shadow-xs'
-                    : 'text-slate-600 hover:text-[#0F2942]'
+                    ? 'bg-white text-[#111111] shadow-xs ring-1 ring-neutral-200'
+                    : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
-                Both Pages
+                {lang === 'lo' ? 'ທັງ 2 ໜ້າ' : 'Both Pages'}
               </button>
             </div>
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
-              <FileText className="h-3.5 w-3.5 text-orange-600" />
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-neutral-600">
+              <FileText className="h-3.5 w-3.5 text-[#FB5A0A]" />
               {canDownloadOrPrint
-                ? 'Print / Save PDF exports Page 1 + Page 2 in A4 Portrait'
+                ? lang === 'lo'
+                  ? 'ພິມ / ບັນທຶກ PDF ຈະສົ່ງອອກໜ້າ 1 + ໜ້າ 2 ຂະໜາດ A4 ແນວຕັ້ງ'
+                  : 'Print / Save PDF exports Page 1 + Page 2 in A4 Portrait'
                 : isVerified
-                  ? `Pre-verified preview · Download & Print unlock at end of project (${effectiveReleaseStatus.releaseDateLabel})`
-                  : 'Preview only — requires Admin verification & end-of-project release'}
+                  ? lang === 'lo'
+                    ? `ຕົວຢ່າງທີ່ຢືນຢັນລ່ວງໜ້າ · ເປີດດາວໂຫຼດ ແລະ ພິມຫຼັງຈົບໂຄງການ (${effectiveReleaseStatus.releaseDateLabel})`
+                    : `Pre-verified preview · Download & Print unlock at end of project (${effectiveReleaseStatus.releaseDateLabel})`
+                  : lang === 'lo'
+                    ? 'ຕົວຢ່າງເທົ່ານັ້ນ — ຕ້ອງລໍຖ້າການຢືນຢັນຈາກຜູ້ດູແລລະບົບ ແລະ ການປິດໂຄງການ'
+                    : 'Preview only — requires Admin verification & end-of-project release'}
             </span>
           </div>
         )}
 
         {/* Certificate Content or Locked Verification Notice */}
-        <div className="p-3 sm:p-6 bg-slate-100/80 max-h-[80vh] overflow-y-auto">
+        <div className="p-3 sm:p-6 bg-[#FCFCFA] max-h-[80vh] overflow-y-auto">
           {!canDownloadOrPrint && !canVerify ? (
             <div className="no-print rounded-xl bg-white border border-amber-200 p-8 text-center space-y-3">
-              <Lock className="h-8 w-8 text-amber-700 mx-auto" />
-              <h3 className="text-lg font-bold text-[#0F2942]">
+              <Lock className="h-8 w-8 text-[#FB5A0A] mx-auto" />
+              <h3 className="text-lg font-bold text-[#111111]">
                 {summary.fullName}
               </h3>
               <p className="text-sm font-semibold text-amber-900">
@@ -796,25 +887,50 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                     : `Attendance Verified · Releases at End of Project (${effectiveReleaseStatus.releaseDateLabel})`
                   : copy.certificates.pendingVerifyLabel}
               </p>
-              <p className="text-xs text-slate-600 max-w-md mx-auto">
-                Role:{' '}
-                <span className="font-semibold text-[#0F2942]">
-                  {summary.roles.join(', ') || 'Volunteer'}
-                </span>{' '}
-                · Languages:{' '}
-                <span className="font-semibold text-[#0F2942]">
-                  {summary.languages}
-                </span>{' '}
-                · Completed shifts recorded:{' '}
-                <span className="font-mono-tabular font-bold text-[#0F2942]">
-                  {summary.completedCount}
-                </span>{' '}
-                ({summary.onsiteCompletedCount} on-site ·{' '}
-                {summary.onlineCompletedCount} online).
+              <p className="text-xs text-neutral-700 max-w-md mx-auto">
+                {lang === 'lo' ? (
+                  <>
+                    ບົດບາດ:{' '}
+                    <span className="font-semibold text-[#111111]">
+                      {summary.roles.length > 0
+                        ? summary.roles
+                            .map((r) => getRoleLabel(r, lang))
+                            .join(', ')
+                        : getRoleLabel('Volunteer', lang)}
+                    </span>{' '}
+                    · ພາສາ:{' '}
+                    <span className="font-semibold text-[#111111]">
+                      {getSpokenLangLabel(summary.languages, lang)}
+                    </span>{' '}
+                    · ຮອບອາສາທີ່ສຳເລັດ:{' '}
+                    <span className="font-mono-tabular font-bold text-[#111111]">
+                      {summary.completedCount}
+                    </span>{' '}
+                    (ລົງພື້ນທີ່ {summary.onsiteCompletedCount} · ອອນລາຍ{' '}
+                    {summary.onlineCompletedCount}).
+                  </>
+                ) : (
+                  <>
+                    Role:{' '}
+                    <span className="font-semibold text-[#111111]">
+                      {summary.roles.join(', ') || 'Volunteer'}
+                    </span>{' '}
+                    · Languages:{' '}
+                    <span className="font-semibold text-[#111111]">
+                      {summary.languages}
+                    </span>{' '}
+                    · Completed shifts recorded:{' '}
+                    <span className="font-mono-tabular font-bold text-[#111111]">
+                      {summary.completedCount}
+                    </span>{' '}
+                    ({summary.onsiteCompletedCount} on-site ·{' '}
+                    {summary.onlineCompletedCount} online).
+                  </>
+                )}
               </p>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
+              <p className="text-xs text-neutral-600 max-w-md mx-auto">
                 {lang === 'lo'
-                  ? `ນະໂຍບາຍໃບຢັ້ງຢືນ: 1 ຄົນຈະໄດ້ຮັບພຽງ 1 ໃບເທົ່ານັ້ນ ແລະ ຈະເປີດໃຫ້ດາວໂຫຼດ PNG / ພິມ PDF ຫຼັງຈາກຈົບໂຄງການ (${effectiveReleaseStatus.releaseDateLabel}) ເມື່ອ Admin ຫຼື ຫົວໜ້າທີມຢືນຢັນແລ້ວ.`
+                  ? `ນະໂຍບາຍໃບຢັ້ງຢືນ: 1 ຄົນຈະໄດ້ຮັບພຽງ 1 ໃບເທົ່ານັ້ນ ແລະ ຈະເປີດໃຫ້ດາວໂຫຼດ PNG / ພິມ PDF ຫຼັງຈາກຈົບໂຄງການ (${effectiveReleaseStatus.releaseDateLabel}) ເມື່ອຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳອາສາຢືນຢັນແລ້ວ.`
                   : `Certificate Policy: Strictly 1 official certificate per person, awarded at the end of the project. Official PNG download and PDF printing unlock after ${effectiveReleaseStatus.releaseDateLabel} once verified by Admin or Volunteer Lead.`}
               </p>
               {onGoToProfile && isSelfSummary && (
@@ -822,10 +938,12 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                   <button
                     type="button"
                     onClick={() => onGoToProfile(summary, resolvedProfile)}
-                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-orange-300 bg-orange-50 px-4 py-1.5 text-xs font-semibold text-orange-900 hover:bg-orange-100"
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-4 py-1.5 text-xs font-semibold text-[#111111] hover:bg-[#FB5A0A]/20"
                   >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    Go to Profile to Recheck Name &amp; Info
+                    <ExternalLink className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                    {lang === 'lo'
+                      ? 'ໄປທີ່ບັນຊີເພື່ອກວດສອບຊື່ ແລະ ຂໍ້ມູນສ່ວນຕົວ'
+                      : 'Go to Profile to Recheck Name & Info'}
                   </button>
                 </div>
               )}
@@ -851,16 +969,20 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                 />
                 {!canDownloadOrPrint && (
                   <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-white/40">
-                    <span className="rounded-xl border-2 border-amber-600 bg-white/95 px-4 py-2 text-xs font-bold uppercase tracking-wider text-amber-900 shadow-sm text-center">
+                    <span className="rounded-xl border-2 border-[#FB5A0A] bg-white/95 px-4 py-2 text-xs font-bold uppercase tracking-wider text-[#111111] shadow-sm text-center">
                       {!isVerified
-                        ? 'Unverified Admin Preview — Print Locked'
-                        : `Pre-Verified Preview · Unlocks End of Project (${effectiveReleaseStatus.releaseDateLabel})`}
+                        ? lang === 'lo'
+                          ? 'ຕົວຢ່າງສຳລັບຜູ້ດູແລລະບົບ — ຍັງບໍ່ທັນຢືນຢັນ'
+                          : 'Unverified Admin Preview — Print Locked'
+                        : lang === 'lo'
+                          ? `ຢືນຢັນລ່ວງໜ້າ · ເປີດໃຊ້ຫຼັງຈົບໂຄງການ (${effectiveReleaseStatus.releaseDateLabel})`
+                          : `Pre-Verified Preview · Unlocks End of Project (${effectiveReleaseStatus.releaseDateLabel})`}
                     </span>
                   </div>
                 )}
               </div>
 
-              {/* PAGE 2: Official Certificate of Appreciation (English Only) */}
+              {/* PAGE 2: Official Certificate of Appreciation (English Only, Full Name Only) */}
               <div
                 className={`${
                   canDownloadOrPrint ? 'print-cert-page' : ''
@@ -882,10 +1004,14 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                 />
 
                 {!canDownloadOrPrint && (
-                  <div className="pointer-events-none absolute top-4 right-4 z-20 rounded-lg border border-amber-400 bg-amber-50/95 px-3 py-1 text-[11px] font-bold text-amber-900 shadow-xs">
+                  <div className="pointer-events-none absolute top-4 right-4 z-20 rounded-lg border border-[#FB5A0A] bg-white/95 px-3 py-1 text-[11px] font-bold text-[#111111] shadow-xs">
                     {!isVerified
-                      ? 'ADMIN PREVIEW · NOT YET VERIFIED'
-                      : `PRE-VERIFIED · RELEASES ${effectiveReleaseStatus.releaseDateLabel.toUpperCase()}`}
+                      ? lang === 'lo'
+                        ? 'ຕົວຢ່າງຜູ້ດູແລລະບົບ · ຍັງບໍ່ທັນຢືນຢັນ'
+                        : 'ADMIN PREVIEW · NOT YET VERIFIED'
+                      : lang === 'lo'
+                        ? `ຢືນຢັນລ່ວງໜ້າ · ເປີດໃຫ້ດາວໂຫຼດ ${effectiveReleaseStatus.releaseDateLabel}`
+                        : `PRE-VERIFIED · RELEASES ${effectiveReleaseStatus.releaseDateLabel.toUpperCase()}`}
                   </div>
                 )}
 

@@ -49,6 +49,30 @@ export interface VolunteerLeadGrant {
   registeredUserId?: string;
 }
 
+export type DuplicateMatchReason = 'fullName' | 'nickname' | 'phone' | 'email';
+
+export interface DuplicateMatchCandidate {
+  userId?: string;
+  fullName: string;
+  nickname?: string;
+  phone?: string;
+  email?: string;
+  phoneMasked: string;
+  emailMasked?: string;
+  preferredRole?: VolunteerRole;
+  languages?: SpokenLanguages;
+  participationMode?: ParticipationMode;
+  reasons: DuplicateMatchReason[];
+  source: 'registered_user' | 'schedule_participant';
+  cohortYears?: number[];
+  totalShifts?: number;
+}
+
+export interface DuplicateCheckResult {
+  hasMatches: boolean;
+  matches: DuplicateMatchCandidate[];
+}
+
 export type ParticipantApprovalStatus = 'approved' | 'pending_admin' | 'rejected';
 
 export interface CancelRequestInfo {
@@ -86,7 +110,9 @@ export interface ActivityIdea {
 
 export interface ShiftSlot {
   id: string;
-  date: string; // YYYY-MM-DD
+  date: string; // YYYY-MM-DD (full ISO date with 4-digit year)
+  cohortYear?: number; // Explicit 4-digit cohort year (e.g. 2026, 2027, 2028)
+  programCycle?: string; // Explicit cycle key (e.g. "2027-01", "prep-2026")
   timeRange: string; // e.g., "09:30 - 11:30"
   startTime: string; // HH:mm
   period: TimePeriod;
@@ -100,7 +126,9 @@ export interface ShiftSlot {
   activityIdeas: ActivityIdea[];
   status: ShiftStatus;
   notes?: string;
+  notesLo?: string;
   roleLabel?: string;
+  roleLabelLo?: string;
   deskType?: RegistrationDeskType;
   isPrepWindow?: boolean;
 }

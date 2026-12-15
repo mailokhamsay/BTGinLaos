@@ -1,14 +1,22 @@
 import type {
   CertificateType,
   CertificateVerificationRecord,
+  DuplicateMatchCandidate,
+  DuplicateMatchReason,
+  LeaderContact,
   ParticipantApprovalStatus,
   ParticipationMode,
+  RegistrationDeskType,
   ShiftNotification,
   ShiftParticipant,
   ShiftSlot,
+  ShiftStatus,
   SpokenLanguages,
+  TimePeriod,
+  UILanguage,
   VolunteerCertificateSummary,
   VolunteerRole,
+  VolunteerUser,
 } from '../types/volunteer.ts';
 import { getLeaderPhone, WHATSAPP_GROUP_INVITE_URL } from '../data/initialSchedule.ts';
 
@@ -17,6 +25,72 @@ export const LOCK_MS = LOCK_HOURS * 60 * 60 * 1000;
 export const WEEK_LOCK_HOURS = 168; // 7 days before shift start
 export const WEEK_LOCK_MS = WEEK_LOCK_HOURS * 60 * 60 * 1000;
 export const MIN_STANDARD_VOLUNTEERS_PER_SHIFT = 5;
+
+const EN_MONTHS_LONG = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+const EN_MONTHS_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+const LO_MONTHS = [
+  'ມັງກອນ',
+  'ກຸມພາ',
+  'ມີນາ',
+  'ເມສາ',
+  'ພຶດສະພາ',
+  'ມິຖຸນາ',
+  'ກໍລະກົດ',
+  'ສິງຫາ',
+  'ກັນຍາ',
+  'ຕຸລາ',
+  'ພະຈິກ',
+  'ທັນວາ',
+];
+
+const EN_WEEKDAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const EN_WEEKDAYS_LONG = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+];
+
+const LO_WEEKDAYS = [
+  'ວັນອາທິດ',
+  'ວັນຈັນ',
+  'ວັນອັງຄານ',
+  'ວັນພຸດ',
+  'ວັນພະຫັດ',
+  'ວັນສຸກ',
+  'ວັນເສົາ',
+];
 
 export function isExemptFromShiftLimit(
   subject?: {
@@ -38,30 +112,42 @@ export function getParticipantApprovalStatus(
   return participant?.approvalStatus || 'approved';
 }
 
-export function getShiftStartTimestamp(shift: Pick<ShiftSlot, 'date' | 'startTime'>): number {
+export function getShiftStartTimestamp(
+  shift: Pick<ShiftSlot, 'date' | 'startTime'>,
+): number {
   const [year, month, day] = shift.date.split('-').map(Number);
   const [hour, minute] = (shift.startTime || '09:30').split(':').map(Number);
-  // Treat schedule local times in Laos (UTC+7) cleanly
   const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00+07:00`;
   return new Date(iso).getTime();
 }
 
-export function isShiftWithin72Hours(shift: Pick<ShiftSlot, 'date' | 'startTime'>, nowMs = Date.now()): boolean {
+export function isShiftWithin72Hours(
+  shift: Pick<ShiftSlot, 'date' | 'startTime'>,
+  nowMs = Date.now(),
+): boolean {
   const shiftStart = getShiftStartTimestamp(shift);
   return shiftStart - nowMs < LOCK_MS;
 }
 
-export function isShiftWithinOneWeek(shift: Pick<ShiftSlot, 'date' | 'startTime'>, nowMs = Date.now()): boolean {
+export function isShiftWithinOneWeek(
+  shift: Pick<ShiftSlot, 'date' | 'startTime'>,
+  nowMs = Date.now(),
+): boolean {
   const shiftStart = getShiftStartTimestamp(shift);
   return shiftStart - nowMs < WEEK_LOCK_MS;
 }
 
-export function getHoursUntilShift(shift: Pick<ShiftSlot, 'date' | 'startTime'>, nowMs = Date.now()): number {
+export function getHoursUntilShift(
+  shift: Pick<ShiftSlot, 'date' | 'startTime'>,
+  nowMs = Date.now(),
+): number {
   const diff = getShiftStartTimestamp(shift) - nowMs;
   return Math.round(diff / (60 * 60 * 1000));
 }
 
-export function isLeadOrAdminRole(role?: VolunteerRole | string | null): boolean {
+export function isLeadOrAdminRole(
+  role?: VolunteerRole | string | null,
+): boolean {
   return role === 'Volunteer Lead' || role === 'Admin';
 }
 
@@ -80,7 +166,11 @@ export function normalizeCertificateNameKey(name: string): string {
 }
 
 export function getDisplayName(
-  subject?: { nickname?: string | null; fullName?: string | null; name?: string | null } | null,
+  subject?: {
+    nickname?: string | null;
+    fullName?: string | null;
+    name?: string | null;
+  } | null,
   fallback = 'Volunteer',
 ): string {
   const nick = subject?.nickname?.trim();
@@ -117,6 +207,257 @@ export function resolveLeaderDisplayName(
   return clean;
 }
 
+// --- Multi-Year & Cohort Helpers ---
+
+export function getShiftYear(
+  shiftOrDate: Pick<ShiftSlot, 'date' | 'cohortYear'> | string,
+): number {
+  if (typeof shiftOrDate !== 'string') {
+    if (
+      typeof shiftOrDate.cohortYear === 'number' &&
+      shiftOrDate.cohortYear >= 2020 &&
+      shiftOrDate.cohortYear <= 2100
+    ) {
+      return shiftOrDate.cohortYear;
+    }
+    const match = (shiftOrDate.date || '').match(/^(\d{4})-\d{2}-\d{2}$/);
+    if (match) return Number(match[1]);
+    return new Date().getFullYear();
+  }
+  const match = shiftOrDate.match(/^(\d{4})-\d{2}-\d{2}$/);
+  if (match) return Number(match[1]);
+  const yrMatch = shiftOrDate.match(/\b(20\d{2})\b/);
+  if (yrMatch) return Number(yrMatch[1]);
+  return new Date().getFullYear();
+}
+
+export function getShiftCycleKey(
+  shift: Pick<ShiftSlot, 'date' | 'cohortYear' | 'programCycle' | 'isPrepWindow'>,
+): string {
+  if (shift.programCycle && shift.programCycle.trim()) {
+    return shift.programCycle.trim();
+  }
+  if (shift.isPrepWindow) {
+    return `prep-${getShiftYear(shift)}`;
+  }
+  const match = (shift.date || '').match(/^(\d{4})-(\d{2})-\d{2}$/);
+  if (match) {
+    return `${match[1]}-${match[2]}`;
+  }
+  return String(getShiftYear(shift));
+}
+
+export function formatCycleLabel(cycleKey: string, lang: UILanguage): string {
+  const prepMatch = cycleKey.match(/^prep-(\d{4})$/);
+  if (prepMatch) {
+    return lang === 'lo'
+      ? `ຊ່ວງກະກຽມ ${prepMatch[1]}`
+      : `Prep Window ${prepMatch[1]}`;
+  }
+  const ymMatch = cycleKey.match(/^(\d{4})-(\d{2})$/);
+  if (ymMatch) {
+    const year = ymMatch[1];
+    const monthIdx = Math.max(0, Math.min(11, Number(ymMatch[2]) - 1));
+    return lang === 'lo'
+      ? `${LO_MONTHS[monthIdx]} ${year}`
+      : `${EN_MONTHS_SHORT[monthIdx]} ${year}`;
+  }
+  return cycleKey;
+}
+
+export function getAvailableYears(
+  shifts: Array<Pick<ShiftSlot, 'date' | 'cohortYear'>>,
+): number[] {
+  const set = new Set<number>();
+  for (const s of shifts) {
+    set.add(getShiftYear(s));
+  }
+  return Array.from(set).sort((a, b) => a - b);
+}
+
+export function getAvailableCycles(
+  shifts: Array<
+    Pick<ShiftSlot, 'date' | 'cohortYear' | 'programCycle' | 'isPrepWindow'>
+  >,
+  yearFilter?: number | 'all',
+): string[] {
+  const set = new Set<string>();
+  for (const s of shifts) {
+    if (yearFilter && yearFilter !== 'all' && getShiftYear(s) !== yearFilter) {
+      continue;
+    }
+    set.add(getShiftCycleKey(s));
+  }
+  return Array.from(set).sort();
+}
+
+export function formatDateWithYear(
+  dateStr: string,
+  lang: UILanguage,
+  options?: { includeWeekday?: boolean; long?: boolean },
+): string {
+  const match = (dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return dateStr;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const d = new Date(Date.UTC(year, month - 1, day));
+  if (Number.isNaN(d.getTime())) return dateStr;
+  const weekdayIdx = d.getUTCDay();
+  const monthIdx = Math.max(0, Math.min(11, month - 1));
+
+  if (lang === 'lo') {
+    const core = `${day} ${LO_MONTHS[monthIdx]} ${year}`;
+    return options?.includeWeekday ? `${LO_WEEKDAYS[weekdayIdx]} · ${core}` : core;
+  }
+  const monthName = options?.long
+    ? EN_MONTHS_LONG[monthIdx]
+    : EN_MONTHS_SHORT[monthIdx];
+  const core = `${monthName} ${day}, ${year}`;
+  if (!options?.includeWeekday) return core;
+  const wd = options?.long
+    ? EN_WEEKDAYS_LONG[weekdayIdx]
+    : EN_WEEKDAYS_SHORT[weekdayIdx];
+  return `${wd}, ${core}`;
+}
+
+export function formatMonthShort(dateStr: string, lang: UILanguage): string {
+  const match = (dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return '';
+  const monthIdx = Math.max(0, Math.min(11, Number(match[2]) - 1));
+  return lang === 'lo'
+    ? `${LO_MONTHS[monthIdx]} ${match[1]}`
+    : `${EN_MONTHS_SHORT[monthIdx]} ${match[1]}`;
+}
+
+export function formatWeekdayShort(dateStr: string, lang: UILanguage): string {
+  const match = (dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return '';
+  const d = new Date(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])),
+  );
+  if (Number.isNaN(d.getTime())) return '';
+  const idx = d.getUTCDay();
+  return lang === 'lo' ? LO_WEEKDAYS[idx] : EN_WEEKDAYS_SHORT[idx];
+}
+
+// --- Strict Single-Language Field & Label Helpers ---
+
+export function getShiftActivitiesText(
+  shift: Pick<ShiftSlot, 'activities' | 'activitiesLo'>,
+  lang: UILanguage,
+): string {
+  if (lang === 'lo') {
+    return shift.activitiesLo?.trim() || shift.activities.join(', ');
+  }
+  return shift.activities.join(', ') || shift.activitiesLo || '';
+}
+
+export function getShiftRoleLabelText(
+  shift: Pick<ShiftSlot, 'roleLabel' | 'roleLabelLo'>,
+  lang: UILanguage,
+): string | undefined {
+  if (lang === 'lo') {
+    return shift.roleLabelLo?.trim() || shift.roleLabel?.trim() || undefined;
+  }
+  return shift.roleLabel?.trim() || undefined;
+}
+
+export function getShiftNotesText(
+  shift: Pick<ShiftSlot, 'notes' | 'notesLo'>,
+  lang: UILanguage,
+): string | undefined {
+  if (lang === 'lo') {
+    return shift.notesLo?.trim() || shift.notes?.trim() || undefined;
+  }
+  return shift.notes?.trim() || undefined;
+}
+
+export function getStatusLabel(status: ShiftStatus, lang: UILanguage): string {
+  if (lang === 'lo') {
+    if (status === 'Complete') return 'ສຳເລັດ';
+    if (status === 'Not show up') return 'ບໍ່ໄດ້ມາ';
+    return 'ລໍຖ້າ';
+  }
+  if (status === 'Complete') return 'Completed';
+  return status;
+}
+
+export function getRoleLabel(
+  role: VolunteerRole | string,
+  lang: UILanguage,
+): string {
+  if (lang === 'en') return role;
+  switch (role) {
+    case 'Admin':
+      return 'ຜູ້ດູແລລະບົບ';
+    case 'Volunteer Lead':
+      return 'ຜູ້ນຳອາສາ';
+    case 'Registration/Translation':
+      return 'ລົງທະບຽນ ແລະ ແປພາສາ';
+    case 'Donation':
+      return 'ບໍລິຈາກ';
+    case 'Fundraising':
+      return 'ລະດົມທຶນ';
+    case 'Volunteer':
+    default:
+      return 'ອາສາສະໝັກ';
+  }
+}
+
+export function getModeLabel(
+  mode: ParticipationMode,
+  lang: UILanguage,
+): string {
+  if (lang === 'lo') {
+    if (mode === 'online') return 'ອອນລາຍ';
+    if (mode === 'core_team') return 'ທີມຫຼັກ BtG';
+    return 'ລົງພື້ນທີ່';
+  }
+  if (mode === 'online') return 'Online';
+  if (mode === 'core_team') return 'BTG Core Team';
+  return 'On-Site';
+}
+
+export function getSpokenLangLabel(
+  langs: SpokenLanguages,
+  lang: UILanguage,
+): string {
+  if (lang === 'en') return langs;
+  if (langs === 'LA') return 'ລາວ';
+  if (langs === 'EN') return 'ອັງກິດ';
+  return 'ລາວ + ອັງກິດ';
+}
+
+export function getPeriodLabel(period: TimePeriod, lang: UILanguage): string {
+  if (lang === 'en') return period;
+  if (period === 'Afternoon') return 'ຕອນບ່າຍ';
+  if (period === 'Evening') return 'ຕອນແລງ';
+  return 'ຕອນເຊົ້າ';
+}
+
+export function getRegistrationDeskLabel(
+  desk: RegistrationDeskType,
+  lang: UILanguage,
+): string {
+  if (lang === 'en') return desk;
+  switch (desk) {
+    case 'Computer Desk':
+      return 'ໂຕະຄອມພິວເຕີ';
+    case 'Discharge Desk':
+      return 'ໂຕະຈຳໜ່າຍ';
+    case 'Nurses Desk Support':
+      return 'ຊ່ວຍໂຕະພະຍາບານ';
+    case 'Exam Room Translation':
+      return 'ແປພາສາຫ້ອງກວດ';
+    case 'Registration Desk':
+    default:
+      return 'ໂຕະລົງທະບຽນ';
+  }
+}
+
+// --- Certificate Helpers ---
+
 export interface ProjectCertificateReleaseStatus {
   projectEnded: boolean;
   releaseDate: string;
@@ -127,6 +468,7 @@ export interface ProjectCertificateReleaseStatus {
 export function getProjectCertificateReleaseStatus(
   shifts: Array<Pick<ShiftSlot, 'date' | 'timeRange' | 'isPrepWindow'>> = [],
   nowMs = Date.now(),
+  lang: UILanguage = 'en',
 ): ProjectCertificateReleaseStatus {
   const missionShifts = shifts.filter(
     (s) => !s.isPrepWindow && /^\d{4}-\d{2}-\d{2}$/.test(s.date),
@@ -166,15 +508,7 @@ export function getProjectCertificateReleaseStatus(
     `${releaseDate}T${latestEndTime}:00+07:00`,
   ).getTime();
 
-  const parsedDate = new Date(`${releaseDate}T12:00:00Z`);
-  const releaseDateLabel = Number.isNaN(parsedDate.getTime())
-    ? releaseDate
-    : parsedDate.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-        timeZone: 'UTC',
-      });
+  const releaseDateLabel = formatDateWithYear(releaseDate, lang);
 
   return {
     projectEnded: nowMs >= releaseTimestamp,
@@ -196,32 +530,50 @@ function normalizeDedupPhone(phone?: string): string | null {
   return digits;
 }
 
-export function stableCertificateId(fullName: string): string {
+export function stableCertificateId(
+  fullName: string,
+  yearOrPeriod?: number | string,
+): string {
+  let year = 2027;
+  if (typeof yearOrPeriod === 'number' && yearOrPeriod >= 2020) {
+    year = yearOrPeriod;
+  } else if (typeof yearOrPeriod === 'string') {
+    const yrMatch = yearOrPeriod.match(/\b(20\d{2})\b/);
+    if (yrMatch) year = Number(yrMatch[1]);
+  }
   const normalized = normalizeCertificateNameKey(fullName);
   let hash = 2166136261;
   for (let i = 0; i < normalized.length; i += 1) {
     hash ^= normalized.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
-  const code = ((hash >>> 0) % 9000 + 1000).toString();
-  return `BTG-2027-${code}`;
+  const code = (((hash >>> 0) % 9000) + 1000).toString();
+  return `BTG-${year}-${code}`;
 }
 
-export function inferProjectPeriodLabel(completedDates: string[]): string {
-  if (completedDates.length === 0) return 'January 2027';
-  const hasJan2027 = completedDates.some((d) => d.startsWith('2027-01'));
-  const hasDec2026 = completedDates.some((d) => d.startsWith('2026-12'));
-  if (hasJan2027 && hasDec2026) return 'December 2026 – January 2027';
-  if (hasDec2026 && !hasJan2027) return 'December 2026';
-  if (hasJan2027) return 'January 2027';
-  const first = new Date(`${completedDates[0]}T00:00:00`);
-  if (!Number.isNaN(first.getTime())) {
-    return first.toLocaleDateString('en-US', {
-      month: 'long',
-      year: 'numeric',
-    });
+export function inferProjectPeriodLabel(
+  completedDates: string[],
+  fallbackYear?: number,
+): string {
+  const validDates = completedDates
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  if (validDates.length === 0) {
+    return fallbackYear ? `January ${fallbackYear}` : 'January 2027';
   }
-  return 'January 2027';
+  const first = validDates[0];
+  const last = validDates[validDates.length - 1];
+  const [fy, fm] = first.split('-').map(Number);
+  const [ly, lm] = last.split('-').map(Number);
+  const firstMonth = EN_MONTHS_LONG[Math.max(0, Math.min(11, fm - 1))];
+  const lastMonth = EN_MONTHS_LONG[Math.max(0, Math.min(11, lm - 1))];
+  if (fy === ly && fm === lm) {
+    return `${firstMonth} ${fy}`;
+  }
+  if (fy === ly) {
+    return `${firstMonth} – ${lastMonth} ${fy}`;
+  }
+  return `${firstMonth} ${fy} – ${lastMonth} ${ly}`;
 }
 
 export function getCertificateTypeLabel(
@@ -231,14 +583,14 @@ export function getCertificateTypeLabel(
   if (lang === 'lo') {
     switch (type) {
       case 'volunteer_leader':
-        return 'ຜູ້ນຳອາສາສະໝັກ (Volunteer Leader)';
+        return 'ຜູ້ນຳອາສາສະໝັກ';
       case 'fundraising':
-        return 'ລະດົມທຶນ ແລະ ບໍລິຈາກ (Fundraising)';
+        return 'ລະດົມທຶນ ແລະ ບໍລິຈາກ';
       case 'donation':
-        return 'ຜູ້ບໍລິຈາກ (Donation)';
+        return 'ຜູ້ບໍລິຈາກ';
       case 'volunteer':
       default:
-        return 'ອາສາສະໝັກ (Volunteer)';
+        return 'ອາສາສະໝັກ';
     }
   }
   switch (type) {
@@ -291,6 +643,7 @@ export function getCertificateCitationParts(
 export function aggregateVolunteerCertificates(
   shifts: ShiftSlot[],
   verificationRecords: CertificateVerificationRecord[] = [],
+  yearFilter?: number | 'all',
 ): VolunteerCertificateSummary[] {
   const verificationByKey = new Map<string, CertificateVerificationRecord>();
   for (const rec of verificationRecords) {
@@ -316,6 +669,7 @@ export function aggregateVolunteerCertificates(
       roleSet: Set<VolunteerRole>;
       languages: SpokenLanguages;
       completedDates: Set<string>;
+      allDates: Set<string>;
       completedActivities: Set<string>;
       phones: Set<string>;
       emails: Set<string>;
@@ -323,11 +677,15 @@ export function aggregateVolunteerCertificates(
     }
   >();
 
-  // Track phone & email -> canonical entry key to prevent duplicate certificates for the same person
   const phoneToKey = new Map<string, string>();
   const emailToKey = new Map<string, string>();
 
-  for (const shift of shifts) {
+  const scopedShifts =
+    yearFilter && yearFilter !== 'all'
+      ? shifts.filter((s) => getShiftYear(s) === yearFilter)
+      : shifts;
+
+  for (const shift of scopedShifts) {
     for (const p of shift.participants) {
       if (getParticipantApprovalStatus(p) !== 'approved') continue;
       const cleanName = p.name.trim().replace(/\s+/g, ' ');
@@ -357,13 +715,17 @@ export function aggregateVolunteerCertificates(
           roleSet: new Set<VolunteerRole>(),
           languages: p.languages,
           completedDates: new Set<string>(),
+          allDates: new Set<string>(),
           completedActivities: new Set<string>(),
           phones: new Set<string>(),
           emails: new Set<string>(),
           source: 'shift',
         };
         map.set(canonicalKey, entry);
-      } else if (cleanName.length > entry.fullName.length && !verificationByKey.has(canonicalKey)) {
+      } else if (
+        cleanName.length > entry.fullName.length &&
+        !verificationByKey.has(canonicalKey)
+      ) {
         entry.fullName = cleanName;
       }
 
@@ -378,6 +740,7 @@ export function aggregateVolunteerCertificates(
       entry.totalJoinedCount += 1;
       entry.participationSet.add(mode);
       entry.roleSet.add(p.role);
+      entry.allDates.add(shift.date);
       if (p.languages === 'LA+EN') {
         entry.languages = 'LA+EN';
       }
@@ -405,8 +768,11 @@ export function aggregateVolunteerCertificates(
     }
   }
 
-  // Merge manual records (e.g., Donors, Fundraisers, Past 2025 Leaders/Volunteers) — max 1 entry per person
   for (const rec of verificationRecords) {
+    if (yearFilter && yearFilter !== 'all') {
+      const recYearMatch = (rec.periodLabel || '').match(/\b(20\d{2})\b/);
+      if (recYearMatch && Number(recYearMatch[1]) !== yearFilter) continue;
+    }
     const cleanRecName = rec.fullName.trim().replace(/\s+/g, ' ');
     const key = normalizeCertificateNameKey(cleanRecName || rec.key);
     if (!key) continue;
@@ -425,6 +791,7 @@ export function aggregateVolunteerCertificates(
         ),
         languages: 'LA+EN',
         completedDates: new Set<string>(),
+        allDates: new Set<string>(),
         completedActivities: new Set<string>(),
         phones: new Set<string>(),
         emails: new Set<string>(),
@@ -433,12 +800,16 @@ export function aggregateVolunteerCertificates(
     }
   }
 
+  const fallbackYr =
+    yearFilter && yearFilter !== 'all' ? yearFilter : undefined;
+
   return Array.from(map.entries())
     .map(([key, entry]) => {
       const rec =
         verificationByKey.get(key) ||
         verificationByKey.get(normalizeCertificateNameKey(entry.fullName));
       const completedDates = Array.from(entry.completedDates).sort();
+      const allDatesSorted = Array.from(entry.allDates).sort();
       const roles = Array.from(entry.roleSet);
       const defaultType: CertificateType = roles.some(
         (r) => r === 'Volunteer Lead' || r === 'Admin',
@@ -451,13 +822,19 @@ export function aggregateVolunteerCertificates(
             : 'volunteer';
       const certificateType = rec?.certificateType || defaultType;
       const periodLabel =
-        rec?.periodLabel?.trim() || inferProjectPeriodLabel(completedDates);
+        rec?.periodLabel?.trim() ||
+        inferProjectPeriodLabel(
+          completedDates.length > 0 ? completedDates : allDatesSorted,
+          fallbackYr,
+        );
       const isDonorOrFundraiser =
         certificateType === 'donation' || certificateType === 'fundraising';
       const eligible =
         entry.fullName.trim().length >= 2 &&
         (entry.completedCount >= 1 ||
-          Boolean(rec?.verified && (entry.source === 'manual' || isDonorOrFundraiser)));
+          Boolean(
+            rec?.verified && (entry.source === 'manual' || isDonorOrFundraiser),
+          ));
       const verified = Boolean(rec?.verified && eligible);
 
       return {
@@ -471,7 +848,10 @@ export function aggregateVolunteerCertificates(
         roles,
         languages: entry.languages,
         eligible,
-        certificateId: stableCertificateId(rec?.fullName || entry.fullName),
+        certificateId: stableCertificateId(
+          rec?.fullName || entry.fullName,
+          periodLabel,
+        ),
         completedDates,
         completedActivities: Array.from(entry.completedActivities),
         certificateType,
@@ -495,6 +875,8 @@ export function aggregateVolunteerCertificates(
     });
 }
 
+// --- Phone, Email, & Duplicate Screening Helpers ---
+
 export function maskPhoneNumber(phone: string, revealFull: boolean): string {
   if (!phone) return '';
   if (revealFull) return phone;
@@ -503,6 +885,150 @@ export function maskPhoneNumber(phone: string, revealFull: boolean): string {
   const prefix = digits.slice(0, 3);
   const suffix = digits.slice(-4);
   return `${prefix} •••• ${suffix}`;
+}
+
+export function maskEmailAddress(email?: string): string {
+  if (!email) return '';
+  const trimmed = email.trim();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 1) return trimmed ? '***' : '';
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx + 1);
+  return `${local[0]}***@${domain}`;
+}
+
+export function normalizePhoneKey(phone?: string): string {
+  if (!phone) return '';
+  let digits = phone.replace(/\D/g, '');
+  if (digits.startsWith('856') && digits.length >= 10) {
+    digits = `0${digits.slice(3)}`;
+  }
+  return digits;
+}
+
+export function screenDuplicateParticipantsClient(
+  input: {
+    fullName?: string;
+    nickname?: string;
+    phone?: string;
+    email?: string;
+  },
+  shifts: ShiftSlot[],
+  registeredUsers: VolunteerUser[] = [],
+): DuplicateMatchCandidate[] {
+  const qName = (input.fullName || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+  const qNick = (input.nickname || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+  const qPhone = normalizePhoneKey(input.phone);
+  const qEmail = (input.email || '').trim().toLowerCase();
+
+  if (
+    qName.length < 2 &&
+    qNick.length < 2 &&
+    qPhone.length < 7 &&
+    qEmail.length < 3
+  ) {
+    return [];
+  }
+
+  const byKey = new Map<
+    string,
+    DuplicateMatchCandidate & { yearsSet: Set<number>; shiftsCount: number }
+  >();
+
+  const mergeReasons = (
+    reasons: DuplicateMatchReason[],
+    fullName?: string,
+    nickname?: string,
+    phone?: string,
+    email?: string,
+  ): DuplicateMatchReason[] => {
+    const out = new Set<DuplicateMatchReason>(reasons);
+    const nName = (fullName || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const nNick = (nickname || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const nPhone = normalizePhoneKey(phone);
+    const nEmail = (email || '').trim().toLowerCase();
+    if (qName.length >= 2 && nName && nName === qName) out.add('fullName');
+    if (qNick.length >= 2 && nNick && nNick === qNick) out.add('nickname');
+    if (qPhone.length >= 7 && nPhone && nPhone === qPhone) out.add('phone');
+    if (qEmail.length >= 3 && nEmail && nEmail === qEmail) out.add('email');
+    return Array.from(out);
+  };
+
+  for (const u of registeredUsers) {
+    const reasons = mergeReasons([], u.fullName, u.nickname, u.phone, u.email);
+    if (reasons.length === 0) continue;
+    const key = `user:${u.id}`;
+    byKey.set(key, {
+      userId: u.id,
+      fullName: u.fullName,
+      nickname: u.nickname,
+      phone: u.phone,
+      email: u.email,
+      phoneMasked: maskPhoneNumber(u.phone, false),
+      emailMasked: maskEmailAddress(u.email),
+      preferredRole: u.preferredRole,
+      languages: u.languages,
+      participationMode: u.participationMode,
+      reasons,
+      source: 'registered_user',
+      yearsSet: new Set<number>(),
+      shiftsCount: 0,
+    });
+  }
+
+  for (const s of shifts) {
+    const yr = getShiftYear(s);
+    for (const p of s.participants) {
+      const reasons = mergeReasons([], p.name, p.nickname, p.phone, p.email);
+      if (reasons.length === 0) continue;
+      const existingById = p.volunteerId
+        ? byKey.get(`user:${p.volunteerId}`)
+        : undefined;
+      const key = existingById
+        ? `user:${p.volunteerId}`
+        : `part:${normalizeCertificateNameKey(p.name)}:${normalizePhoneKey(p.phone)}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.reasons = Array.from(
+          new Set([...existing.reasons, ...reasons]),
+        );
+        existing.yearsSet.add(yr);
+        existing.shiftsCount += 1;
+        if (!existing.nickname && p.nickname) existing.nickname = p.nickname;
+      } else {
+        byKey.set(key, {
+          userId: p.volunteerId,
+          fullName: p.name,
+          nickname: p.nickname,
+          phone: p.phone,
+          email: p.email,
+          phoneMasked: maskPhoneNumber(p.phone, false),
+          emailMasked: maskEmailAddress(p.email),
+          preferredRole: p.role,
+          languages: p.languages,
+          participationMode: p.participationMode,
+          reasons,
+          source: p.volunteerId ? 'registered_user' : 'schedule_participant',
+          yearsSet: new Set<number>([yr]),
+          shiftsCount: 1,
+        });
+      }
+    }
+  }
+
+  return Array.from(byKey.values()).map(
+    ({ yearsSet, shiftsCount, ...rest }) => ({
+      ...rest,
+      cohortYears: Array.from(yearsSet).sort((a, b) => a - b),
+      totalShifts: shiftsCount,
+    }),
+  );
 }
 
 export function formatWhatsAppNumber(phone: string): string {
@@ -514,75 +1040,113 @@ export function formatWhatsAppNumber(phone: string): string {
   return `856${digits}`;
 }
 
-export function buildEmergencyLeadWhatsAppLink(shift: ShiftSlot, volunteerName?: string): string {
+export function buildEmergencyLeadWhatsAppLink(
+  shift: ShiftSlot,
+  volunteerName?: string,
+  lang: UILanguage = 'en',
+): string {
   const primaryLead = shift.leaders[0] || 'Mailo';
   const leadPhone = getLeaderPhone(primaryLead);
   const waNum = formatWhatsAppNumber(leadPhone);
-  const msg = encodeURIComponent(
-    `[BtG Mahosot Urgent Replacement / ແຈ້ງຫາຄົນປ່ຽນກະດ່ວນ]\n` +
-      `Hi ${primaryLead}, ${volunteerName || 'a volunteer'} has an emergency and cannot make the locked shift (<72h):\n` +
-      `Date: ${shift.date} (${shift.timeRange})\n` +
-      `Activity: ${shift.activities.join(', ')}\n` +
-      `We are also posting in the main WhatsApp group to find a replacement immediately.`,
-  );
-  return `https://wa.me/${waNum}?text=${msg}`;
+  const activitiesText = getShiftActivitiesText(shift, lang);
+  const msgText =
+    lang === 'lo'
+      ? `[Bridge the Gap ມະໂຫສົດ · ແຈ້ງຫາຄົນປ່ຽນຮອບດ່ວນ]\n` +
+        `ສະບາຍດີ ${primaryLead}, ${volunteerName || 'ອາສາສະໝັກ'} ມີເຫດຈຳເປັນດ່ວນ ບໍ່ສາມາດມາຮ່ວມຮອບທີ່ປິດຮັບການປ່ຽນແປງ (<72 ຊົ່ວໂມງ) ໄດ້:\n` +
+        `ວັນທີ: ${shift.date} (${shift.timeRange})\n` +
+        `ກິດຈະກຳ: ${activitiesText}\n` +
+        `ພວກເຮົາກຳລັງແຈ້ງໃນກຸ່ມ WhatsApp ເພື່ອຫາອາສາທ່ານອື່ນມາແທນທັນທີ.`
+      : `[BtG Mahosot Urgent Replacement]\n` +
+        `Hi ${primaryLead}, ${volunteerName || 'a volunteer'} has an emergency and cannot attend the locked shift (<72h):\n` +
+        `Date: ${shift.date} (${shift.timeRange})\n` +
+        `Activity: ${activitiesText}\n` +
+        `We are also posting in the main WhatsApp group to find a replacement immediately.`;
+  return `https://wa.me/${waNum}?text=${encodeURIComponent(msgText)}`;
 }
 
 export function buildShiftConfirmationWhatsAppLink(
   volunteerName: string,
   phone: string,
   shifts: ShiftSlot[],
+  lang: UILanguage = 'en',
 ): string {
   const summary =
     shifts.length > 0
-      ? shifts.map((s) => `• ${s.date} (${s.timeRange}): ${s.activities.join(', ')}`).join('\n')
-      : 'No upcoming shifts selected yet.';
+      ? shifts
+          .map(
+            (s) =>
+              `• ${s.date} (${s.timeRange}): ${getShiftActivitiesText(s, lang)}`,
+          )
+          .join('\n')
+      : lang === 'lo'
+        ? 'ຍັງບໍ່ທັນໄດ້ເລືອກຮອບອາສາເທື່ອ.'
+        : 'No upcoming shifts selected yet.';
   const coordinatorWa = formatWhatsAppNumber('02098007890');
-  const msg = encodeURIComponent(
-    `[BtG Laos — Mahosot Volunteer Confirmation / ຢືນຢັນການລົງທະບຽນອາສາ]\n` +
-      `Name / ຊື່: ${volunteerName}\n` +
-      `Phone / ເບີໂທ: ${phone}\n` +
-      `Upcoming Shifts / ກະອາສາທີ່ເລືອກ:\n${summary}\n\n` +
-      `Reminder: Arrive 15 mins early at New Building, 4F, Zone A.`,
-  );
-  return `https://wa.me/${coordinatorWa}?text=${msg}`;
+  const msgText =
+    lang === 'lo'
+      ? `[Bridge the Gap ໃນລາວ — ຢືນຢັນການລົງທະບຽນອາສາ ໂຮງໝໍມະໂຫສົດ]\n` +
+        `ຊື່: ${volunteerName}\n` +
+        `ເບີໂທ: ${phone}\n` +
+        `ຮອບອາສາທີ່ເລືອກ:\n${summary}\n\n` +
+        `ໝາຍເຫດ: ກະລຸນາມາກ່ອນໂມງເລີ່ມ 15 ນາທີ ທີ່ຕຶກໃໝ່, ຊັ້ນ 4, ໂຊນ A.`
+      : `[BtG Laos — Mahosot Volunteer Confirmation]\n` +
+        `Name: ${volunteerName}\n` +
+        `Phone: ${phone}\n` +
+        `Upcoming Shifts:\n${summary}\n\n` +
+        `Reminder: Arrive 15 mins early at New Building, 4F, Zone A.`;
+  return `https://wa.me/${coordinatorWa}?text=${encodeURIComponent(msgText)}`;
 }
 
 export function buildShiftLeadAndAdminWhatsAppLinks(
-  shift: Pick<ShiftSlot, 'date' | 'timeRange' | 'activities' | 'leaders'>,
+  shift: Pick<
+    ShiftSlot,
+    'date' | 'timeRange' | 'activities' | 'activitiesLo' | 'leaders'
+  >,
   volunteerName: string,
   action: 'joined' | 'canceled',
   pendingAdminApproval = false,
+  lang: UILanguage = 'en',
 ): {
   adminLink: { name: string; phone: string; url: string };
   leadLinks: Array<{ name: string; phone: string; url: string }>;
 } {
-  const actionLabel =
-    action === 'joined'
-      ? pendingAdminApproval
-        ? 'JOIN REQUEST (6th+ Pending Admin Approval)'
-        : 'JOINED SHIFT'
-      : 'CANCELED SHIFT';
-  const actionLabelLo =
-    action === 'joined'
-      ? pendingAdminApproval
-        ? 'ຂໍເຂົ້າຮ່ວມກະ (ເກີນ 5 ຄົນ ລໍຖ້າ Admin ອະນຸມັດ)'
-        : 'ລົງຊື່ເຂົ້າຮ່ວມກະແລ້ວ'
-      : 'ຍົກເລີກການເຂົ້າຮ່ວມກະ';
-
+  const activitiesText = getShiftActivitiesText(
+    { activities: shift.activities, activitiesLo: shift.activitiesLo || '' },
+    lang,
+  );
   const msgText =
-    `[BtG Mahosot Shift Alert / ແຈ້ງເຕືອນກະອາສາ]\n` +
-    `Status: ${actionLabel} (${actionLabelLo})\n` +
-    `Volunteer / ອາສາ: ${volunteerName}\n` +
-    `Date / ວັນທີ: ${shift.date} (${shift.timeRange})\n` +
-    `Activity / ໜ້າວຽກ: ${shift.activities.join(', ')}\n` +
-    `Shift Lead(s): ${shift.leaders.join(', ') || 'Admin'}`;
+    lang === 'lo'
+      ? `[ແຈ້ງເຕືອນຮອບອາສາ — Bridge the Gap ມະໂຫສົດ]\n` +
+        `ສະຖານະ: ${
+          action === 'joined'
+            ? pendingAdminApproval
+              ? 'ຂໍເຂົ້າຮ່ວມຮອບ (ຄົນທີ 6+ ລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ)'
+              : 'ລົງຊື່ເຂົ້າຮ່ວມຮອບແລ້ວ'
+            : 'ຍົກເລີກການເຂົ້າຮ່ວມຮອບ'
+        }\n` +
+        `ອາສາສະໝັກ: ${volunteerName}\n` +
+        `ວັນທີ: ${shift.date} (${shift.timeRange})\n` +
+        `ກິດຈະກຳ: ${activitiesText}\n` +
+        `ຜູ້ນຳຮອບອາສາ: ${shift.leaders.join(', ') || 'Mailo'}`
+      : `[BtG Mahosot Shift Alert]\n` +
+        `Status: ${
+          action === 'joined'
+            ? pendingAdminApproval
+              ? 'JOIN REQUEST (6th+ Pending Admin Approval)'
+              : 'JOINED SHIFT'
+            : 'CANCELED SHIFT'
+        }\n` +
+        `Volunteer: ${volunteerName}\n` +
+        `Date: ${shift.date} (${shift.timeRange})\n` +
+        `Activity: ${activitiesText}\n` +
+        `Shift Lead(s): ${shift.leaders.join(', ') || 'Admin'}`;
+
   const encodedMsg = encodeURIComponent(msgText);
 
   const adminPhone = '02098007890';
   const adminWa = formatWhatsAppNumber(adminPhone);
   const adminLink = {
-    name: 'Admin (Mailo)',
+    name: 'Mailo',
     phone: adminPhone,
     url: `https://wa.me/${adminWa}?text=${encodedMsg}`,
   };
@@ -665,47 +1229,325 @@ export function getShiftCapacityState(shift: ShiftSlot): {
 
 export function getNotificationBadgeMeta(
   n: Pick<ShiftNotification, 'action' | 'pendingAdminApproval'>,
+  lang: UILanguage = 'en',
 ): { label: string; badgeClass: string } {
+  if (lang === 'lo') {
+    switch (n.action) {
+      case 'canceled':
+        return { label: 'ຍົກເລີກແລ້ວ', badgeClass: 'bg-rose-100 text-rose-800' };
+      case 'cancel_requested':
+        return { label: 'ຂໍຍົກເລີກ', badgeClass: 'bg-amber-100 text-amber-900' };
+      case 'cancel_approved':
+        return {
+          label: 'ອະນຸມັດຍົກເລີກ',
+          badgeClass: 'bg-rose-100 text-rose-800',
+        };
+      case 'cancel_declined':
+        return {
+          label: 'ປະຕິເສດການຍົກເລີກ',
+          badgeClass: 'bg-indigo-100 text-indigo-800',
+        };
+      case 'joined':
+        return n.pendingAdminApproval
+          ? {
+              label: 'ຄົນທີ 6+ ລໍຖ້າອະນຸມັດ',
+              badgeClass: 'bg-amber-100 text-amber-900',
+            }
+          : {
+              label: 'ເຂົ້າຮ່ວມຮອບ',
+              badgeClass: 'bg-emerald-100 text-emerald-800',
+            };
+      case 'admin_approved':
+        return {
+          label: 'ອະນຸມັດແລ້ວ',
+          badgeClass: 'bg-emerald-100 text-emerald-800',
+        };
+      case 'admin_declined':
+        return {
+          label: 'ຖືກປະຕິເສດ',
+          badgeClass: 'bg-rose-100 text-rose-800',
+        };
+      case 'shift_updated':
+        return {
+          label: 'ແກ້ໄຂຮອບອາສາ',
+          badgeClass: 'bg-sky-100 text-sky-900',
+        };
+      case 'shift_deleted':
+        return {
+          label: 'ລຶບຮອບອາສາ',
+          badgeClass: 'bg-rose-100 text-rose-800',
+        };
+      case 'shift_status_changed':
+        return {
+          label: 'ປ່ຽນສະຖານະ',
+          badgeClass: 'bg-indigo-100 text-indigo-800',
+        };
+      case 'participant_added':
+        return {
+          label: 'ເພີ່ມເຂົ້າຮອບ',
+          badgeClass: 'bg-emerald-100 text-emerald-800',
+        };
+      case 'participant_updated':
+        return {
+          label: 'ປັບປຸງຂໍ້ມູນ',
+          badgeClass: 'bg-sky-100 text-sky-900',
+        };
+      case 'participant_removed':
+        return {
+          label: 'ນຳອອກຈາກຮອບ',
+          badgeClass: 'bg-rose-100 text-rose-800',
+        };
+      case 'certificate_verified':
+        return {
+          label: 'ຢືນຢັນໃບຢັ້ງຢືນ',
+          badgeClass: 'bg-emerald-100 text-emerald-800',
+        };
+      case 'certificate_revoked':
+        return {
+          label: 'ຍົກເລີກການຢືນຢັນ',
+          badgeClass: 'bg-amber-100 text-amber-900',
+        };
+      case 'idea_added':
+        return {
+          label: 'ແນວຄວາມຄິດໃໝ່',
+          badgeClass: 'bg-violet-100 text-violet-800',
+        };
+      case 'admin_security_alert':
+        return {
+          label: 'ແຈ້ງເຕືອນຄວາມປອດໄພ',
+          badgeClass: 'bg-rose-100 text-rose-800',
+        };
+      default:
+        return { label: 'ອັບເດດ', badgeClass: 'bg-slate-100 text-slate-800' };
+    }
+  }
+
   switch (n.action) {
     case 'canceled':
       return { label: 'Canceled', badgeClass: 'bg-rose-100 text-rose-800' };
     case 'cancel_requested':
-      return { label: 'Cancel Pending Approval', badgeClass: 'bg-amber-100 text-amber-900' };
+      return {
+        label: 'Cancel Pending Approval',
+        badgeClass: 'bg-amber-100 text-amber-900',
+      };
     case 'cancel_approved':
-      return { label: 'Cancel Approved', badgeClass: 'bg-rose-100 text-rose-800' };
+      return {
+        label: 'Cancel Approved',
+        badgeClass: 'bg-rose-100 text-rose-800',
+      };
     case 'cancel_declined':
-      return { label: 'Cancel Declined', badgeClass: 'bg-indigo-100 text-indigo-800' };
+      return {
+        label: 'Cancel Declined',
+        badgeClass: 'bg-indigo-100 text-indigo-800',
+      };
     case 'joined':
       return n.pendingAdminApproval
-        ? { label: '6+ Pending Admin', badgeClass: 'bg-amber-100 text-amber-900' }
-        : { label: 'Joined', badgeClass: 'bg-emerald-100 text-emerald-800' };
+        ? {
+            label: '6+ Pending Admin',
+            badgeClass: 'bg-amber-100 text-amber-900',
+          }
+        : {
+            label: 'Joined',
+            badgeClass: 'bg-emerald-100 text-emerald-800',
+          };
     case 'admin_approved':
-      return { label: 'Admin Approved', badgeClass: 'bg-emerald-100 text-emerald-800' };
+      return {
+        label: 'Admin Approved',
+        badgeClass: 'bg-emerald-100 text-emerald-800',
+      };
     case 'admin_declined':
       return { label: 'Declined', badgeClass: 'bg-rose-100 text-rose-800' };
     case 'shift_updated':
       return { label: 'Shift Updated', badgeClass: 'bg-sky-100 text-sky-900' };
     case 'shift_deleted':
-      return { label: 'Shift Removed', badgeClass: 'bg-rose-100 text-rose-800' };
+      return {
+        label: 'Shift Removed',
+        badgeClass: 'bg-rose-100 text-rose-800',
+      };
     case 'shift_status_changed':
-      return { label: 'Status Updated', badgeClass: 'bg-indigo-100 text-indigo-800' };
+      return {
+        label: 'Status Updated',
+        badgeClass: 'bg-indigo-100 text-indigo-800',
+      };
     case 'participant_added':
-      return { label: 'Added to Shift', badgeClass: 'bg-emerald-100 text-emerald-800' };
+      return {
+        label: 'Added to Shift',
+        badgeClass: 'bg-emerald-100 text-emerald-800',
+      };
     case 'participant_updated':
       return { label: 'Slot Updated', badgeClass: 'bg-sky-100 text-sky-900' };
     case 'participant_removed':
-      return { label: 'Removed from Shift', badgeClass: 'bg-rose-100 text-rose-800' };
+      return {
+        label: 'Removed from Shift',
+        badgeClass: 'bg-rose-100 text-rose-800',
+      };
     case 'certificate_verified':
-      return { label: 'Certificate Verified', badgeClass: 'bg-emerald-100 text-emerald-800' };
+      return {
+        label: 'Certificate Verified',
+        badgeClass: 'bg-emerald-100 text-emerald-800',
+      };
     case 'certificate_revoked':
-      return { label: 'Certificate Reset', badgeClass: 'bg-amber-100 text-amber-900' };
+      return {
+        label: 'Certificate Reset',
+        badgeClass: 'bg-amber-100 text-amber-900',
+      };
     case 'idea_added':
-      return { label: 'Activity Idea', badgeClass: 'bg-violet-100 text-violet-800' };
+      return {
+        label: 'Activity Idea',
+        badgeClass: 'bg-violet-100 text-violet-800',
+      };
     case 'admin_security_alert':
-      return { label: 'Security Alert', badgeClass: 'bg-rose-100 text-rose-800' };
+      return {
+        label: 'Security Alert',
+        badgeClass: 'bg-rose-100 text-rose-800',
+      };
     default:
       return { label: 'Update', badgeClass: 'bg-slate-100 text-slate-800' };
   }
+}
+
+// --- Schedule CSV Export (Excel-ready UTF-8 BOM) ---
+
+function escapeCsvCell(value: string): string {
+  const s = String(value ?? '');
+  if (
+    s.includes('"') ||
+    s.includes(',') ||
+    s.includes('\n') ||
+    s.includes('\r')
+  ) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export function exportVolunteerScheduleCsv(
+  shifts: ShiftSlot[],
+  lang: UILanguage,
+  directoryLeaders: LeaderContact[] = [],
+  filenameTag = 'all',
+): void {
+  const headers =
+    lang === 'lo'
+      ? [
+          'ວັນທີ (YYYY-MM-DD)',
+          'ປີ',
+          'ຮອບໂຄງການ',
+          'ເວລາ',
+          'ຊ່ວງເວລາ',
+          'ປະເພດ',
+          'ກິດຈະກຳ / ໜ້າວຽກ',
+          'ຜູ້ນຳຮອບອາສາ',
+          'ອາສາສະໝັກ (ຊື່ຫຼິ້ນ)',
+          'ພາສາ',
+          'ໜ້າທີ່',
+          'ຮູບແບບ',
+          'ສະຖານະຮອບ',
+          'ຈຳນວນ (ປົກກະຕິ/ຈຳກັດ)',
+          'ໝາຍເຫດ',
+        ]
+      : [
+          'Date (YYYY-MM-DD)',
+          'Year',
+          'Program Cycle',
+          'Time',
+          'Period',
+          'Category',
+          'Activities',
+          'Shift Leader(s)',
+          'Volunteers (Display Name)',
+          'Languages',
+          'Role',
+          'Mode',
+          'Shift Status',
+          'Capacity',
+          'Notes',
+        ];
+
+  const rows: string[][] = [headers];
+
+  for (const shift of shifts) {
+    const cap = getShiftCapacityState(shift);
+    const yr = String(getShiftYear(shift));
+    const cycleLabel = formatCycleLabel(getShiftCycleKey(shift), lang);
+    const activitiesText = getShiftActivitiesText(shift, lang);
+    const leadersText =
+      shift.leaders
+        .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
+        .join(', ') || '-';
+    const catLabel =
+      lang === 'lo'
+        ? shift.category === 'registration'
+          ? 'ມື້ລົງທະບຽນ'
+          : shift.category === 'online'
+            ? 'ອອນລາຍ'
+            : 'ກິດຈະກຳ'
+        : shift.category === 'registration'
+          ? 'Registration Day'
+          : shift.category === 'online'
+            ? 'Online Task'
+            : 'Activity';
+    const notesText = getShiftNotesText(shift, lang) || '';
+    const capacityStr = `${cap.regularCount}/${cap.standardLimit}`;
+    const statusStr = getStatusLabel(shift.status, lang);
+    const periodStr = getPeriodLabel(shift.period, lang);
+
+    if (shift.participants.length === 0) {
+      rows.push([
+        shift.date,
+        yr,
+        cycleLabel,
+        shift.timeRange,
+        periodStr,
+        catLabel,
+        activitiesText,
+        leadersText,
+        '-',
+        '-',
+        '-',
+        '-',
+        statusStr,
+        capacityStr,
+        notesText,
+      ]);
+    } else {
+      for (const p of shift.participants) {
+        rows.push([
+          shift.date,
+          yr,
+          cycleLabel,
+          shift.timeRange,
+          periodStr,
+          catLabel,
+          activitiesText,
+          leadersText,
+          getDisplayName(p),
+          getSpokenLangLabel(p.languages, lang),
+          getRoleLabel(p.role, lang),
+          getModeLabel(getParticipantMode(p, shift), lang),
+          statusStr,
+          capacityStr,
+          notesText,
+        ]);
+      }
+    }
+  }
+
+  const csvBody = rows
+    .map((r) => r.map((cell) => escapeCsvCell(cell)).join(','))
+    .join('\r\n');
+  const blob = new Blob([`\uFEFF${csvBody}`], {
+    type: 'text/csv;charset=utf-8;',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const safeTag = filenameTag.replace(/[^a-zA-Z0-9_-]+/g, '-');
+  link.href = url;
+  link.download = `BtG-Mahosot-Schedule-${safeTag}-${lang}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export { WHATSAPP_GROUP_INVITE_URL };

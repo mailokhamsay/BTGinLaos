@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Users, X } from 'lucide-react';
 import type { ShiftSlot, UILanguage } from '../types/volunteer.ts';
-import { getShiftCapacityState } from '../utils/shiftHelpers.ts';
+import {
+  formatDateWithYear,
+  getShiftActivitiesText,
+  getShiftCapacityState,
+} from '../utils/shiftHelpers.ts';
 
 interface CancelShiftRequestModalProps {
   open: boolean;
@@ -35,7 +39,9 @@ export const CancelShiftRequestModal: React.FC<CancelShiftRequestModalProps> = (
   if (!open || !shift) return null;
 
   const cap = getShiftCapacityState(shift);
-  const leadNames = shift.leaders.join(', ') || 'Mailo (Admin)';
+  const leadNames =
+    shift.leaders.join(', ') ||
+    (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Coordinator');
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -44,7 +50,7 @@ export const CancelShiftRequestModal: React.FC<CancelShiftRequestModalProps> = (
     if (cleanReason.length < 5) {
       setError(
         lang === 'lo'
-          ? 'ກະລຸນາລະບຸເຫດຜົນທີ່ຊັດເຈນໃນການຂໍຍົກເລີກກະ (ຢ່າງໜ້ອຍ 5 ຕົວອັກສອນ).'
+          ? 'ກະລຸນາລະບຸເຫດຜົນທີ່ຊັດເຈນໃນການຂໍຍົກເລີກຮອບອາສາ (ຢ່າງໜ້ອຍ 5 ຕົວອັກສອນ).'
           : 'Please provide a clear reason for canceling (at least 5 characters).',
       );
       return;
@@ -52,7 +58,7 @@ export const CancelShiftRequestModal: React.FC<CancelShiftRequestModalProps> = (
     if (cleanCover.length < 2) {
       setError(
         lang === 'lo'
-          ? 'ກະລຸນາລະບຸຊື່ ຫຼື ແຜນຜູ້ທີ່ຈະມາປ່ຽນແທນກະຂອງທ່ານ.'
+          ? 'ກະລຸນາລະບຸຊື່ ຫຼື ແຜນຜູ້ທີ່ຈະມາປ່ຽນແທນຮອບອາສາຂອງທ່ານ.'
           : 'Please enter who will cover your shift (or your replacement plan).',
       );
       return;
@@ -63,31 +69,31 @@ export const CancelShiftRequestModal: React.FC<CancelShiftRequestModalProps> = (
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="cancel-request-modal-title"
     >
-      <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl p-6 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
+      <div className="w-full max-w-lg rounded-2xl bg-white border border-neutral-200 shadow-2xl p-6 max-h-[90vh] overflow-y-auto">
+        <div className="flex items-start justify-between gap-4 border-b border-neutral-200 pb-4">
           <div className="flex items-start gap-3">
-            <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-800">
+            <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FB5A0A]/12 text-[#FB5A0A]">
               <AlertTriangle className="h-5 w-5" />
             </div>
             <div>
               <h2
                 id="cancel-request-modal-title"
-                className="text-lg font-bold text-[#0F2942]"
+                className="text-lg font-bold text-[#111111]"
               >
                 {lang === 'lo'
-                  ? 'ຂໍອະນຸມັດຍົກເລີກກະ (ພາຍໃນ 1 ອາທິດ)'
+                  ? 'ຂໍອະນຸມັດຍົກເລີກຮອບອາສາ (ພາຍໃນ 1 ອາທິດ)'
                   : 'Request Shift Cancellation (< 1 Week Notice)'}
               </h2>
-              <p className="mt-0.5 text-xs text-slate-600">
-                <span className="font-mono-tabular font-semibold text-[#0F2942]">
-                  {shift.date} ({shift.timeRange})
+              <p className="mt-0.5 text-xs text-neutral-700">
+                <span className="font-mono-tabular font-semibold text-[#111111]">
+                  {formatDateWithYear(shift.date, lang)} ({shift.date}) · {shift.timeRange}
                 </span>{' '}
-                — {shift.activities.join(', ')}
+                — {getShiftActivitiesText(shift, lang)}
               </p>
             </div>
           </div>
@@ -95,37 +101,37 @@ export const CancelShiftRequestModal: React.FC<CancelShiftRequestModalProps> = (
             type="button"
             onClick={onCancel}
             disabled={loading}
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
-            aria-label="Close modal"
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 hover:text-[#111111]"
+            aria-label={lang === 'lo' ? 'ປິດໜ້າຕ່າງ' : 'Close modal'}
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 text-xs text-slate-800 space-y-1.5 leading-relaxed">
-          <p className="font-semibold text-amber-950">
+        <div className="mt-4 rounded-xl border border-[#FB5A0A]/30 bg-[#FCFCFA] p-3.5 text-xs text-[#111111] space-y-1.5 leading-relaxed">
+          <p className="font-semibold text-[#111111]">
             {lang === 'lo'
-              ? 'ຕ້ອງຜ່ານການກວດສອບ ແລະ ອະນຸມັດຈາກ Admin ຫຼື ຜູ້ນຳອາສາ'
+              ? 'ຕ້ອງຜ່ານການກວດສອບ ແລະ ອະນຸມັດຈາກຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳອາສາ'
               : 'Admin or Volunteer Leader Verification Required'}
           </p>
-          <p>
+          <p className="text-neutral-700">
             {lang === 'lo'
-              ? `ການຍົກເລີກພາຍໃນ 1 ອາທິດກ່ອນວັນທີກຳນົດ ຕ້ອງໄດ້ຮັບການຢືນຢັນຈາກ Admin ຫຼື ຜູ້ນຳກະ (${leadNames}) ເພື່ອກວດສອບວ່າມີເຫດຜົນສົມຄວນ ແລະ ມີອາສາຄົນອື່ນມາປ່ຽນແທນ ເພື່ອບໍ່ໃຫ້ກິດຈະກຳເດັກນ້ອຍຂາດຄົນ.`
-              : `Canceling within 1 week before the date must be verified and approved by Admin or your Volunteer Leader (${leadNames}) to ensure there is a good reason and someone covering so the children’s activity can still run.`}
+              ? `ການຍົກເລີກພາຍໃນ 1 ອາທິດກ່ອນວັນທີກຳນົດ ຕ້ອງໄດ້ຮັບການຢືນຢັນຈາກຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳຮອບອາສາ (${leadNames}) ເພື່ອກວດສອບວ່າມີເຫດຜົນສົມຄວນ ແລະ ມີອາສາຄົນອື່ນມາປ່ຽນແທນ ເພື່ອບໍ່ໃຫ້ກິດຈະກຳເດັກນ້ອຍຂາດຄົນ.`
+              : `Canceling within 1 week before the date must be verified and approved by an Admin or your Volunteer Leader (${leadNames}) to ensure there is a valid reason and someone covering so the children’s activity can still run.`}
           </p>
-          <p className="inline-flex items-center gap-1.5 font-medium text-[#0F2942] pt-0.5">
-            <Users className="h-3.5 w-3.5 text-orange-700" />
+          <p className="inline-flex items-center gap-1.5 font-medium text-[#111111] pt-0.5">
+            <Users className="h-3.5 w-3.5 text-[#FB5A0A]" />
             {lang === 'lo'
-              ? `ຈຳນວນອາສາປະຈຸບັນໃນກະນີ້: ${cap.regularCount}/${cap.standardLimit} ຄົນ`
+              ? `ຈຳນວນອາສາປະຈຸບັນໃນຮອບນີ້: ${cap.regularCount}/${cap.standardLimit} ຄົນ`
               : `Current regular volunteers on this shift: ${cap.regularCount}/${cap.standardLimit}`}
           </p>
         </div>
 
         <form onSubmit={handleFormSubmit} className="mt-4 space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+            <label className="block text-xs font-semibold text-[#111111] mb-1">
               {lang === 'lo'
-                ? '1. ເຫດຜົນທີ່ບໍ່ສາມາດມາຮ່ວມກະໄດ້ *'
+                ? '1. ເຫດຜົນທີ່ບໍ່ສາມາດມາຮ່ວມຮອບອາສາໄດ້ *'
                 : '1. Reason for Canceling This Shift *'}
             </label>
             <textarea
@@ -139,14 +145,14 @@ export const CancelShiftRequestModal: React.FC<CancelShiftRequestModalProps> = (
                   ? 'ອະທິບາຍເຫດຜົນທີ່ຈຳເປັນ ເຊັ່ນ: ເຈັບປ່ວຍກະທັນຫັນ, ຕິດສອບເສັງດ່ວນ...'
                   : 'Explain why you need to cancel (e.g. sudden illness, urgent family/exam conflict)...'
               }
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
+              className="w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-[#0F2942] mb-1">
+            <label className="block text-xs font-semibold text-[#111111] mb-1">
               {lang === 'lo'
-                ? '2. ໃຜຈະມາປ່ຽນແທນກະຂອງທ່ານ? (ຊື່ ແລະ ເບີໂທອາສາ) *'
+                ? '2. ໃຜຈະມາປ່ຽນແທນຮອບອາສາຂອງທ່ານ? (ຊື່ ແລະ ເບີໂທອາສາ) *'
                 : '2. Who Will Cover Your Shift? (Volunteer Name & Phone) *'}
             </label>
             <input
@@ -157,12 +163,12 @@ export const CancelShiftRequestModal: React.FC<CancelShiftRequestModalProps> = (
               onChange={(e) => setCoverVolunteer(e.target.value)}
               placeholder={
                 lang === 'lo'
-                  ? 'ເຊັ່ນ: Noy (020 xxxx xxxx) ຕົກລົງມາແທນແລ້ວ'
+                  ? 'ເຊັ່ນ: ນ້ອຍ (020 xxxx xxxx) ຕົກລົງມາແທນແລ້ວ'
                   : 'e.g. Noy (020 xxxx xxxx) confirmed to cover my shift'
               }
-              className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F2942] focus:border-orange-600 focus:outline-none"
+              className="w-full min-h-[42px] rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
             />
-            <p className="mt-1 text-[11px] text-slate-500">
+            <p className="mt-1 text-[11px] text-neutral-600">
               {lang === 'lo'
                 ? 'ກະລຸນາຖາມອາສາຄົນອື່ນ ຫຼື ປະກາດໃນກຸ່ມ WhatsApp ກ່ອນສົ່ງຄຳຂໍ.'
                 : 'Ask another volunteer or post in the volunteer WhatsApp group so your shift is covered.'}
@@ -175,12 +181,12 @@ export const CancelShiftRequestModal: React.FC<CancelShiftRequestModalProps> = (
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
+          <div className="flex items-center justify-end gap-3 pt-2 border-t border-neutral-200">
             <button
               type="button"
               onClick={onCancel}
               disabled={loading}
-              className="min-h-[42px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="min-h-[42px] rounded-lg border border-neutral-300 bg-white px-4 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA]"
             >
               {lang === 'lo' ? 'ກັບຄືນ' : 'Keep Shift'}
             </button>
@@ -194,7 +200,7 @@ export const CancelShiftRequestModal: React.FC<CancelShiftRequestModalProps> = (
                   ? 'ກຳລັງສົ່ງຄຳຂໍ...'
                   : 'Submitting...'
                 : lang === 'lo'
-                  ? 'ສົ່ງຄຳຂໍຍົກເລີກໃຫ້ Admin / ຜູ້ນຳກວດສອບ'
+                  ? 'ສົ່ງຄຳຂໍຍົກເລີກໃຫ້ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳກວດສອບ'
                   : 'Submit Cancel Request for Approval'}
             </button>
           </div>
