@@ -819,39 +819,45 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Export Volunteer Schedule Buttons */}
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              disabled={filteredShifts.length === 0}
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <Download className="h-3.5 w-3.5 text-[#FB5A0A]" />
-              {copy.schedule.exportCsvBtn}
-            </button>
+          {(isAdmin || isLead) && (
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* Export Volunteer Schedule Buttons (Admin Only) */}
+              {isAdmin && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleExportCsv}
+                    disabled={filteredShifts.length === 0}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                    {copy.schedule.exportCsvBtn}
+                  </button>
 
-            <button
-              type="button"
-              onClick={handlePrintSchedulePdf}
-              disabled={filteredShifts.length === 0}
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <Printer className="h-3.5 w-3.5 text-[#FB5A0A]" />
-              {copy.schedule.exportPdfBtn}
-            </button>
+                  <button
+                    type="button"
+                    onClick={handlePrintSchedulePdf}
+                    disabled={filteredShifts.length === 0}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Printer className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                    {copy.schedule.exportPdfBtn}
+                  </button>
+                </>
+              )}
 
-            {isLead && (
-              <button
-                type="button"
-                onClick={onOpenCreateShift}
-                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#111111] px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800 whitespace-nowrap shrink-0"
-              >
-                <Plus className="h-4 w-4" />
-                {lang === 'lo' ? 'ເພີ່ມຮອບອາສາໃໝ່' : 'Add New Shift'}
-              </button>
-            )}
-          </div>
+              {isLead && (
+                <button
+                  type="button"
+                  onClick={onOpenCreateShift}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#111111] px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800 whitespace-nowrap shrink-0"
+                >
+                  <Plus className="h-4 w-4" />
+                  {lang === 'lo' ? 'ເພີ່ມຮອບອາສາໃໝ່' : 'Add New Shift'}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Category Switcher + Year & Program Cycle Selector */}

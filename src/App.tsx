@@ -943,26 +943,28 @@ export default function App() {
               </button>
             </div>
 
-            {/* Explicit Reload Data button with confirmation popup */}
-            <button
-              type="button"
-              onClick={() => setReloadConfirmOpen(true)}
-              disabled={reloading}
-              className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors shrink-0 ${
-                hasUnsavedChanges
-                  ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#111111] hover:bg-[#FB5A0A]/20'
-                  : 'border-neutral-200 bg-white text-[#111111] hover:bg-[#FCFCFA] hover:border-neutral-300'
-              }`}
-              title={copy.common.reloadBtn}
-              aria-label={copy.common.reloadBtn}
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 text-[#FB5A0A] ${reloading ? 'animate-spin' : ''}`}
-              />
-              <span className="hidden lg:inline">
-                {reloading ? copy.common.reloading : copy.common.reloadBtn}
-              </span>
-            </button>
+            {/* Explicit Reload Data button with confirmation popup (Admin Only) */}
+            {currentUser?.preferredRole === 'Admin' && (
+              <button
+                type="button"
+                onClick={() => setReloadConfirmOpen(true)}
+                disabled={reloading}
+                className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors shrink-0 ${
+                  hasUnsavedChanges
+                    ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#111111] hover:bg-[#FB5A0A]/20'
+                    : 'border-neutral-200 bg-white text-[#111111] hover:bg-[#FCFCFA] hover:border-neutral-300'
+                }`}
+                title={copy.common.reloadBtn}
+                aria-label={copy.common.reloadBtn}
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[#FB5A0A] ${reloading ? 'animate-spin' : ''}`}
+                />
+                <span className="hidden lg:inline">
+                  {reloading ? copy.common.reloading : copy.common.reloadBtn}
+                </span>
+              </button>
+            )}
 
             {currentUser && (
               <div ref={notifMobileRef} className="relative md:hidden">
