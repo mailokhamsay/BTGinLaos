@@ -421,7 +421,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#FAF9F6] text-[#0F2942] pb-20 md:pb-0">
       {/* Top Bar Contract: 3 clean zones separated by gap-8 */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-20 max-w-7xl items-center justify-between gap-4 md:gap-8 px-4 sm:px-6">
+        <div className="mx-auto flex min-h-24 sm:min-h-28 py-2 max-w-7xl items-center justify-between gap-4 md:gap-8 px-4 sm:px-6">
           {/* Zone 1: Official Bridge the Gap Volunteer Team Logo */}
           <button
             type="button"
@@ -432,7 +432,7 @@ export default function App() {
             <img
               src="./assets/aistudio/WhatsApp_Image_2026-11-27_at_17.37.42_a76e6123.jpeg"
               alt="Bridge the Gap Volunteer Team"
-              className="h-14 sm:h-16 w-auto object-contain"
+              className="h-20 sm:h-24 w-auto object-contain"
             />
           </button>
 
