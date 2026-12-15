@@ -145,6 +145,62 @@ export function getHoursUntilShift(
   return Math.round(diff / (60 * 60 * 1000));
 }
 
+export function getPlannedScheduleShifts<
+  T extends Pick<ShiftSlot, 'isPrepWindow' | 'category'>,
+>(shifts: T[]): T[] {
+  return shifts.filter((s) => !s.isPrepWindow && s.category !== 'online');
+}
+
+export function getShiftPlanTimingMeta(
+  shift: Pick<ShiftSlot, 'date' | 'startTime' | 'isPrepWindow'>,
+  lang: UILanguage,
+  nowMs = Date.now(),
+): {
+  isTomorrowOnPlan: boolean;
+  diffMs: number;
+  isUpcoming: boolean;
+  days: number;
+  hours: number;
+  countdownLabel: string;
+  badgeLabel: string;
+} {
+  const LAOS_OFFSET_MS = 7 * 60 * 60 * 1000;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const tomorrowLaos = new Date(nowMs + LAOS_OFFSET_MS + DAY_MS)
+    .toISOString()
+    .slice(0, 10);
+  const isTomorrowOnPlan = !shift.isPrepWindow && shift.date === tomorrowLaos;
+  const rawDiffMs = getShiftStartTimestamp(shift) - nowMs;
+  const diffMs = Math.max(0, rawDiffMs);
+  const isUpcoming = rawDiffMs > 0;
+  const totalHours = Math.floor(diffMs / (60 * 60 * 1000));
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  const countdownLabel =
+    lang === 'lo'
+      ? `${days} ມື້:${String(hours).padStart(2, '0')} ຊມ`
+      : `${days}d:${String(hours).padStart(2, '0')}h`;
+  const badgeLabel = isTomorrowOnPlan
+    ? lang === 'lo'
+      ? 'ມື້ອື່ນ'
+      : 'Tomorrow'
+    : isUpcoming
+      ? countdownLabel
+      : lang === 'lo'
+        ? 'ກຳລັງດຳເນີນ'
+        : 'Now';
+
+  return {
+    isTomorrowOnPlan,
+    diffMs,
+    isUpcoming,
+    days,
+    hours,
+    countdownLabel,
+    badgeLabel,
+  };
+}
+
 export function isLeadOrAdminRole(
   role?: VolunteerRole | string | null,
 ): boolean {

@@ -35,10 +35,12 @@ import {
   getAvailableYears,
   getDisplayName,
   getParticipantApprovalStatus,
+  getPlannedScheduleShifts,
   getRoleLabel,
   getShiftActivitiesText,
   getShiftCapacityState,
   getShiftCycleKey,
+  getShiftPlanTimingMeta,
   getShiftStartTimestamp,
   getShiftYear,
   getStatusLabel,
@@ -57,6 +59,7 @@ interface OverviewTabProps {
   followedShiftIds?: string[];
   onToggleFollowShift?: (shiftId: string) => void;
   onNavigateTab: (tab: 'schedule' | 'guidelines' | 'support' | 'account') => void;
+  onOpenShiftInSchedule?: (shift: ShiftSlot) => void;
   onUpdateShiftStatus: (shift: ShiftSlot, nextStatus: ShiftStatus) => Promise<void>;
   onEditShift?: (shift: ShiftSlot) => void;
   onOpenCreateCalendarShift?: (defaultDate?: string, isPrepWindow?: boolean) => void;
@@ -110,6 +113,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   followedShiftIds = [],
   onToggleFollowShift,
   onNavigateTab,
+  onOpenShiftInSchedule,
   onUpdateShiftStatus,
   onEditShift,
   onOpenCreateCalendarShift,
@@ -193,9 +197,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
   const nextImmediateShifts = useMemo(() => {
     // Only use real planned/scheduled mission shifts (exclude synthetic prep-window demos)
-    const plannedShifts = scopedShifts.filter(
-      (s) => !s.isPrepWindow && s.category !== 'online',
-    );
+    const plannedShifts = getPlannedScheduleShifts(scopedShifts);
     const pool = plannedShifts.length > 0 ? plannedShifts : activityShifts;
     const sorted = [...pool].sort((a, b) =>
       `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
@@ -203,7 +205,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     const upcoming = sorted.filter(
       (s) => getShiftStartTimestamp(s) > nowMs || s.date >= todayLaos,
     );
-    return (upcoming.length > 0 ? upcoming : sorted).slice(0, 3);
+    return (upcoming.length > 0 ? upcoming : sorted).slice(0, 1);
   }, [scopedShifts, activityShifts, todayLaos, nowMs]);
 
   const myUpcomingShifts = useMemo(() => {
@@ -222,6 +224,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         );
         const isAssignedLead =
           isLead &&
+          !shift.isPrepWindow &&
           shift.leaders.some((l) => {
             const lLower = l.trim().toLowerCase();
             return (
@@ -248,26 +251,49 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         ),
       );
 
-    const upcoming = matched.filter((m) => m.shift.date >= todayLaos);
+    const upcoming = matched.filter(
+      (m) => getShiftStartTimestamp(m.shift) > nowMs || m.shift.date >= todayLaos,
+    );
     return upcoming.length > 0 ? upcoming : matched;
-  }, [scopedShifts, currentUser, isLead, todayLaos]);
+  }, [scopedShifts, currentUser, isLead, todayLaos, nowMs]);
 
   const followingShiftItems = useMemo(() => {
     const myIds = new Set(myUpcomingShifts.map((m) => m.shift.id));
+    const heroNextIds = new Set(nextImmediateShifts.map((s) => s.id));
     const followedSet = new Set(followedShiftIds);
-    const sorted = [...scopedShifts].sort((a, b) =>
+
+    // Keep explicitly followed shifts, and for "Next Shifts" use only real planned schedule shifts
+    const plannedPool = getPlannedScheduleShifts(scopedShifts);
+    const basePool = plannedPool.length > 0 ? plannedPool : scopedShifts;
+
+    const allSorted = [...scopedShifts].sort((a, b) =>
       `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
     );
-    const upcoming = sorted.filter((s) => s.date >= todayLaos);
-    const pool = upcoming.length > 0 ? upcoming : sorted;
+    const explicitlyFollowed = allSorted.filter(
+      (s) =>
+        followedSet.has(s.id) &&
+        !heroNextIds.has(s.id) &&
+        (getShiftStartTimestamp(s) > nowMs || s.date >= todayLaos),
+    );
 
-    const explicitlyFollowed = pool.filter((s) => followedSet.has(s.id));
+    const plannedSorted = [...basePool].sort((a, b) =>
+      `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
+    );
+    const upcomingPlanned = plannedSorted.filter(
+      (s) => getShiftStartTimestamp(s) > nowMs || s.date >= todayLaos,
+    );
+    const nextPool = upcomingPlanned.length > 0 ? upcomingPlanned : plannedSorted;
+
     const afterAnchorDate =
       myUpcomingShifts[0]?.shift.date && myUpcomingShifts[0].shift.date >= todayLaos
         ? myUpcomingShifts[0].shift.date
         : todayLaos;
-    const nextFollowing = pool.filter(
-      (s) => !myIds.has(s.id) && !followedSet.has(s.id) && s.date >= afterAnchorDate,
+    const nextFollowing = nextPool.filter(
+      (s) =>
+        !myIds.has(s.id) &&
+        !heroNextIds.has(s.id) &&
+        !followedSet.has(s.id) &&
+        s.date >= afterAnchorDate,
     );
 
     const combined = [...explicitlyFollowed, ...nextFollowing];
@@ -275,7 +301,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       shift,
       isFollowed: followedSet.has(shift.id),
     }));
-  }, [scopedShifts, myUpcomingShifts, followedShiftIds, todayLaos]);
+  }, [scopedShifts, myUpcomingShifts, nextImmediateShifts, followedShiftIds, todayLaos, nowMs]);
 
   const totalStats = useMemo(() => {
     let filled = 0;
@@ -549,20 +575,29 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 {nextImmediateShifts.map((shift, idx) => {
                   const cap = getShiftCapacityState(shift);
                   const locked = isShiftWithin72Hours(shift, nowMs);
-                  const isTomorrow = !shift.isPrepWindow && shift.date === tomorrowLaos;
-                  const diffMs = Math.max(0, getShiftStartTimestamp(shift) - nowMs);
-                  const totalHours = Math.floor(diffMs / (60 * 60 * 1000));
-                  const countdownDays = Math.floor(totalHours / 24);
-                  const countdownHours = totalHours % 24;
-                  const countdownLabel =
-                    lang === 'lo'
-                      ? `${countdownDays} ມື້:${String(countdownHours).padStart(2, '0')} ຊມ`
-                      : `${countdownDays}d:${String(countdownHours).padStart(2, '0')}h`;
-                  const isFeatured = isTomorrow || idx === 0;
+                  const timing = getShiftPlanTimingMeta(shift, lang, nowMs);
+                  const isFeatured = timing.isTomorrowOnPlan || idx === 0;
                   return (
                     <div
                       key={shift.id}
-                      className={`flex flex-wrap items-center justify-between gap-3 ${
+                      onClick={() =>
+                        onOpenShiftInSchedule
+                          ? onOpenShiftInSchedule(shift)
+                          : onNavigateTab('schedule')
+                      }
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          if (onOpenShiftInSchedule) {
+                            onOpenShiftInSchedule(shift);
+                          } else {
+                            onNavigateTab('schedule');
+                          }
+                        }
+                      }}
+                      className={`flex flex-wrap items-center justify-between gap-3 cursor-pointer transition-colors hover:bg-[#FB5A0A]/10 ${
                         isFeatured
                           ? 'bg-[#FB5A0A]/8 border-l-4 border-l-[#FB5A0A] px-5 py-4 sm:py-5'
                           : 'px-4 py-2.5 text-sm'
@@ -576,18 +611,14 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                               : 'text-xs text-neutral-600'
                           }`}
                         >
-                          {isTomorrow ? (
+                          {timing.isTomorrowOnPlan ? (
                             <span className="inline-flex items-center rounded-md bg-[#FB5A0A] px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">
-                              {lang === 'lo' ? 'ມື້ອື່ນ' : 'Tomorrow'}
+                              {timing.badgeLabel}
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 rounded-md border border-[#FB5A0A] bg-white px-2 py-0.5 text-[11px] font-bold font-mono-tabular text-[#FB5A0A]">
                               <Clock className="h-3 w-3" />
-                              {diffMs > 0
-                                ? countdownLabel
-                                : lang === 'lo'
-                                  ? 'ກຳລັງດຳເນີນ'
-                                  : 'Now'}
+                              {timing.badgeLabel}
                             </span>
                           )}
                           <span
@@ -799,19 +830,27 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         </div>
       </section>
 
-      {/* 2. My Upcoming Shift & Following */}
+      {/* 2. My Upcoming Shift (Logged-in Users Only) & Following / Next Shifts */}
       <section className="rounded-2xl bg-white border border-neutral-200 p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-[#111111]">
-              {lang === 'lo'
-                ? 'ຮອບອາສາທີ່ຈະມາເຖິງຂອງຂ້ອຍ ແລະ ຮອບທີ່ຕິດຕາມ'
-                : 'My Upcoming Shift & Following'}
+              {currentUser
+                ? lang === 'lo'
+                  ? 'ຮອບອາສາທີ່ຈະມາເຖິງຂອງຂ້ອຍ ແລະ ຮອບທີ່ຕິດຕາມ'
+                  : 'My Upcoming Shift & Following'
+                : lang === 'lo'
+                  ? 'ຮອບຕໍ່ໄປ ແລະ ຮອບທີ່ຕິດຕາມ'
+                  : 'Following & Next Shifts'}
             </h2>
             <p className="mt-0.5 text-sm text-neutral-700">
-              {lang === 'lo'
-                ? 'ຮອບອາສາທີ່ທ່ານໄດ້ລົງຊື່ໄວ້ ແລະ ຮອບຕໍ່ໄປທີ່ທ່ານກຳລັງຕິດຕາມ.'
-                : 'Your upcoming registered shift(s) and following shifts on the schedule.'}
+              {currentUser
+                ? lang === 'lo'
+                  ? 'ຮອບອາສາທີ່ທ່ານໄດ້ລົງຊື່ໄວ້ ແລະ ຮອບຕໍ່ໄປຕາມແຜນທີ່ທ່ານກຳລັງຕິດຕາມ.'
+                  : 'Your upcoming registered shift(s) and following planned shifts on the schedule.'
+                : lang === 'lo'
+                  ? 'ຮອບອາສາຕາມແຜນທີ່ຈະມາເຖິງ ພ້ອມເວລານັບຖອຍຫຼັງ ແລະ ປຸ່ມເຊື່ອມຕໍ່ໄປຫາຕາຕະລາງ.'
+                  : 'Upcoming planned shifts on the schedule with live countdown and direct links to the schedule.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -835,14 +874,20 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
         </div>
 
-        <div className="mt-5 grid gap-5 lg:grid-cols-2">
-          {/* Column 1: My Upcoming Shift(s) */}
-          <div className="rounded-xl border border-neutral-200 bg-[#FCFCFA] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-[#111111]">
-                {lang === 'lo' ? 'ຮອບອາສາທີ່ຈະມາເຖິງຂອງຂ້ອຍ' : 'My Upcoming Shift(s)'}
-              </h3>
-              {currentUser && (
+        <div
+          className={`mt-5 grid gap-5 ${
+            currentUser ? 'lg:grid-cols-2' : 'grid-cols-1'
+          }`}
+        >
+          {/* Column 1: My Upcoming Shift(s) — Visible ONLY to Logged-In Users */}
+          {currentUser && (
+            <div className="rounded-xl border border-neutral-200 bg-[#FCFCFA] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#111111]">
+                  {lang === 'lo'
+                    ? 'ຮອບອາສາທີ່ຈະມາເຖິງຂອງຂ້ອຍ'
+                    : 'My Upcoming Shift(s)'}
+                </h3>
                 <span className="font-mono-tabular text-xs font-semibold text-[#FB5A0A]">
                   {myUpcomingShifts.length}{' '}
                   {lang === 'lo'
@@ -851,141 +896,144 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       ? 'shift'
                       : 'shifts'}
                 </span>
-              )}
-            </div>
-
-            {!currentUser ? (
-              <div className="rounded-xl border border-dashed border-neutral-300 bg-white p-5 text-center space-y-3">
-                <p className="text-xs sm:text-sm text-neutral-700">
-                  {lang === 'lo'
-                    ? 'ກະລຸນາເຂົ້າສູ່ລະບົບເພື່ອເບິ່ງຮອບອາສາທີ່ຈະມາເຖິງຂອງທ່ານ.'
-                    : 'Sign in to see your upcoming shift(s) and manage shifts you follow.'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab('account')}
-                  className="min-h-[38px] rounded-lg bg-[#111111] px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800"
-                >
-                  {lang === 'lo' ? 'ເຂົ້າສູ່ລະບົບ / ສະໝັກ' : 'Sign In / Register'}
-                </button>
               </div>
-            ) : myUpcomingShifts.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-neutral-300 bg-white p-5 text-center space-y-3">
-                <p className="text-xs sm:text-sm text-neutral-700">
-                  {lang === 'lo'
-                    ? 'ທ່ານຍັງບໍ່ໄດ້ລົງທະບຽນເຂົ້າຮ່ວມຮອບອາສາໃດເທື່ອ.'
-                    : 'You have not joined any upcoming shifts yet.'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab('schedule')}
-                  className="min-h-[38px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
-                >
-                  {lang === 'lo' ? 'ເລືອກຮອບອາສາໃນຕາຕະລາງ' : 'Join a Shift in Schedule'}
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {myUpcomingShifts
-                  .slice(0, 4)
-                  .map(({ shift, myParticipant, isAssignedLead }, idx) => {
-                    const isTomorrow = shift.date === tomorrowLaos;
-                    const isNext = idx === 0;
-                    const locked = isShiftWithin72Hours(shift);
-                    const cap = getShiftCapacityState(shift);
-                    const isPendingApproval =
-                      myParticipant &&
-                      getParticipantApprovalStatus(myParticipant) === 'pending_admin';
-                    return (
-                      <div
-                        key={shift.id}
-                        className={`rounded-xl border p-3.5 transition-colors ${
-                          isNext || isTomorrow
-                            ? 'border-[#FB5A0A]/50 bg-[#FB5A0A]/5 border-l-4 border-l-[#FB5A0A]'
-                            : 'border-neutral-200 bg-white'
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                            <span
-                              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                                isTomorrow
-                                  ? 'bg-[#FB5A0A] text-white'
-                                  : isNext
-                                    ? 'bg-[#111111] text-white'
-                                    : 'bg-neutral-100 text-[#111111]'
-                              }`}
-                            >
-                              {isTomorrow
-                                ? lang === 'lo'
-                                  ? 'ມື້ອື່ນ'
-                                  : 'Tomorrow'
-                                : isNext
-                                  ? lang === 'lo'
-                                    ? 'ຮອບຕໍ່ໄປຂອງຂ້ອຍ'
-                                    : 'My Next Shift'
-                                  : lang === 'lo'
-                                    ? 'ຮອບທີ່ລົງໄວ້'
-                                    : 'Upcoming'}
-                            </span>
-                            <span className="font-mono-tabular font-bold text-[#111111]">
-                              {formatDateWithYear(shift.date, lang)} ({shift.date})
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono-tabular text-neutral-700">
-                              {shift.timeRange}
-                            </span>
-                          </div>
-                          <span className="font-mono-tabular text-xs font-bold text-[#111111]">
-                            {cap.regularCount}/{cap.standardLimit} {volUnit}
-                          </span>
-                        </div>
 
-                        <p
-                          className={`mt-1.5 font-bold text-[#111111] ${
-                            isNext || isTomorrow ? 'text-sm sm:text-base' : 'text-sm'
+              {myUpcomingShifts.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-neutral-300 bg-white p-5 text-center space-y-3">
+                  <p className="text-xs sm:text-sm text-neutral-700">
+                    {lang === 'lo'
+                      ? 'ທ່ານຍັງບໍ່ໄດ້ລົງທະບຽນເຂົ້າຮ່ວມຮອບອາສາໃດເທື່ອ.'
+                      : 'You have not joined any upcoming shifts yet.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('schedule')}
+                    className="min-h-[38px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
+                  >
+                    {lang === 'lo'
+                      ? 'ເລືອກຮອບອາສາໃນຕາຕະລາງ'
+                      : 'Join a Shift in Schedule'}
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {myUpcomingShifts
+                    .slice(0, 4)
+                    .map(({ shift, myParticipant, isAssignedLead }, idx) => {
+                      const timing = getShiftPlanTimingMeta(shift, lang, nowMs);
+                      const isNext = idx === 0;
+                      const locked = isShiftWithin72Hours(shift, nowMs);
+                      const cap = getShiftCapacityState(shift);
+                      const isPendingApproval =
+                        myParticipant &&
+                        getParticipantApprovalStatus(myParticipant) ===
+                          'pending_admin';
+                      return (
+                        <div
+                          key={shift.id}
+                          onClick={() =>
+                            onOpenShiftInSchedule
+                              ? onOpenShiftInSchedule(shift)
+                              : onNavigateTab('schedule')
+                          }
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              if (onOpenShiftInSchedule) {
+                                onOpenShiftInSchedule(shift);
+                              } else {
+                                onNavigateTab('schedule');
+                              }
+                            }
+                          }}
+                          className={`rounded-xl border p-3.5 transition-colors cursor-pointer hover:border-[#FB5A0A] ${
+                            isNext || timing.isTomorrowOnPlan
+                              ? 'border-[#FB5A0A]/50 bg-[#FB5A0A]/5 border-l-4 border-l-[#FB5A0A]'
+                              : 'border-neutral-200 bg-white'
                           }`}
                         >
-                          {getShiftActivitiesText(shift, lang)}
-                        </p>
-
-                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-neutral-700">
-                          <span>
-                            {lang === 'lo' ? 'ບົດບາດ:' : 'Role:'}{' '}
-                            <strong className="text-[#111111]">
-                              {getRoleLabel(
-                                myParticipant?.role ||
-                                  (isAssignedLead
-                                    ? 'Volunteer Lead'
-                                    : currentUser.preferredRole),
-                                lang,
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                              {timing.isTomorrowOnPlan ? (
+                                <span className="inline-flex items-center rounded bg-[#FB5A0A] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                                  {timing.badgeLabel}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded border border-[#FB5A0A] bg-white px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular text-[#FB5A0A]">
+                                  <Clock className="h-3 w-3" />
+                                  {timing.badgeLabel}
+                                </span>
                               )}
-                            </strong>
-                          </span>
-                          {isPendingApproval && (
-                            <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-950">
-                              {copy.schedule.pendingApprovalBadge}
+                              {isNext && (
+                                <span className="inline-flex items-center rounded bg-[#111111] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                                  {lang === 'lo' ? 'ຮອບຕໍ່ໄປ' : 'My Next'}
+                                </span>
+                              )}
+                              <span className="font-mono-tabular font-bold text-[#111111]">
+                                {formatDateWithYear(shift.date, lang)} ({shift.date})
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono-tabular text-neutral-700">
+                                {shift.timeRange}
+                              </span>
+                            </div>
+                            <span className="font-mono-tabular text-xs font-bold text-[#111111]">
+                              {cap.regularCount}/{cap.standardLimit} {volUnit}
                             </span>
-                          )}
-                          {locked && (
-                            <span className="inline-flex items-center gap-1 font-medium text-[#FB5A0A]">
-                              <Lock className="h-3 w-3" />
-                              {copy.schedule.lockedBadge}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
-            )}
-          </div>
+                          </div>
 
-          {/* Column 2: Following Shifts */}
+                          <p
+                            className={`mt-1.5 font-bold text-[#111111] ${
+                              isNext || timing.isTomorrowOnPlan
+                                ? 'text-sm sm:text-base'
+                                : 'text-sm'
+                            }`}
+                          >
+                            {getShiftActivitiesText(shift, lang)}
+                          </p>
+
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-neutral-700">
+                            <span>
+                              {lang === 'lo' ? 'ບົດບາດ:' : 'Role:'}{' '}
+                              <strong className="text-[#111111]">
+                                {getRoleLabel(
+                                  myParticipant?.role ||
+                                    (isAssignedLead
+                                      ? 'Volunteer Lead'
+                                      : currentUser.preferredRole),
+                                  lang,
+                                )}
+                              </strong>
+                            </span>
+                            {isPendingApproval && (
+                              <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-950">
+                                {copy.schedule.pendingApprovalBadge}
+                              </span>
+                            )}
+                            {locked && (
+                              <span className="inline-flex items-center gap-1 font-medium text-[#FB5A0A]">
+                                <Lock className="h-3 w-3" />
+                                {copy.schedule.lockedBadge}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Column 2: Following & Next Shifts (Linked to Schedule with Tomorrow-on-Plan / day:hour Countdown) */}
           <div className="rounded-xl border border-neutral-200 bg-[#FCFCFA] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-[#111111]">
-                {lang === 'lo' ? 'ຮອບຕໍ່ໄປ ແລະ ຮອບທີ່ຕິດຕາມ' : 'Following & Next Shifts'}
+                {lang === 'lo'
+                  ? 'ຮອບຕໍ່ໄປ ແລະ ຮອບທີ່ຕິດຕາມ'
+                  : 'Following & Next Shifts'}
               </h3>
               <span className="font-mono-tabular text-xs text-neutral-600">
                 {followedShiftIds.length}{' '}
@@ -1000,15 +1048,39 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   : 'No following shifts on the schedule yet.'}
               </div>
             ) : (
-              <div className="space-y-2.5">
-                {followingShiftItems.map(({ shift, isFollowed }) => {
-                  const isTomorrow = shift.date === tomorrowLaos;
+              <div
+                className={
+                  currentUser
+                    ? 'space-y-2.5'
+                    : 'grid gap-3 md:grid-cols-2'
+                }
+              >
+                {followingShiftItems.map(({ shift, isFollowed }, idx) => {
+                  const timing = getShiftPlanTimingMeta(shift, lang, nowMs);
                   const cap = getShiftCapacityState(shift);
+                  const isFeatured = timing.isTomorrowOnPlan || idx === 0;
                   return (
                     <div
                       key={shift.id}
-                      className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 ${
-                        isTomorrow
+                      onClick={() =>
+                        onOpenShiftInSchedule
+                          ? onOpenShiftInSchedule(shift)
+                          : onNavigateTab('schedule')
+                      }
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          if (onOpenShiftInSchedule) {
+                            onOpenShiftInSchedule(shift);
+                          } else {
+                            onNavigateTab('schedule');
+                          }
+                        }
+                      }}
+                      className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 cursor-pointer transition-colors hover:border-[#FB5A0A] ${
+                        isFeatured
                           ? 'border-[#FB5A0A]/50 bg-[#FB5A0A]/5 border-l-4 border-l-[#FB5A0A]'
                           : isFollowed
                             ? 'border-[#FB5A0A]/30 bg-white'
@@ -1023,9 +1095,14 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                               {lang === 'lo' ? 'ກຳລັງຕິດຕາມ' : 'Following'}
                             </span>
                           )}
-                          {isTomorrow && (
+                          {timing.isTomorrowOnPlan ? (
                             <span className="inline-flex items-center rounded bg-[#FB5A0A] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
-                              {lang === 'lo' ? 'ມື້ອື່ນ' : 'Tomorrow'}
+                              {timing.badgeLabel}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded border border-[#FB5A0A] bg-white px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular text-[#FB5A0A]">
+                              <Clock className="h-3 w-3" />
+                              {timing.badgeLabel}
                             </span>
                           )}
                           <span className="font-mono-tabular font-semibold text-[#111111]">
@@ -1058,7 +1135,10 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         {onToggleFollowShift && (
                           <button
                             type="button"
-                            onClick={() => onToggleFollowShift(shift.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleFollowShift(shift.id);
+                            }}
                             className={`min-h-[34px] inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
                               isFollowed
                                 ? 'border-[#FB5A0A]/40 bg-[#FB5A0A]/10 text-[#FB5A0A] hover:bg-[#FB5A0A]/20'

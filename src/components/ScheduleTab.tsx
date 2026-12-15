@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
   Bookmark,
   CheckCheck,
   CheckCircle2,
+  Clock,
   Download,
   Edit3,
   Lock,
@@ -48,6 +49,7 @@ import {
   getShiftCapacityState,
   getShiftCycleKey,
   getShiftNotesText,
+  getShiftPlanTimingMeta,
   getShiftRoleLabelText,
   getShiftYear,
   getSpokenLangLabel,
@@ -68,6 +70,12 @@ interface ScheduleTabProps {
   directoryLeaders?: LeaderContact[];
   followedShiftIds?: string[];
   onToggleFollowShift?: (shiftId: string) => void;
+  focusedShift?: {
+    id: string;
+    date: string;
+    category: ShiftCategory;
+  } | null;
+  onClearFocusedShift?: () => void;
   notifications?: ShiftNotification[];
   unreadNotificationCount?: number;
   onMarkNotificationsRead?: (notificationId?: string) => void;
@@ -108,6 +116,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   directoryLeaders = [],
   followedShiftIds = [],
   onToggleFollowShift,
+  focusedShift,
+  onClearFocusedShift,
   notifications = [],
   unreadNotificationCount = 0,
   onMarkNotificationsRead,
@@ -125,6 +135,18 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const isLead = isLeadOrAdminRole(currentUser?.preferredRole);
   const isAdmin = currentUser?.preferredRole === 'Admin';
   const isExemptUser = isExemptFromShiftLimit(currentUser);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [highlightedShiftId, setHighlightedShiftId] = useState<string | null>(
+    null,
+  );
+
+  useEffect(() => {
+    const tick = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 60 * 1000);
+    return () => window.clearInterval(tick);
+  }, []);
 
   const [category, setCategory] = useState<ShiftCategory>('activity');
   const [yearFilter, setYearFilter] = useState<'ALL' | number>('ALL');
@@ -145,6 +167,38 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     action?: 'joined' | 'canceled';
     pendingAdminApproval?: boolean;
   } | null>(null);
+
+  useEffect(() => {
+    if (!focusedShift) return;
+    setCategory(focusedShift.category);
+    setYearFilter('ALL');
+    setCycleFilter('ALL');
+    setSearch('');
+    setLangFilter('ALL');
+    setStatusFilter('ALL');
+    setModeFilter('ALL');
+    setHighlightedShiftId(focusedShift.id);
+
+    const scrollTimer = window.setTimeout(() => {
+      const desktopEl = document.getElementById(`shift-row-${focusedShift.id}`);
+      const mobileEl = document.getElementById(`shift-card-${focusedShift.id}`);
+      const target =
+        desktopEl && desktopEl.offsetParent !== null ? desktopEl : mobileEl || desktopEl;
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      onClearFocusedShift?.();
+    }, 120);
+
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedShiftId((cur) => (cur === focusedShift.id ? null : cur));
+    }, 4500);
+
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [focusedShift, onClearFocusedShift]);
 
   const availableYears = useMemo(() => getAvailableYears(shifts), [shifts]);
   const availableCycles = useMemo(
@@ -1307,14 +1361,38 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   );
                   const localizedRoleLabel = getShiftRoleLabelText(shift, lang);
                   const localizedNotes = getShiftNotesText(shift, lang);
+                  const timing = getShiftPlanTimingMeta(shift, lang, nowMs);
+                  const isHighlighted = highlightedShiftId === shift.id;
 
                   return (
-                    <tr key={shift.id} className="align-top hover:bg-[#FCFCFA]">
+                    <tr
+                      key={shift.id}
+                      id={`shift-row-${shift.id}`}
+                      className={`align-top transition-colors ${
+                        isHighlighted
+                          ? 'bg-[#FB5A0A]/10 ring-2 ring-inset ring-[#FB5A0A]'
+                          : 'hover:bg-[#FCFCFA]'
+                      }`}
+                    >
                       <td className="px-4 py-3.5 font-mono-tabular font-semibold text-[#111111] whitespace-nowrap">
                         <div>{shift.date}</div>
                         <div className="mt-0.5 text-[11px] font-sans font-normal text-neutral-600">
                           {formatDateWithYear(shift.date, lang)}
                         </div>
+                        {!shift.isPrepWindow && (timing.isTomorrowOnPlan || timing.isUpcoming) && (
+                          <div className="mt-1">
+                            {timing.isTomorrowOnPlan ? (
+                              <span className="inline-flex items-center rounded bg-[#FB5A0A] px-1.5 py-0.5 text-[10px] font-sans font-bold uppercase text-white">
+                                {timing.badgeLabel}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded border border-[#FB5A0A]/50 bg-[#FB5A0A]/5 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold text-[#FB5A0A]">
+                                <Clock className="h-2.5 w-2.5" />
+                                {timing.badgeLabel}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         {shift.isPrepWindow && (
                           <div className="mt-0.5 text-[11px] font-sans font-medium text-[#FB5A0A]">
                             {lang === 'lo' ? 'ຮອບກຽມພ້ອມ 72 ຊົ່ວໂມງ' : '72h Prep Window'}
@@ -1587,14 +1665,33 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               const cap = getShiftCapacityState(shift);
               const localizedRoleLabel = getShiftRoleLabelText(shift, lang);
               const localizedNotes = getShiftNotesText(shift, lang);
+              const timing = getShiftPlanTimingMeta(shift, lang, nowMs);
+              const isHighlighted = highlightedShiftId === shift.id;
               return (
                 <div
                   key={shift.id}
-                  className="rounded-2xl bg-white border border-neutral-200 p-4 space-y-3"
+                  id={`shift-card-${shift.id}`}
+                  className={`rounded-2xl bg-white border p-4 space-y-3 transition-colors ${
+                    isHighlighted
+                      ? 'border-[#FB5A0A] ring-2 ring-[#FB5A0A]/40 bg-[#FB5A0A]/5'
+                      : 'border-neutral-200'
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-600">
+                        {!shift.isPrepWindow && (timing.isTomorrowOnPlan || timing.isUpcoming) && (
+                          timing.isTomorrowOnPlan ? (
+                            <span className="inline-flex items-center rounded bg-[#FB5A0A] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                              {timing.badgeLabel}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded border border-[#FB5A0A]/50 bg-[#FB5A0A]/5 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold text-[#FB5A0A]">
+                              <Clock className="h-2.5 w-2.5" />
+                              {timing.badgeLabel}
+                            </span>
+                          )
+                        )}
                         <span className="font-mono-tabular font-semibold text-[#111111]">
                           {formatDateWithYear(shift.date, lang)} ({shift.date})
                         </span>

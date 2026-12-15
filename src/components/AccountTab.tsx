@@ -6,6 +6,7 @@ import {
   Calendar,
   CheckCheck,
   CheckCircle2,
+  Clock,
   Edit3,
   Globe,
   History,
@@ -63,6 +64,7 @@ import {
   getShiftActivitiesText,
   getShiftCapacityState,
   getShiftCycleKey,
+  getShiftPlanTimingMeta,
   getShiftYear,
   getSpokenLangLabel,
   getStatusLabel,
@@ -127,6 +129,7 @@ interface AccountTabProps {
   }) => Promise<void>;
   onDirectoryUpdated?: (directory: SupportDirectoryState) => void;
   onNavigateSchedule: () => void;
+  onOpenShiftInSchedule?: (shift: ShiftSlot) => void;
   onDirtyChange?: (sourceKey: string, isDirty: boolean) => void;
   onPushUndo?: (label: string, undo: () => Promise<void>) => void;
   onRestoreShiftsState?: (restored: ShiftSlot[]) => void;
@@ -152,6 +155,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   onVerifyCertificate,
   onDirectoryUpdated,
   onNavigateSchedule,
+  onOpenShiftInSchedule,
   onDirtyChange,
   onPushUndo,
   onRestoreShiftsState,
@@ -2822,6 +2826,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 getParticipantApprovalStatus(mySlot) === 'pending_admin';
               const isPendingCancel =
                 mySlot?.cancelRequest?.status === 'pending_approval';
+              const timing = getShiftPlanTimingMeta(shift, lang);
               return (
                 <div
                   key={shift.id}
@@ -2829,9 +2834,29 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 >
                   <div>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                      <span className="font-mono-tabular font-semibold text-[#111111]">
+                      {!shift.isPrepWindow &&
+                        (timing.isTomorrowOnPlan || timing.isUpcoming) &&
+                        (timing.isTomorrowOnPlan ? (
+                          <span className="inline-flex items-center rounded bg-[#FB5A0A] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                            {timing.badgeLabel}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded border border-[#FB5A0A]/50 bg-[#FB5A0A]/5 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold text-[#FB5A0A]">
+                            <Clock className="h-2.5 w-2.5" />
+                            {timing.badgeLabel}
+                          </span>
+                        ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenShiftInSchedule
+                            ? onOpenShiftInSchedule(shift)
+                            : onNavigateSchedule()
+                        }
+                        className="font-mono-tabular font-semibold text-[#111111] hover:text-[#FB5A0A] hover:underline"
+                      >
                         {shift.date}
-                      </span>
+                      </button>
                       <span aria-hidden="true">·</span>
                       <span>{formatDateWithYear(shift.date, lang)}</span>
                       <span aria-hidden="true">·</span>

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Clock,
   Edit3,
   ExternalLink,
   MessageCircle,
@@ -26,7 +27,9 @@ import { UI_COPY } from '../data/translations.ts';
 import {
   formatDateWithYear,
   formatWhatsAppNumber,
+  getPlannedScheduleShifts,
   getShiftActivitiesText,
+  getShiftPlanTimingMeta,
   getSpokenLangLabel,
   isLeadOrAdminRole,
   resolveLeaderDisplayName,
@@ -40,6 +43,7 @@ interface SupportTabProps {
   currentUser: VolunteerUser | null;
   directory?: SupportDirectoryState;
   onSaveDirectory: (next: Partial<SupportDirectoryState>) => Promise<void>;
+  onOpenShiftInSchedule?: (shift: ShiftSlot) => void;
 }
 
 export const SupportTab: React.FC<SupportTabProps> = ({
@@ -48,6 +52,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
   currentUser,
   directory,
   onSaveDirectory,
+  onOpenShiftInSchedule,
 }) => {
   const copy = UI_COPY[lang];
   const isAdminOrLead = isLeadOrAdminRole(currentUser?.preferredRole);
@@ -99,7 +104,9 @@ export const SupportTab: React.FC<SupportTabProps> = ({
     const windowStartDate = laosHour >= 17 ? todayLaos : yesterdayLaos;
     const windowEndDate = targetShiftDate;
 
-    const sorted = [...shifts].sort((a, b) =>
+    const plannedShifts = getPlannedScheduleShifts(shifts);
+    const pool = plannedShifts.length > 0 ? plannedShifts : shifts;
+    const sorted = [...pool].sort((a, b) =>
       `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
     );
     const exactDayShifts = sorted.filter((s) => s.date === targetShiftDate);
@@ -631,13 +638,35 @@ export const SupportTab: React.FC<SupportTabProps> = ({
                     : 'Daily 5:00 PM – 4:59 PM'}
                 </span>
               </div>
-              <p className="mt-0.5 text-[11px] font-mono-tabular text-neutral-600">
-                {dailyLeaderWindow.matchesDailyWindow
-                  ? `${dailyLeaderWindow.windowStartDate} 17:00 → ${dailyLeaderWindow.windowEndDate} 16:59`
-                  : lang === 'lo'
-                    ? `ຮອບຕໍ່ໄປ: ${formatDateWithYear(dailyLeaderWindow.primaryShift?.date || dailyLeaderWindow.targetShiftDate, 'lo')} (${dailyLeaderWindow.windowStartDate} 17:00 → ${dailyLeaderWindow.windowEndDate} 16:59)`
-                    : `Next shift: ${formatDateWithYear(dailyLeaderWindow.primaryShift?.date || dailyLeaderWindow.targetShiftDate, 'en')} (${dailyLeaderWindow.windowStartDate} 17:00 → ${dailyLeaderWindow.windowEndDate} 16:59)`}
-              </p>
+              {dailyLeaderWindow.primaryShift && (() => {
+                const timing = getShiftPlanTimingMeta(
+                  dailyLeaderWindow.primaryShift,
+                  lang,
+                  nowMs,
+                );
+                return (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    {timing.isTomorrowOnPlan ? (
+                      <span className="inline-flex items-center rounded bg-[#FB5A0A] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                        {timing.badgeLabel}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded border border-[#FB5A0A] bg-[#FB5A0A]/5 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold text-[#FB5A0A]">
+                        <Clock className="h-3 w-3" />
+                        {timing.badgeLabel}
+                      </span>
+                    )}
+                    <span className="text-[11px] font-mono-tabular text-neutral-600">
+                      {dailyLeaderWindow.matchesDailyWindow
+                        ? `${dailyLeaderWindow.windowStartDate} 17:00 → ${dailyLeaderWindow.windowEndDate} 16:59`
+                        : formatDateWithYear(
+                            dailyLeaderWindow.primaryShift.date,
+                            lang,
+                          )}
+                    </span>
+                  </div>
+                );
+              })()}
 
               <h3 className="mt-1.5 text-lg font-bold text-[#111111]">
                 {todaysLeads.map(resolveDirectoryLeaderName).join(' & ')}
@@ -646,7 +675,12 @@ export const SupportTab: React.FC<SupportTabProps> = ({
               {dailyLeaderWindow.activeShifts.length > 0 && (
                 <div className="mt-1.5 space-y-1">
                   {dailyLeaderWindow.activeShifts.slice(0, 3).map((shift) => (
-                    <p key={shift.id} className="text-xs text-neutral-700 leading-snug">
+                    <button
+                      key={shift.id}
+                      type="button"
+                      onClick={() => onOpenShiftInSchedule?.(shift)}
+                      className="block w-full text-left text-xs text-neutral-700 leading-snug hover:text-[#FB5A0A] transition-colors"
+                    >
                       <span className="font-mono-tabular font-medium text-[#111111]">
                         {shift.date} ({shift.timeRange})
                       </span>{' '}
@@ -655,7 +689,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
                       shift.leaders.length > 0
                         ? ` · ${shift.leaders.map(resolveDirectoryLeaderName).join(', ')}`
                         : ''}
-                    </p>
+                    </button>
                   ))}
                   {dailyLeaderWindow.activeShifts.length > 3 && (
                     <p className="text-[11px] text-neutral-600">

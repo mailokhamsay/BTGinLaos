@@ -81,6 +81,20 @@ export default function App() {
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
+  const [focusedScheduleShift, setFocusedScheduleShift] = useState<{
+    id: string;
+    date: string;
+    category: ShiftSlot['category'];
+  } | null>(null);
+
+  const handleOpenShiftInSchedule = useCallback((shift: ShiftSlot) => {
+    setFocusedScheduleShift({
+      id: shift.id,
+      date: shift.date,
+      category: shift.category,
+    });
+    setActiveTab('schedule');
+  }, []);
 
   // Unsaved-changes guard across forms & modals
   const [dirtySources, setDirtySources] = useState<Record<string, boolean>>({});
@@ -1088,6 +1102,7 @@ export default function App() {
                 followedShiftIds={followedShiftIds}
                 onToggleFollowShift={handleToggleFollowShift}
                 onNavigateTab={(tab) => setActiveTab(tab)}
+                onOpenShiftInSchedule={handleOpenShiftInSchedule}
                 onUpdateShiftStatus={handleUpdateStatus}
                 onEditShift={(shift) => {
                   setEditingShift(shift);
@@ -1114,6 +1129,8 @@ export default function App() {
                 directoryLeaders={directory?.leaders}
                 followedShiftIds={followedShiftIds}
                 onToggleFollowShift={handleToggleFollowShift}
+                focusedShift={focusedScheduleShift}
+                onClearFocusedShift={() => setFocusedScheduleShift(null)}
                 notifications={notifications}
                 unreadNotificationCount={unreadNotificationCount}
                 onMarkNotificationsRead={handleMarkNotificationsRead}
@@ -1157,6 +1174,7 @@ export default function App() {
                 currentUser={currentUser}
                 directory={directory}
                 onSaveDirectory={handleSaveDirectory}
+                onOpenShiftInSchedule={handleOpenShiftInSchedule}
               />
             )}
 
@@ -1189,6 +1207,7 @@ export default function App() {
                 onVerifyCertificate={handleVerifyCertificate}
                 onDirectoryUpdated={setDirectory}
                 onNavigateSchedule={() => setActiveTab('schedule')}
+                onOpenShiftInSchedule={handleOpenShiftInSchedule}
                 onDirtyChange={handleDirtyChange}
                 onPushUndo={pushUndoAction}
                 onRestoreShiftsState={(restored) => {
