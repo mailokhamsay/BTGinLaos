@@ -13,6 +13,7 @@ import {
   TimePeriod,
   UILanguage,
   VolunteerRole,
+  VolunteerLeadGrant,
   VolunteerUser,
 } from '../types/volunteer.ts';
 import { type GuidelineSection } from '../data/guidelinesData.ts';
@@ -1105,6 +1106,53 @@ export const apiService = {
     );
     if (res.kind === 'ok') return res.data.users || [];
     return staticBackend.adminGetRegisteredUsers(memorySessionToken);
+  },
+
+  async adminGetLeadGrants(): Promise<VolunteerLeadGrant[]> {
+    const res = await tryBackendJson<{ grants: VolunteerLeadGrant[] }>(
+      '/api/admin/lead-grants',
+      {
+        headers: authHeaders(),
+        credentials: 'include',
+      },
+      'Failed to load authorized Volunteer Leaders',
+    );
+    if (res.kind === 'ok') return res.data.grants || [];
+    return staticBackend.adminGetLeadGrants(memorySessionToken);
+  },
+
+  async adminSaveLeadGrant(input: {
+    fullName: string;
+    phone: string;
+    accessCode: string;
+  }): Promise<{ grant: VolunteerLeadGrant; grants: VolunteerLeadGrant[] }> {
+    const res = await tryBackendJson<{
+      grant: VolunteerLeadGrant;
+      grants: VolunteerLeadGrant[];
+    }>(
+      '/api/admin/lead-grants',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(input),
+      },
+      'Failed to save Volunteer Leader access code',
+    );
+    if (res.kind === 'ok') return res.data;
+    return staticBackend.adminSaveLeadGrant(input, memorySessionToken);
+  },
+
+  async adminDeleteLeadGrant(grantId: string): Promise<VolunteerLeadGrant[]> {
+    const res = await tryBackendJson<{ grants: VolunteerLeadGrant[] }>(
+      `/api/admin/lead-grants/${encodeURIComponent(grantId)}`,
+      {
+        method: 'DELETE',
+        headers: authHeaders(),
+      },
+      'Failed to revoke Volunteer Leader access code',
+    );
+    if (res.kind === 'ok') return res.data.grants || [];
+    return staticBackend.adminDeleteLeadGrant(grantId, memorySessionToken);
   },
 
   async adminLookupVolunteerProfile(params: {

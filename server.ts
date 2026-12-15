@@ -32,6 +32,7 @@ import type {
   SpokenLanguages,
   TimePeriod,
   VolunteerRole,
+  VolunteerLeadGrant,
   VolunteerUser,
 } from './src/types/volunteer.ts';
 import {
@@ -86,6 +87,16 @@ interface SupportDirectoryState {
   whatsappInviteUrl: string;
 }
 
+interface StoredVolunteerLeadGrant {
+  id: string;
+  fullName: string;
+  phone: string;
+  codeHash: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 interface PersistedStore {
   sessionSecret?: string;
   users: StoredUser[];
@@ -94,6 +105,7 @@ interface PersistedStore {
   directory: SupportDirectoryState;
   certificateApprovals: CertificateVerificationRecord[];
   notifications?: ShiftNotification[];
+  volunteerLeadGrants?: StoredVolunteerLeadGrant[];
   claimedLeadCodeHash: string | null;
   claimedResetCodeHash: string | null;
 }
@@ -112,6 +124,7 @@ let claimedLeadCodeHash: string | null = null;
 let claimedResetCodeHash: string | null = null;
 const certificateApprovalsStore = new Map<string, CertificateVerificationRecord>();
 let notificationsStore: ShiftNotification[] = [];
+let volunteerLeadGrantsStore: StoredVolunteerLeadGrant[] = [];
 
 const resetAttemptTracker = new Map<
   string,
@@ -196,6 +209,7 @@ function saveStoreToDisk(): void {
       directory: directoryStore,
       certificateApprovals: Array.from(certificateApprovalsStore.values()),
       notifications: notificationsStore,
+      volunteerLeadGrants: volunteerLeadGrantsStore,
       claimedLeadCodeHash,
       claimedResetCodeHash,
     };
@@ -244,6 +258,12 @@ function loadStoreFromDisk(): void {
       }
       if (Array.isArray(parsed.notifications)) {
         notificationsStore = parsed.notifications.slice(0, 300);
+      }
+      if (Array.isArray(parsed.volunteerLeadGrants)) {
+        volunteerLeadGrantsStore = parsed.volunteerLeadGrants.filter(
+          (g): g is StoredVolunteerLeadGrant =>
+            Boolean(g && g.id && g.fullName && g.phone && g.codeHash),
+        );
       }
       if (typeof parsed.claimedLeadCodeHash === 'string' || parsed.claimedLeadCodeHash === null) {
         claimedLeadCodeHash = parsed.claimedLeadCodeHash ?? null;
@@ -712,6 +732,46 @@ function getNotificationsForViewer(user: StoredUser): {
   return { notifications: visible, unreadCount };
 }
 
+function normalizeNameKey(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function sanitizeLeadGrant(grant: StoredVolunteerLeadGrant): VolunteerLeadGrant {
+  const registered = usersByPhone.get(phoneLookupKey(grant.phone));
+  return {
+    id: grant.id,
+    fullName: grant.fullName,
+    phone: grant.phone,
+    createdBy: grant.createdBy,
+    createdAt: grant.createdAt,
+    updatedAt: grant.updatedAt,
+    registeredUserId: registered?.id,
+  };
+}
+
+function findLeadGrantForApplicant(
+  fullName: string,
+  phone: string,
+): StoredVolunteerLeadGrant | undefined {
+  const nameKey = normalizeNameKey(fullName);
+  const pKey = phoneLookupKey(phone);
+  if (!nameKey || pKey.length < 7) return undefined;
+  return volunteerLeadGrantsStore.find(
+    (g) => normalizeNameKey(g.fullName) === nameKey && phoneLookupKey(g.phone) === pKey,
+  );
+}
+
+function verifyIndividualLeadGrant(
+  fullName: string,
+  phone: string,
+  inputCode?: string,
+): StoredVolunteerLeadGrant | null {
+  if (typeof inputCode !== 'string' || !inputCode.trim()) return null;
+  const grant = findLeadGrantForApplicant(fullName, phone);
+  if (!grant) return null;
+  return verifySecret(inputCode.trim(), grant.codeHash) ? grant : null;
+}
+
 function isLeadAccessConfigured(): boolean {
   return true;
 }
@@ -1014,12 +1074,12 @@ async function createServer() {
         return;
       }
     } else if (preferredRole === 'Volunteer Lead') {
-      if (verifyLeadAccessCode(leadAccessCode)) {
+      if (verifyIndividualLeadGrant(fullName, phone, leadAccessCode)) {
         assignedRole = 'Volunteer Lead';
       } else {
         res.status(403).json({
           error:
-            'Invalid Coordinator Access Code. Register as Volunteer or enter the valid Coordinator / Admin Access Code.',
+            'Volunteer Leader registration requires an Admin to create your individual access code first. Your Full Name, Phone Number, Role (Volunteer Lead), and Coordinator / Admin Access Code must all match.',
         });
         return;
       }
@@ -1209,13 +1269,20 @@ async function createServer() {
 
     if (user && isLeadOrAdminRole(user.preferredRole)) {
       const adminCodeMatch = verifyAdminAccessCode(resetCode);
+      const individualGrant =
+        findLeadGrantForApplicant(user.fullName, user.phone) ||
+        volunteerLeadGrantsStore.find(
+          (g) => phoneLookupKey(g.phone) === phoneLookupKey(user.phone),
+        );
       const validReset =
         user.preferredRole === 'Admin'
           ? Boolean(
               adminCodeMatch === 'admin' ||
                 (adminCodeMatch === 'main_admin' && isMainAdminUser(user)),
             )
-          : verifyLeadAccessCode(resetCode);
+          : individualGrant
+            ? verifySecret(resetCode.trim(), individualGrant.codeHash)
+            : verifyLeadAccessCode(resetCode);
 
       if (!validReset) {
         const nextCount = (tracker?.count || 0) + 1;
@@ -1335,11 +1402,68 @@ async function createServer() {
       leadAccessCode?: string;
     };
 
-    if (typeof fullName === 'string' && fullName.trim().length >= 2) {
-      user.fullName = fullName.trim().slice(0, 100);
+    const nextFullName =
+      typeof fullName === 'string' && fullName.trim().length >= 2
+        ? fullName.trim().slice(0, 100)
+        : user.fullName;
+    const nextPhone =
+      typeof phone === 'string' && phoneLookupKey(phone).length >= 7
+        ? normalizePhone(phone)
+        : user.phone;
+    const nextMode =
+      participationMode === 'onsite' ||
+      participationMode === 'online' ||
+      participationMode === 'core_team'
+        ? participationMode
+        : user.participationMode || 'onsite';
+
+    if (preferredRole === 'Admin' && user.preferredRole !== 'Admin') {
+      const adminMatch = verifyAdminAccessCode(leadAccessCode);
+      if (nextMode !== 'core_team' || !adminMatch) {
+        const mismatchKey = phoneLookupKey(nextPhone) || user.id;
+        const attemptCount = (adminMismatchTracker.get(mismatchKey) || 0) + 1;
+        adminMismatchTracker.set(mismatchKey, attemptCount);
+        if (attemptCount % 3 === 0) {
+          recordAdminMismatchAlert({
+            fullName: nextFullName,
+            phone: nextPhone,
+            email: typeof email === 'string' ? email.trim() || undefined : user.email,
+            preferredRole,
+            participationMode: nextMode,
+            attemptCount,
+          });
+          res.status(403).json({
+            error:
+              '3 mismatched Admin upgrade attempts detected. Main Admin (Mailo) has been notified.',
+          });
+          return;
+        }
+        res.status(403).json({
+          error: `Admin role requires Participation Mode (BTG Core Team) and the valid Coordinator / Admin Access Code (Attempt ${attemptCount % 3}/3).`,
+        });
+        return;
+      }
+      if (adminMatch === 'main_admin' || isMainAdminUser(user)) {
+        user.isMainAdmin = true;
+      }
+      adminMismatchTracker.delete(phoneLookupKey(nextPhone) || user.id);
+    } else if (
+      preferredRole === 'Volunteer Lead' &&
+      user.preferredRole !== 'Volunteer Lead' &&
+      user.preferredRole !== 'Admin'
+    ) {
+      if (!verifyIndividualLeadGrant(nextFullName, nextPhone, leadAccessCode)) {
+        res.status(403).json({
+          error:
+            'Volunteer Leader upgrade requires an Admin-issued Coordinator / Admin Access Code matching your Full Name, Phone Number, Role (Volunteer Lead), and Access Code.',
+        });
+        return;
+      }
     }
-    if (typeof phone === 'string' && phoneLookupKey(phone).length >= 7) {
-      user.phone = normalizePhone(phone);
+
+    user.fullName = nextFullName;
+    if (nextPhone !== user.phone) {
+      user.phone = nextPhone;
       usersByPhone.set(phoneLookupKey(user.phone), user);
     }
     if (typeof email === 'string') {
@@ -1359,62 +1483,11 @@ async function createServer() {
       preferredRole === 'Volunteer' ||
       preferredRole === 'Registration/Translation' ||
       preferredRole === 'Donation' ||
-      preferredRole === 'Fundraising'
+      preferredRole === 'Fundraising' ||
+      preferredRole === 'Volunteer Lead' ||
+      preferredRole === 'Admin'
     ) {
       user.preferredRole = preferredRole;
-    } else if (preferredRole === 'Admin') {
-      if (user.preferredRole === 'Admin') {
-        // Already Admin
-      } else {
-        const adminMatch = verifyAdminAccessCode(leadAccessCode);
-        const effectiveMode =
-          participationMode === 'onsite' ||
-          participationMode === 'online' ||
-          participationMode === 'core_team'
-            ? participationMode
-            : user.participationMode || 'onsite';
-        if (effectiveMode === 'core_team' && adminMatch) {
-          user.preferredRole = 'Admin';
-          if (adminMatch === 'main_admin' || isMainAdminUser(user)) {
-            user.isMainAdmin = true;
-          }
-          adminMismatchTracker.delete(phoneLookupKey(user.phone) || user.id);
-        } else {
-          const mismatchKey = phoneLookupKey(user.phone) || user.id;
-          const attemptCount = (adminMismatchTracker.get(mismatchKey) || 0) + 1;
-          adminMismatchTracker.set(mismatchKey, attemptCount);
-          if (attemptCount % 3 === 0) {
-            recordAdminMismatchAlert({
-              fullName: user.fullName,
-              phone: user.phone,
-              email: user.email,
-              preferredRole,
-              participationMode: effectiveMode,
-              attemptCount,
-            });
-            res.status(403).json({
-              error:
-                '3 mismatched Admin upgrade attempts detected. Main Admin (Mailo) has been notified.',
-            });
-            return;
-          }
-          res.status(403).json({
-            error: `Admin role requires Participation Mode (BTG Core Team) and the valid Coordinator / Admin Access Code (Attempt ${attemptCount % 3}/3).`,
-          });
-          return;
-        }
-      }
-    } else if (preferredRole === 'Volunteer Lead') {
-      if (user.preferredRole === 'Volunteer Lead' || user.preferredRole === 'Admin') {
-        user.preferredRole = 'Volunteer Lead';
-      } else if (verifyLeadAccessCode(leadAccessCode)) {
-        user.preferredRole = 'Volunteer Lead';
-      } else {
-        res.status(403).json({
-          error: 'Valid Coordinator Access Code required for Lead role.',
-        });
-        return;
-      }
     }
 
     const userKey = phoneLookupKey(user.phone);
@@ -2409,6 +2482,94 @@ async function createServer() {
       res.json({ users });
     },
   );
+
+  // Manage Admin-authorized individual Volunteer Leader Access Codes (Admin ONLY)
+  app.get('/api/admin/lead-grants', requireAdmin, (_req: AuthedRequest, res: Response) => {
+    res.json({
+      grants: volunteerLeadGrantsStore
+        .map(sanitizeLeadGrant)
+        .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt)),
+    });
+  });
+
+  app.post('/api/admin/lead-grants', requireAdmin, (req: AuthedRequest, res: Response) => {
+    const { fullName, phone, accessCode } = req.body as {
+      fullName?: string;
+      phone?: string;
+      accessCode?: string;
+    };
+
+    if (
+      typeof fullName !== 'string' ||
+      fullName.trim().length < 2 ||
+      typeof phone !== 'string' ||
+      phoneLookupKey(phone).length < 7 ||
+      typeof accessCode !== 'string' ||
+      accessCode.trim().length < 4
+    ) {
+      res.status(400).json({
+        error:
+          'Full Name (min 2 chars), valid Lao Phone Number, and individual Access Code (min 4 chars) are required.',
+      });
+      return;
+    }
+
+    const cleanName = fullName.trim().slice(0, 100);
+    const cleanPhone = normalizePhone(phone);
+    const pKey = phoneLookupKey(cleanPhone);
+    const nowIso = new Date().toISOString();
+    const existingIdx = volunteerLeadGrantsStore.findIndex(
+      (g) => phoneLookupKey(g.phone) === pKey,
+    );
+
+    let savedGrant: StoredVolunteerLeadGrant;
+    if (existingIdx !== -1) {
+      savedGrant = {
+        ...volunteerLeadGrantsStore[existingIdx],
+        fullName: cleanName,
+        phone: cleanPhone,
+        codeHash: hashSecret(accessCode.trim()),
+        createdBy: req.authUser!.fullName,
+        updatedAt: nowIso,
+      };
+      volunteerLeadGrantsStore[existingIdx] = savedGrant;
+    } else {
+      savedGrant = {
+        id: `lead-${crypto.randomUUID()}`,
+        fullName: cleanName,
+        phone: cleanPhone,
+        codeHash: hashSecret(accessCode.trim()),
+        createdBy: req.authUser!.fullName,
+        createdAt: nowIso,
+      };
+      volunteerLeadGrantsStore.unshift(savedGrant);
+    }
+
+    saveStoreToDisk();
+    res.json({
+      grant: sanitizeLeadGrant(savedGrant),
+      grants: volunteerLeadGrantsStore
+        .map(sanitizeLeadGrant)
+        .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt)),
+    });
+  });
+
+  app.delete('/api/admin/lead-grants/:grantId', requireAdmin, (req: AuthedRequest, res: Response) => {
+    const { grantId } = req.params;
+    const before = volunteerLeadGrantsStore.length;
+    volunteerLeadGrantsStore = volunteerLeadGrantsStore.filter((g) => g.id !== grantId);
+    if (volunteerLeadGrantsStore.length === before) {
+      res.status(404).json({ error: 'Authorized Volunteer Leader entry not found.' });
+      return;
+    }
+    saveStoreToDisk();
+    res.json({
+      ok: true,
+      grants: volunteerLeadGrantsStore
+        .map(sanitizeLeadGrant)
+        .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt)),
+    });
+  });
 
   // Look up a volunteer's registered profile for verification recheck (Admin / Lead ONLY)
   app.get(

@@ -38,6 +38,16 @@ export interface VolunteerUser {
   lastLoginAt?: string;
 }
 
+export interface VolunteerLeadGrant {
+  id: string;
+  fullName: string;
+  phone: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
+  registeredUserId?: string;
+}
+
 export type ParticipantApprovalStatus = 'approved' | 'pending_admin' | 'rejected';
 
 export interface CancelRequestInfo {

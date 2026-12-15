@@ -21,6 +21,7 @@ import type {
   SpokenLanguages,
   TimePeriod,
   VolunteerRole,
+  VolunteerLeadGrant,
   VolunteerUser,
 } from '../types/volunteer.ts';
 import {
@@ -54,6 +55,16 @@ interface StoredStaticUser extends VolunteerUser {
   passwordHash: string;
 }
 
+interface StoredStaticLeadGrant {
+  id: string;
+  fullName: string;
+  phone: string;
+  codeHash: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 interface StaticStoreState {
   users: StoredStaticUser[];
   schedule: ShiftSlot[];
@@ -61,6 +72,7 @@ interface StaticStoreState {
   directory: StaticSupportDirectoryState;
   certificateApprovals: CertificateVerificationRecord[];
   notifications: ShiftNotification[];
+  volunteerLeadGrants?: StoredStaticLeadGrant[];
   claimedLeadCodeHash: string | null;
   claimedResetCodeHash: string | null;
   adminMismatchAttempts?: Record<string, number>;
@@ -109,6 +121,10 @@ function phoneLookupKey(raw: string): string {
     return `0${digits}`;
   }
   return digits;
+}
+
+function normalizeNameKey(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 function sha256FallbackHex(ascii: string): string {
@@ -236,6 +252,7 @@ function createInitialState(): StaticStoreState {
     },
     certificateApprovals: [],
     notifications: [],
+    volunteerLeadGrants: [],
     claimedLeadCodeHash: null,
     claimedResetCodeHash: null,
     adminMismatchAttempts: {},
@@ -267,6 +284,12 @@ function loadStore(): StaticStoreState {
         : [],
       notifications: Array.isArray(parsed.notifications)
         ? parsed.notifications.slice(0, 300)
+        : [],
+      volunteerLeadGrants: Array.isArray(parsed.volunteerLeadGrants)
+        ? parsed.volunteerLeadGrants.filter(
+            (g): g is StoredStaticLeadGrant =>
+              Boolean(g && g.id && g.fullName && g.phone && g.codeHash),
+          )
         : [],
       claimedLeadCodeHash:
         typeof parsed.claimedLeadCodeHash === 'string'
@@ -327,6 +350,48 @@ function saveStaticSessionToken(userId: string | null): string | null {
 function sanitizeUser(user: StoredStaticUser): VolunteerUser {
   const { passwordHash: _ignored, ...safe } = user;
   return safe;
+}
+
+function sanitizeLeadGrant(
+  store: StaticStoreState,
+  grant: StoredStaticLeadGrant,
+): VolunteerLeadGrant {
+  const pKey = phoneLookupKey(grant.phone);
+  const registered = store.users.find((u) => phoneLookupKey(u.phone) === pKey);
+  return {
+    id: grant.id,
+    fullName: grant.fullName,
+    phone: grant.phone,
+    createdBy: grant.createdBy,
+    createdAt: grant.createdAt,
+    updatedAt: grant.updatedAt,
+    registeredUserId: registered?.id,
+  };
+}
+
+function findLeadGrantForApplicant(
+  store: StaticStoreState,
+  fullName: string,
+  phone: string,
+): StoredStaticLeadGrant | undefined {
+  const nameKey = normalizeNameKey(fullName);
+  const pKey = phoneLookupKey(phone);
+  if (!nameKey || pKey.length < 7) return undefined;
+  return (store.volunteerLeadGrants || []).find(
+    (g) => normalizeNameKey(g.fullName) === nameKey && phoneLookupKey(g.phone) === pKey,
+  );
+}
+
+async function verifyIndividualLeadGrant(
+  store: StaticStoreState,
+  fullName: string,
+  phone: string,
+  inputCode?: string,
+): Promise<StoredStaticLeadGrant | null> {
+  if (typeof inputCode !== 'string' || !inputCode.trim()) return null;
+  const grant = findLeadGrantForApplicant(store, fullName, phone);
+  if (!grant) return null;
+  return (await verifySecret(inputCode.trim(), grant.codeHash)) ? grant : null;
 }
 
 function getCurrentUserFromStore(
@@ -764,16 +829,17 @@ export const staticBackend = {
         );
       }
     } else if (preferredRole === 'Volunteer Lead') {
-      const adminMatch = await verifyAdminAccessCode(leadAccessCode);
-      const storedMatch =
-        store.claimedLeadCodeHash &&
-        typeof leadAccessCode === 'string' &&
-        (await verifySecret(leadAccessCode.trim(), store.claimedLeadCodeHash));
-      if (adminMatch || storedMatch) {
+      const matchedGrant = await verifyIndividualLeadGrant(
+        store,
+        fullName,
+        phone,
+        leadAccessCode,
+      );
+      if (matchedGrant) {
         assignedRole = 'Volunteer Lead';
       } else {
         throw new StaticApiError(
-          'Invalid Coordinator Access Code. Register as Volunteer or enter the valid Coordinator / Admin Access Code.',
+          'Volunteer Leader registration requires an Admin to create your individual access code first. Your Full Name, Phone Number, Role (Volunteer Lead), and Coordinator / Admin Access Code must all match.',
         );
       }
     }
@@ -917,13 +983,20 @@ export const staticBackend = {
       const storedMatch =
         store.claimedLeadCodeHash &&
         (await verifySecret(resetCode.trim(), store.claimedLeadCodeHash));
+      const individualGrant =
+        findLeadGrantForApplicant(store, user.fullName, user.phone) ||
+        (store.volunteerLeadGrants || []).find(
+          (g) => phoneLookupKey(g.phone) === phoneLookupKey(user.phone),
+        );
       const validReset =
         user.preferredRole === 'Admin'
           ? Boolean(
               adminMatch === 'admin' ||
                 (adminMatch === 'main_admin' && isMainAdminUser(user)),
             )
-          : Boolean(adminMatch || storedMatch);
+          : individualGrant
+            ? await verifySecret(resetCode.trim(), individualGrant.codeHash)
+            : Boolean(adminMatch || storedMatch);
       if (!validReset) {
         throw new StaticApiError(
           'Admin and Volunteer Lead accounts must be reset using your private Coordinator / Admin Access Code (not the shared volunteer reset code).',
@@ -959,6 +1032,7 @@ export const staticBackend = {
   resetStaticBrowserAuth(): void {
     const store = loadStore();
     store.users = [];
+    store.volunteerLeadGrants = [];
     store.claimedLeadCodeHash = null;
     store.claimedResetCodeHash = null;
     store.adminMismatchAttempts = {};
@@ -1087,22 +1161,22 @@ export const staticBackend = {
         }
       }
     } else if (input.preferredRole === 'Volunteer Lead') {
-      const adminMatch = await verifyAdminAccessCode(input.leadAccessCode);
-      const storedMatch =
-        store.claimedLeadCodeHash &&
-        typeof input.leadAccessCode === 'string' &&
-        (await verifySecret(
-          input.leadAccessCode.trim(),
-          store.claimedLeadCodeHash,
-        ));
       if (user.preferredRole === 'Volunteer Lead' || user.preferredRole === 'Admin') {
         user.preferredRole = 'Volunteer Lead';
-      } else if (adminMatch || storedMatch) {
-        user.preferredRole = 'Volunteer Lead';
       } else {
-        throw new StaticApiError(
-          'Valid Coordinator Access Code required for Lead role.',
+        const matchedGrant = await verifyIndividualLeadGrant(
+          store,
+          user.fullName,
+          user.phone,
+          input.leadAccessCode,
         );
+        if (matchedGrant) {
+          user.preferredRole = 'Volunteer Lead';
+        } else {
+          throw new StaticApiError(
+            'Volunteer Leader upgrade requires an Admin-issued Coordinator / Admin Access Code matching your Full Name, Phone Number, Role (Volunteer Lead), and Access Code.',
+          );
+        }
       }
     }
 
@@ -2530,6 +2604,94 @@ export const staticBackend = {
       .map(sanitizeUser)
       .sort((a, b) =>
         (b.lastLoginAt || b.createdAt).localeCompare(a.lastLoginAt || a.createdAt),
+      );
+  },
+
+  adminGetLeadGrants(tokenOverride?: string | null): VolunteerLeadGrant[] {
+    const store = loadStore();
+    requireAdminUser(store, tokenOverride);
+    return (store.volunteerLeadGrants || [])
+      .map((g) => sanitizeLeadGrant(store, g))
+      .sort((a, b) =>
+        (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
+      );
+  },
+
+  async adminSaveLeadGrant(
+    input: { fullName: string; phone: string; accessCode: string },
+    tokenOverride?: string | null,
+  ): Promise<{ grant: VolunteerLeadGrant; grants: VolunteerLeadGrant[] }> {
+    const store = loadStore();
+    const admin = requireAdminUser(store, tokenOverride);
+    if (
+      typeof input.fullName !== 'string' ||
+      input.fullName.trim().length < 2 ||
+      typeof input.phone !== 'string' ||
+      phoneLookupKey(input.phone).length < 7 ||
+      typeof input.accessCode !== 'string' ||
+      input.accessCode.trim().length < 4
+    ) {
+      throw new StaticApiError(
+        'Full Name (min 2 chars), valid Lao Phone Number, and individual Access Code (min 4 chars) are required.',
+      );
+    }
+
+    const cleanName = input.fullName.trim().slice(0, 100);
+    const cleanPhone = normalizePhone(input.phone);
+    const pKey = phoneLookupKey(cleanPhone);
+    const nowIso = new Date().toISOString();
+    const grants = [...(store.volunteerLeadGrants || [])];
+    const existingIdx = grants.findIndex((g) => phoneLookupKey(g.phone) === pKey);
+    const codeHash = await hashSecret(input.accessCode.trim());
+
+    let saved: StoredStaticLeadGrant;
+    if (existingIdx !== -1) {
+      saved = {
+        ...grants[existingIdx],
+        fullName: cleanName,
+        phone: cleanPhone,
+        codeHash,
+        createdBy: admin.fullName,
+        updatedAt: nowIso,
+      };
+      grants[existingIdx] = saved;
+    } else {
+      saved = {
+        id: makeId('lead-'),
+        fullName: cleanName,
+        phone: cleanPhone,
+        codeHash,
+        createdBy: admin.fullName,
+        createdAt: nowIso,
+      };
+      grants.unshift(saved);
+    }
+
+    store.volunteerLeadGrants = grants;
+    saveStore(store);
+    return {
+      grant: sanitizeLeadGrant(store, saved),
+      grants: grants
+        .map((g) => sanitizeLeadGrant(store, g))
+        .sort((a, b) =>
+          (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
+        ),
+    };
+  },
+
+  adminDeleteLeadGrant(
+    grantId: string,
+    tokenOverride?: string | null,
+  ): VolunteerLeadGrant[] {
+    const store = loadStore();
+    requireAdminUser(store, tokenOverride);
+    const grants = (store.volunteerLeadGrants || []).filter((g) => g.id !== grantId);
+    store.volunteerLeadGrants = grants;
+    saveStore(store);
+    return grants
+      .map((g) => sanitizeLeadGrant(store, g))
+      .sort((a, b) =>
+        (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
       );
   },
 

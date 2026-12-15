@@ -13,6 +13,7 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  Trash2,
   UserCheck,
   X,
   XCircle,
@@ -29,6 +30,7 @@ import {
   SpokenLanguages,
   UILanguage,
   VolunteerCertificateSummary,
+  VolunteerLeadGrant,
   VolunteerRole,
   VolunteerUser,
 } from '../types/volunteer.ts';
@@ -173,10 +175,16 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [editMode, setEditMode] = useState<ParticipationMode>('onsite');
   const [editLeadCode, setEditLeadCode] = useState('');
 
-  // Admin / Lead team reset code & recorded users state
+  // Admin / Lead team reset code, Volunteer Leader grants & recorded users state
   const [adminNewResetCode, setAdminNewResetCode] = useState('');
   const [recordedUsers, setRecordedUsers] = useState<VolunteerUser[]>([]);
   const [showRecordedUsers, setShowRecordedUsers] = useState(false);
+  const [leadGrants, setLeadGrants] = useState<VolunteerLeadGrant[]>([]);
+  const [leadGrantName, setLeadGrantName] = useState('');
+  const [leadGrantPhone, setLeadGrantPhone] = useState('');
+  const [leadGrantCode, setLeadGrantCode] = useState('');
+  const [revokeGrantTarget, setRevokeGrantTarget] =
+    useState<VolunteerLeadGrant | null>(null);
 
   // Cancel & Update/Edit shift state
   const [cancelTarget, setCancelTarget] = useState<ShiftSlot | null>(null);
@@ -234,6 +242,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         .catch(() => setRecordedUsers([]));
     } else {
       setRecordedUsers([]);
+    }
+    if (currentUser?.preferredRole === 'Admin') {
+      apiService
+        .adminGetLeadGrants()
+        .then((grants) => setLeadGrants(grants))
+        .catch(() => setLeadGrants([]));
+    } else {
+      setLeadGrants([]);
     }
   }, [currentUser]);
 
@@ -579,6 +595,66 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Failed to update reset code.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveLeadGrant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      leadGrantName.trim().length < 2 ||
+      leadGrantPhone.trim().length < 7 ||
+      leadGrantCode.trim().length < 4
+    ) {
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const savedName = leadGrantName.trim();
+      const res = await apiService.adminSaveLeadGrant({
+        fullName: savedName,
+        phone: leadGrantPhone.trim(),
+        accessCode: leadGrantCode.trim(),
+      });
+      setLeadGrants(res.grants);
+      setLeadGrantName('');
+      setLeadGrantPhone('');
+      setLeadGrantCode('');
+      setSuccessMsg(
+        `Authorized Volunteer Leader code saved for ${savedName}. Share their individual Coordinator / Admin Access Code so they can register and reset forgotten passwords.`,
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Failed to save Volunteer Leader authorization.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmRevokeLeadGrant = async () => {
+    if (!revokeGrantTarget) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const grants = await apiService.adminDeleteLeadGrant(revokeGrantTarget.id);
+      setLeadGrants(grants);
+      setSuccessMsg(
+        `Removed Volunteer Leader authorization for ${revokeGrantTarget.fullName}.`,
+      );
+      setRevokeGrantTarget(null);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Failed to remove Volunteer Leader authorization.',
       );
     } finally {
       setBusy(false);
@@ -1525,6 +1601,13 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                           : 'Admin registration requires all 3 to match: Preferred Role (Admin), Participation Mode (BTG Core Team), and your Coordinator / Admin Access Code. After 3 mismatched attempts, a security notification is sent to Main Admin (Mailo).'}
                       </p>
                     )}
+                    {preferredRole === 'Volunteer Lead' && (
+                      <p className="text-xs text-slate-700 leading-relaxed mb-2">
+                        {lang === 'lo'
+                          ? 'ການລົງທະບຽນ Volunteer Leader ຕ້ອງໃຫ້ Admin ສ້າງລະຫັດສ່ວນບຸກຄົນໃຫ້ທ່ານໃນເວັບໄຊກ່ອນ. ຂໍ້ມູນທັງ 4 ຢ່າງຕ້ອງກົງກັນ: ຊື່ ແລະ ນາມສະກຸນ, ເບີໂທ, ໜ້າທີ່ທີ່ສົນໃຈ (Volunteer Lead), ແລະ Coordinator / Admin Access Code ຂອງທ່ານ.'
+                          : 'Volunteer Leader registration requires an Admin to authorize your individual Coordinator / Admin Access Code on the website first. All 4 must match: Full Name, Phone Number, Preferred Role (Volunteer Lead), and your individual Access Code.'}
+                      </p>
+                    )}
                     <input
                       id="reg-lead-code"
                       type="password"
@@ -1935,6 +2018,13 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                           : 'Upgrading to Admin requires all 3 to match: Preferred Role (Admin), Participation Mode (BTG Core Team), and the Coordinator / Admin Access Code. After 3 mismatched attempts, Main Admin (Mailo) is notified.'}
                       </p>
                     )}
+                    {editRole === 'Volunteer Lead' && (
+                      <p className="text-xs text-slate-700 leading-relaxed mb-2">
+                        {lang === 'lo'
+                          ? 'ການປ່ຽນເປັນ Volunteer Leader ຕ້ອງໃຫ້ Admin ສ້າງລະຫັດສ່ວນບຸກຄົນໃຫ້ທ່ານກ່ອນ. ຂໍ້ມູນທັງ 4 ຢ່າງຕ້ອງກົງກັນ: ຊື່ ແລະ ນາມສະກຸນ, ເບີໂທ, ໜ້າທີ່ (Volunteer Lead), ແລະ Coordinator / Admin Access Code.'
+                          : 'Upgrading to Volunteer Leader requires an Admin-issued individual code matching all 4: Full Name, Phone Number, Preferred Role (Volunteer Lead), and your Coordinator / Admin Access Code.'}
+                      </p>
+                    )}
                     <input
                       type="password"
                       required
@@ -2212,6 +2302,176 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               );
             })()}
           </div>
+        </section>
+      )}
+
+      {currentUser.preferredRole === 'Admin' && (
+        <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-[#0F2942] flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-orange-700" />
+                {lang === 'lo'
+                  ? 'ອະນຸມັດ Volunteer Leaders & ລະຫັດສ່ວນບຸກຄົນ (Admin ເທົ່ານັ້ນ)'
+                  : 'Authorized Volunteer Leaders & Individual Access Codes (Admin Only)'}
+              </h2>
+              <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                {lang === 'lo'
+                  ? 'Admin ຕ້ອງສ້າງ ຊື່ ແລະ ນາມສະກຸນ, ເບີໂທ ແລະ Coordinator / Admin Access Code ສ່ວນບຸກຄົນໃຫ້ Volunteer Leader ແຕ່ລະຄົນທີ່ນີ້ກ່ອນ. ຂໍ້ມູນທັງ 4 ຢ່າງ (ຊື່ ແລະ ນາມສະກຸນ, ເບີໂທ, Volunteer Lead, ແລະ ລະຫັດ) ຕ້ອງກົງກັນເວລາລົງທະບຽນ ຫຼື ຕັ້ງລະຫັດຜ່ານໃໝ່.'
+                  : 'Create each new Volunteer Leader’s Full Name, Phone Number, and individual Coordinator / Admin Access Code here first. All 4 (Full Name, Phone Number, Volunteer Lead role, and individual code) must match when they register or reset their password.'}
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-[#0F2942]">
+              {leadGrants.length} Authorized
+            </span>
+          </div>
+
+          <form
+            onSubmit={handleSaveLeadGrant}
+            className="grid grid-cols-1 md:grid-cols-4 gap-2.5 items-end rounded-xl border border-orange-200 bg-orange-50/40 p-4"
+          >
+            <div>
+              <label
+                htmlFor="lead-grant-name"
+                className="block text-[11px] font-semibold text-[#0F2942] mb-1"
+              >
+                Full Name (ຊື່ ແລະ ນາມສະກຸນ)
+              </label>
+              <input
+                id="lead-grant-name"
+                type="text"
+                required
+                minLength={2}
+                value={leadGrantName}
+                onChange={(e) => setLeadGrantName(e.target.value)}
+                placeholder="e.g. Mindmelin Khamsay"
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F2942]"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="lead-grant-phone"
+                className="block text-[11px] font-semibold text-[#0F2942] mb-1"
+              >
+                Phone Number (ເບີໂທ)
+              </label>
+              <input
+                id="lead-grant-phone"
+                type="tel"
+                required
+                minLength={7}
+                value={leadGrantPhone}
+                onChange={(e) => setLeadGrantPhone(e.target.value)}
+                placeholder="e.g. 02099344326"
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F2942]"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="lead-grant-code"
+                className="block text-[11px] font-semibold text-[#0F2942] mb-1"
+              >
+                Individual Access Code (min 4 chars)
+              </label>
+              <input
+                id="lead-grant-code"
+                type="text"
+                required
+                minLength={4}
+                value={leadGrantCode}
+                onChange={(e) => setLeadGrantCode(e.target.value)}
+                placeholder="e.g. Mind_344"
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F2942]"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={
+                busy ||
+                leadGrantName.trim().length < 2 ||
+                leadGrantPhone.trim().length < 7 ||
+                leadGrantCode.trim().length < 4
+              }
+              className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-orange-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-orange-800 disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Authorize Volunteer Leader
+            </button>
+          </form>
+
+          {leadGrants.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              {lang === 'lo'
+                ? 'ຍັງບໍ່ມີລາຍຊື່ Volunteer Leader ທີ່ໄດ້ຮັບອະນຸມັດ. ກະລຸນາເພີ່ມຊື່, ເບີໂທ, ແລະ ລະຫັດສ່ວນບຸກຄົນດ້ານເທິງກ່ອນ.'
+                : 'No Volunteer Leaders authorized yet. Add their Full Name, Phone Number, and individual Access Code above before they register.'}
+            </p>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                    <th className="px-3 py-2">Full Name (ຊື່ ແລະ ນາມສະກຸນ)</th>
+                    <th className="px-3 py-2">Phone Number</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Created / Updated</th>
+                    <th className="px-3 py-2 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {leadGrants.map((grant) => (
+                    <tr key={grant.id}>
+                      <td className="px-3 py-2 font-semibold text-[#0F2942]">
+                        {grant.fullName}
+                      </td>
+                      <td className="px-3 py-2 font-mono-tabular text-slate-700">
+                        {grant.phone}
+                      </td>
+                      <td className="px-3 py-2">
+                        {grant.registeredUserId ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                            <CheckCircle2 className="h-3 w-3" />
+                            Registered
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                            Awaiting Registration
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-slate-500">
+                        {new Date(grant.updatedAt || grant.createdAt).toLocaleDateString()}{' '}
+                        · by {grant.createdBy}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLeadGrantName(grant.fullName);
+                              setLeadGrantPhone(grant.phone);
+                              setLeadGrantCode('');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F2942] hover:bg-slate-50"
+                          >
+                            <KeyRound className="h-3 w-3" />
+                            Update Code
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRevokeGrantTarget(grant)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Revoke
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
       )}
 
@@ -3384,6 +3644,19 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         onVerifyChange={onVerifyCertificate}
         onGoToProfile={handleGoToProfileFromCertificate}
         onClose={() => setSelectedCertificate(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(revokeGrantTarget)}
+        title="Revoke Volunteer Leader Authorization?"
+        description={
+          revokeGrantTarget
+            ? `Remove individual Volunteer Leader code access for ${revokeGrantTarget.fullName} (${revokeGrantTarget.phone})? They will no longer be able to register or reset a Volunteer Leader account with that code unless re-authorized.`
+            : ''
+        }
+        confirmLabel="Revoke Access"
+        onConfirm={handleConfirmRevokeLeadGrant}
+        onCancel={() => setRevokeGrantTarget(null)}
       />
     </div>
   );
