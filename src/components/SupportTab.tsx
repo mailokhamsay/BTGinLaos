@@ -151,16 +151,80 @@ export const SupportTab: React.FC<SupportTabProps> = ({
   const [busy, setBusy] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
 
-  const nextShift = useMemo(() => {
-    return [...shifts].sort((a, b) =>
-      `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
-    )[0];
-  }, [shifts]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [selectedLeadName, setSelectedLeadName] = useState<string | null>(null);
 
-  const todaysLeads = useMemo(() => {
-    if (!nextShift) return ['Mailo'];
-    return nextShift.leaders.length ? nextShift.leaders : ['Mailo'];
-  }, [nextShift]);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const dailyLeaderWindow = useMemo(() => {
+    const LAOS_OFFSET_MS = 7 * 60 * 60 * 1000;
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const laosNow = new Date(nowMs + LAOS_OFFSET_MS);
+    const laosHour = laosNow.getUTCHours();
+    const todayLaos = laosNow.toISOString().slice(0, 10);
+    const tomorrowLaos = new Date(nowMs + LAOS_OFFSET_MS + DAY_MS)
+      .toISOString()
+      .slice(0, 10);
+    const yesterdayLaos = new Date(nowMs + LAOS_OFFSET_MS - DAY_MS)
+      .toISOString()
+      .slice(0, 10);
+
+    // Daily window flips at 5:00 PM (17:00) today -> 4:59 PM (16:59) tomorrow (Laos UTC+7)
+    const targetShiftDate = laosHour >= 17 ? tomorrowLaos : todayLaos;
+    const windowStartDate = laosHour >= 17 ? todayLaos : yesterdayLaos;
+    const windowEndDate = targetShiftDate;
+
+    const sorted = [...shifts].sort((a, b) =>
+      `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
+    );
+    const exactDayShifts = sorted.filter((s) => s.date === targetShiftDate);
+    let activeShifts = exactDayShifts;
+    let matchesDailyWindow = exactDayShifts.length > 0;
+
+    if (activeShifts.length === 0 && sorted.length > 0) {
+      const nextUpcoming = sorted.find((s) => s.date >= targetShiftDate);
+      const fallbackDate = nextUpcoming?.date || sorted[sorted.length - 1].date;
+      activeShifts = sorted.filter((s) => s.date === fallbackDate);
+      matchesDailyWindow = false;
+    }
+
+    const leadSet = new Set<string>();
+    for (const s of activeShifts) {
+      for (const lead of s.leaders) {
+        const clean = lead.trim();
+        if (clean) leadSet.add(clean);
+      }
+    }
+    const leadNames = leadSet.size > 0 ? Array.from(leadSet) : ['Mailo'];
+
+    return {
+      targetShiftDate,
+      windowStartDate,
+      windowEndDate,
+      activeShifts,
+      matchesDailyWindow,
+      leadNames,
+      primaryShift: activeShifts[0],
+    };
+  }, [shifts, nowMs]);
+
+  const todaysLeads = dailyLeaderWindow.leadNames;
+  const activeLeadName =
+    selectedLeadName && todaysLeads.includes(selectedLeadName)
+      ? selectedLeadName
+      : todaysLeads[0];
+
+  const resolveLeaderPhone = (name: string): string => {
+    const clean = name.trim().toLowerCase();
+    const matched = leaders.find((l) => l.name.trim().toLowerCase() === clean);
+    return matched?.phone || getLeaderPhone(name);
+  };
+  const activeLeadPhone = resolveLeaderPhone(activeLeadName);
 
   const mailoContact = useMemo(
     () =>
@@ -558,37 +622,90 @@ export const SupportTab: React.FC<SupportTabProps> = ({
             </div>
           </div>
 
-          {/* Assigned Lead for Next Shift */}
+          {/* Assigned Lead for Daily / Next Shift (5:00 PM Today – 4:59 PM Tomorrow) */}
           <div className="rounded-2xl bg-white border border-slate-200 p-5 flex flex-col justify-between gap-4">
             <div>
-              <p className="text-xs font-semibold text-orange-700">
-                {copy.support.todaysLead}
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <p className="text-xs font-semibold text-orange-700">
+                  {copy.support.todaysLead}
+                </p>
+                <span className="font-mono-tabular text-[11px] font-medium text-slate-500">
+                  {lang === 'lo'
+                    ? 'ອັບເດດ 17:00 – 16:59'
+                    : 'Daily 5:00 PM – 4:59 PM'}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] font-mono-tabular text-slate-500">
+                {dailyLeaderWindow.matchesDailyWindow
+                  ? `${dailyLeaderWindow.windowStartDate} 17:00 → ${dailyLeaderWindow.windowEndDate} 16:59`
+                  : lang === 'lo'
+                    ? `ຮອບຕໍ່ໄປ: ${dailyLeaderWindow.primaryShift?.date || dailyLeaderWindow.targetShiftDate} (ໜ້າຕ່າງ ${dailyLeaderWindow.windowStartDate} 17:00 → ${dailyLeaderWindow.windowEndDate} 16:59)`
+                    : `Next shift: ${dailyLeaderWindow.primaryShift?.date || dailyLeaderWindow.targetShiftDate} (Window ${dailyLeaderWindow.windowStartDate} 17:00 → ${dailyLeaderWindow.windowEndDate} 16:59)`}
               </p>
-              <h3 className="mt-1 text-lg font-bold text-[#0F2942]">
+
+              <h3 className="mt-1.5 text-lg font-bold text-[#0F2942]">
                 {todaysLeads.join(' & ')}
               </h3>
-              {nextShift && (
-                <p className="mt-1 text-xs text-slate-600">
-                  <span className="font-mono-tabular font-medium">
-                    {nextShift.date} ({nextShift.timeRange})
-                  </span>{' '}
-                  · {nextShift.activities.join(', ')}
-                </p>
+
+              {dailyLeaderWindow.activeShifts.length > 0 && (
+                <div className="mt-1.5 space-y-1">
+                  {dailyLeaderWindow.activeShifts.slice(0, 3).map((shift) => (
+                    <p key={shift.id} className="text-xs text-slate-600 leading-snug">
+                      <span className="font-mono-tabular font-medium text-[#0F2942]">
+                        {shift.date} ({shift.timeRange})
+                      </span>{' '}
+                      · {shift.activities.join(', ')}
+                      {dailyLeaderWindow.activeShifts.length > 1 && shift.leaders.length > 0
+                        ? ` · ${shift.leaders.join(', ')}`
+                        : ''}
+                    </p>
+                  ))}
+                  {dailyLeaderWindow.activeShifts.length > 3 && (
+                    <p className="text-[11px] text-slate-500">
+                      +{dailyLeaderWindow.activeShifts.length - 3} more shift(s) on{' '}
+                      {dailyLeaderWindow.primaryShift?.date}
+                    </p>
+                  )}
+                </div>
               )}
+
+              {todaysLeads.length > 1 && (
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {todaysLeads.map((leadName) => {
+                    const selected = leadName === activeLeadName;
+                    return (
+                      <button
+                        key={leadName}
+                        type="button"
+                        onClick={() => setSelectedLeadName(leadName)}
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                          selected
+                            ? 'border-orange-600 bg-orange-50 text-orange-800'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                        }`}
+                      >
+                        {leadName}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <p className="mt-2 font-mono-tabular text-base font-bold text-[#0F2942]">
-                {getLeaderPhone(todaysLeads[0])}
+                {todaysLeads.length > 1 ? `${activeLeadName}: ` : ''}
+                {activeLeadPhone}
               </p>
             </div>
             <div className="flex items-center gap-2">
               <a
-                href={`tel:${getLeaderPhone(todaysLeads[0]).replace(/\s+/g, '')}`}
+                href={`tel:${activeLeadPhone.replace(/\s+/g, '')}`}
                 className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#0F2942] hover:bg-slate-50"
               >
                 <Phone className="h-3.5 w-3.5" />
                 {copy.support.callNow}
               </a>
               <a
-                href={`https://wa.me/${formatWhatsAppNumber(getLeaderPhone(todaysLeads[0]))}`}
+                href={`https://wa.me/${formatWhatsAppNumber(activeLeadPhone)}`}
                 target="_blank"
                 rel="noreferrer"
                 className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-orange-700 px-3 py-2 text-xs font-semibold text-white hover:bg-orange-800"

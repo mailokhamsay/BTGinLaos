@@ -2344,7 +2344,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 minLength={2}
                 value={leadGrantName}
                 onChange={(e) => setLeadGrantName(e.target.value)}
-                placeholder="e.g. Mindmelin Khamsay"
+                placeholder="e.g. Mailo Khamsay"
                 className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F2942]"
               />
             </div>
@@ -2362,7 +2362,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 minLength={7}
                 value={leadGrantPhone}
                 onChange={(e) => setLeadGrantPhone(e.target.value)}
-                placeholder="e.g. 02099344326"
+                placeholder="e.g. 02098007890"
                 className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F2942]"
               />
             </div>
@@ -2380,7 +2380,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 minLength={4}
                 value={leadGrantCode}
                 onChange={(e) => setLeadGrantCode(e.target.value)}
-                placeholder="e.g. Mind_344"
+                placeholder="e.g. Mailo_007"
                 className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F2942]"
               />
             </div>
