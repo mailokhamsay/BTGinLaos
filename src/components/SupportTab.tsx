@@ -1,14 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
-  Bot,
   Edit3,
   ExternalLink,
   MessageCircle,
   Phone,
   Plus,
-  RotateCcw,
-  Send,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -28,28 +24,8 @@ import {
 } from '../data/initialSchedule.ts';
 import { UI_COPY } from '../data/translations.ts';
 import { formatWhatsAppNumber, isLeadOrAdminRole } from '../utils/shiftHelpers.ts';
-import { apiService, type SupportDirectoryState } from '../services/apiService.ts';
-
-interface ChatEntry {
-  id: string;
-  role: 'user' | 'model';
-  text: string;
-}
-
-const QUICK_PROMPTS = {
-  en: [
-    'Where is the project located and what are the mission dates?',
-    'What are the rules for joining or canceling a shift?',
-    'What should I bring and do when I arrive at Mahosot Hospital?',
-    'How do Registration Day roles and certificates work?',
-  ],
-  lo: [
-    'ໂຄງການຈັດຂຶ້ນຢູ່ໃສ ແລະ ວັນທີເທົ່າໃດ?',
-    'ກົດລະບຽບການເຂົ້າຮ່ວມ ຫຼື ຍົກເລີກກະອາສາມີຫຍັງແດ່?',
-    'ເມື່ອໄປຮອດໂຮງໝໍມະໂຫສົດ ຕ້ອງກະກຽມ ແລະ ເຮັດຫຍັງແດ່?',
-    'ໜ້າວຽກມື້ລົງທະບຽນ ແລະ ໃບຢັ້ງຢືນອາສາຕ້ອງເຮັດແນວໃດ?',
-  ],
-};
+import { type SupportDirectoryState } from '../services/apiService.ts';
+import { SupportChatbot } from './SupportChatbot.tsx';
 
 interface SupportTabProps {
   lang: UILanguage;
@@ -74,70 +50,6 @@ export const SupportTab: React.FC<SupportTabProps> = ({
   const whatsappUrl = directory?.whatsappInviteUrl || WHATSAPP_GROUP_INVITE_URL;
 
   const [showAllLeaders, setShowAllLeaders] = useState(false);
-
-  // Help & Support Chatbot state
-  const welcomeMessage: ChatEntry = useMemo(
-    () => ({
-      id: 'welcome',
-      role: 'model',
-      text:
-        lang === 'lo'
-          ? 'ສະບາຍດີ! ຂ້ອຍແມ່ນຜູ້ຊ່ວຍສະໜັບສະໜູນອາສາສະໝັກ Bridge the Gap (BtG) ລາວ. ຖາມໄດ້ທຸກເລື່ອງກ່ຽວກັບໂຄງການ, ຕາຕະລາງກະອາສາ, ຄູ່ມືອາສາ, ໜ້າວຽກມື້ລົງທະບຽນ, ໃບຢັ້ງຢືນ ຫຼື ການຕິດຕໍ່ຜູ້ນຳທີມ.'
-          : 'Hello! I am the Bridge the Gap (BtG) Laos Volunteer Help & Support Assistant. Ask me anything about the project, volunteering rules, shifts, guidelines, Registration Day roles, certificates, or team contacts.',
-    }),
-    [lang],
-  );
-  const [chatMessages, setChatMessages] = useState<ChatEntry[]>([]);
-  const [chatInput, setChatInput] = useState('');
-  const [chatLoading, setChatLoading] = useState(false);
-  const [chatError, setChatError] = useState<string | null>(null);
-  const chatScrollRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (chatScrollRef.current) {
-      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
-    }
-  }, [chatMessages, chatLoading]);
-
-  const sendChatMessage = async (rawText: string) => {
-    const trimmed = rawText.trim();
-    if (!trimmed || chatLoading) return;
-
-    const userMsg: ChatEntry = {
-      id: `u-${Date.now()}`,
-      role: 'user',
-      text: trimmed,
-    };
-    const nextHistory = [...chatMessages, userMsg];
-    setChatMessages(nextHistory);
-    setChatInput('');
-    setChatError(null);
-    setChatLoading(true);
-
-    try {
-      const { reply } = await apiService.askSupportChatbot({
-        message: trimmed,
-        history: chatMessages.map((m) => ({ role: m.role, text: m.text })),
-        lang,
-      });
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          id: `m-${Date.now()}`,
-          role: 'model',
-          text: reply,
-        },
-      ]);
-    } catch (err) {
-      setChatError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to reach the support assistant right now.',
-      );
-    } finally {
-      setChatLoading(false);
-    }
-  };
 
   // Admin directory editing state
   const [editContactsOpen, setEditContactsOpen] = useState(false);
@@ -746,127 +658,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
       </section>
 
       {/* 3. Volunteer Help & Support Chatbot */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-100 text-orange-700 shrink-0">
-              <Bot className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-lg font-bold text-[#0F2942]">
-                {lang === 'lo'
-                  ? 'ຜູ້ຊ່ວຍຕອບຄຳຖາມ ແລະ ຊ່ວຍເຫຼືອອາສາ (Chatbot)'
-                  : 'Project, Volunteer & Guidelines Help Chatbot'}
-              </h2>
-              <p className="mt-0.5 text-sm text-slate-600">
-                {lang === 'lo'
-                  ? 'ສອບຖາມຂໍ້ມູນກ່ຽວກັບໂຄງການ, ການລົງທະບຽນກະອາສາ, ຄູ່ມືອາສາ, ໜ້າວຽກ ແລະ ການຊ່ວຍເຫຼືອໄດ້ທັນທີ.'
-                  : 'Ask questions anytime about the Mahosot Hospital project, shift rules, volunteer guidelines, and support.'}
-              </p>
-            </div>
-          </div>
-
-          {chatMessages.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setChatMessages([]);
-                setChatError(null);
-              }}
-              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 shrink-0"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              {lang === 'lo' ? 'ເລີ່ມສົນທະນາໃໝ່' : 'Clear Chat'}
-            </button>
-          )}
-        </div>
-
-        {/* Quick Question Chips */}
-        <div className="mt-4 flex flex-wrap gap-2">
-          {QUICK_PROMPTS[lang].map((prompt) => (
-            <button
-              key={prompt}
-              type="button"
-              disabled={chatLoading}
-              onClick={() => void sendChatMessage(prompt)}
-              className="rounded-lg border border-orange-200 bg-orange-50/70 px-3 py-1.5 text-left text-xs font-medium text-orange-900 hover:bg-orange-100 transition-colors disabled:opacity-50"
-            >
-              {prompt}
-            </button>
-          ))}
-        </div>
-
-        {/* Chat Messages */}
-        <div
-          ref={chatScrollRef}
-          className="mt-4 h-[340px] overflow-y-auto rounded-xl border border-slate-200 bg-[#FAF9F6] p-4 space-y-3"
-        >
-          {[welcomeMessage, ...chatMessages].map((msg) => {
-            const isUser = msg.role === 'user';
-            return (
-              <div
-                key={msg.id}
-                className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
-              >
-                <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
-                    isUser
-                      ? 'bg-[#0F2942] text-white rounded-br-sm'
-                      : 'bg-white border border-slate-200 text-[#0F2942] rounded-bl-sm shadow-2xs'
-                  }`}
-                >
-                  {msg.text}
-                </div>
-              </div>
-            );
-          })}
-
-          {chatLoading && (
-            <div className="flex justify-start">
-              <div className="rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-500">
-                {lang === 'lo' ? 'ກຳລັງຄົ້ນຫາຄຳຕອບ...' : 'Thinking...'}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {chatError && (
-          <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
-            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-            <span>{chatError}</span>
-          </div>
-        )}
-
-        {/* Input Form */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void sendChatMessage(chatInput);
-          }}
-          className="mt-3 flex items-center gap-2"
-        >
-          <input
-            type="text"
-            value={chatInput}
-            onChange={(e) => setChatInput(e.target.value)}
-            maxLength={1500}
-            placeholder={
-              lang === 'lo'
-                ? 'ພິມຄຳຖາມກ່ຽວກັບໂຄງການ, ການອາສາ ຫຼື ຄູ່ມືອາສາ...'
-                : 'Ask about the project, shifts, guidelines, or volunteer support...'
-            }
-            className="flex-1 min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm text-[#0F2942] placeholder:text-slate-400 focus:border-orange-600 focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={chatLoading || !chatInput.trim()}
-            className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-orange-700 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-800 transition-colors disabled:opacity-50 shrink-0"
-          >
-            <Send className="h-4 w-4" />
-            <span>{lang === 'lo' ? 'ສົ່ງ' : 'Send'}</span>
-          </button>
-        </form>
-      </section>
+      <SupportChatbot lang={lang} />
     </div>
   );
 };

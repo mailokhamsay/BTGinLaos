@@ -1,6 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  CheckSquare,
   ChevronDown,
   ChevronUp,
   Edit3,
@@ -9,8 +8,6 @@ import {
   FolderOpen,
   MapPin,
   Plus,
-  RotateCcw,
-  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,6 +20,7 @@ import {
 import { UI_COPY } from '../data/translations.ts';
 import { listDriveFiles } from '../services/workspaceService.ts';
 import { isLeadOrAdminRole } from '../utils/shiftHelpers.ts';
+import { SupportChatbot } from './SupportChatbot.tsx';
 
 interface GuidelinesTabProps {
   lang: UILanguage;
@@ -45,7 +43,6 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
   const isAdminOrLead = isLeadOrAdminRole(currentUser?.preferredRole);
   const activeSections = guidelines.length ? guidelines : GUIDELINE_SECTIONS;
 
-  const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
   const [guideLangMode, setGuideLangMode] = useState<'both' | 'en' | 'lo'>('both');
   const [openBriefId, setOpenBriefId] = useState<string | null>('reg-desk');
   const [mapModalOpen, setMapModalOpen] = useState(false);
@@ -60,20 +57,6 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
   const [newItemEn, setNewItemEn] = useState('');
   const [newItemLo, setNewItemLo] = useState('');
   const [busy, setBusy] = useState(false);
-
-  const totalItems = useMemo(
-    () => activeSections.reduce((acc, sec) => acc + sec.items.length, 0),
-    [activeSections],
-  );
-
-  const completedCount = useMemo(
-    () => Object.values(checkedIds).filter(Boolean).length,
-    [checkedIds],
-  );
-
-  const toggleItem = (id: string) => {
-    setCheckedIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
 
   const handleOpenDriveDocs = async () => {
     setDriveModalOpen(true);
@@ -223,7 +206,7 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
         </div>
       </div>
 
-      {/* Checklist Progress Bar */}
+      {/* Volunteer Guidelines Header */}
       <div className="rounded-2xl bg-white border border-slate-200 p-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -232,49 +215,25 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
             </h1>
             <p className="mt-1 text-sm text-slate-600">{copy.guidelines.subtitle}</p>
           </div>
-          <div className="flex items-center gap-3">
-            {isAdminOrLead && (
-              <button
-                type="button"
-                onClick={() => setEditMode((v) => !v)}
-                className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
-                  editMode
-                    ? 'border-orange-600 bg-orange-50 text-orange-800'
-                    : 'border-slate-300 bg-white text-[#0F2942]'
-                }`}
-              >
-                <Edit3 className="h-3.5 w-3.5" />
-                {editMode ? 'Done Editing' : 'Admin: Edit Checklist'}
-              </button>
-            )}
-            <div className="text-right">
-              <p className="text-xs text-slate-500">{copy.guidelines.progressLabel}</p>
-              <p className="font-mono-tabular text-base font-bold text-orange-700">
-                {completedCount}/{totalItems}
-              </p>
-            </div>
-            {completedCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setCheckedIds({})}
-                className="min-h-[38px] inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Reset
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-slate-100">
-          <div
-            className="h-full bg-orange-600 transition-all duration-200"
-            style={{
-              width: `${totalItems ? Math.round((completedCount / totalItems) * 100) : 0}%`,
-            }}
-          />
+          {isAdminOrLead && (
+            <button
+              type="button"
+              onClick={() => setEditMode((v) => !v)}
+              className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                editMode
+                  ? 'border-orange-600 bg-orange-50 text-orange-800'
+                  : 'border-slate-300 bg-white text-[#0F2942]'
+              }`}
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+              {editMode ? 'Done Editing' : 'Admin: Edit Guidelines'}
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Volunteer Help & Guidelines Chatbot */}
+      <SupportChatbot lang={lang} />
 
       {/* Structured Sections */}
       <div className="grid gap-6 lg:grid-cols-2">
@@ -294,59 +253,37 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
             </p>
 
             <div className="mt-4 divide-y divide-slate-100">
-              {section.items.map((item) => {
-                const checked = Boolean(checkedIds[item.id]);
-                return (
-                  <div
-                    key={item.id}
-                    className="py-3.5 flex items-start justify-between gap-2"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => toggleItem(item.id)}
-                      className="flex-1 flex items-start gap-3 text-left hover:bg-slate-50/70 rounded-lg px-2 -mx-2 py-1 transition-colors min-h-[44px]"
-                    >
-                      {checked ? (
-                        <CheckSquare className="h-5 w-5 text-orange-600 shrink-0 mt-0.5" />
-                      ) : (
-                        <Square className="h-5 w-5 text-slate-400 shrink-0 mt-0.5" />
-                      )}
-                      <div className="space-y-1">
-                        {(guideLangMode === 'both' || guideLangMode === 'en') && (
-                          <p
-                            className={`text-sm leading-relaxed ${
-                              checked ? 'line-through text-slate-400' : 'text-[#0F2942]'
-                            }`}
-                          >
-                            {item.en}
-                          </p>
-                        )}
-                        {(guideLangMode === 'both' || guideLangMode === 'lo') && (
-                          <p
-                            className={`text-xs leading-relaxed ${
-                              checked ? 'line-through text-slate-400' : 'text-slate-600'
-                            }`}
-                          >
-                            {item.lo}
-                          </p>
-                        )}
-                      </div>
-                    </button>
-
-                    {editMode && isAdminOrLead && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleDeleteChecklistItem(section.id, item.id)}
-                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-rose-700 hover:bg-rose-50 shrink-0"
-                        title="Remove checklist item"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+              {section.items.map((item) => (
+                <div
+                  key={item.id}
+                  className="py-3.5 flex items-start justify-between gap-2"
+                >
+                  <div className="flex-1 space-y-1">
+                    {(guideLangMode === 'both' || guideLangMode === 'en') && (
+                      <p className="text-sm leading-relaxed text-[#0F2942]">
+                        {item.en}
+                      </p>
+                    )}
+                    {(guideLangMode === 'both' || guideLangMode === 'lo') && (
+                      <p className="text-xs leading-relaxed text-slate-600">
+                        {item.lo}
+                      </p>
                     )}
                   </div>
-                );
-              })}
+
+                  {editMode && isAdminOrLead && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleDeleteChecklistItem(section.id, item.id)}
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-rose-700 hover:bg-rose-50 shrink-0"
+                      title="Remove guideline item"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              ))}
             </div>
 
             {editMode && isAdminOrLead && (
