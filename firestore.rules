@@ -1,0 +1,331 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3: Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'mailokhamsay@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // Pillar 2 & 5: Standalone Validation Blueprints (verbatim synced with firebase-blueprint.json)
+    function isValidShift(data, shiftId) {
+      return data.keys().hasAll([
+        'id',
+        'date',
+        'timeRange',
+        'startTime',
+        'period',
+        'category',
+        'activities',
+        'activitiesLo',
+        'leaders',
+        'minVolunteers',
+        'maxVolunteers',
+        'participants',
+        'activityIdeas',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'date',
+        'cohortYear',
+        'programCycle',
+        'timeRange',
+        'startTime',
+        'period',
+        'category',
+        'activities',
+        'activitiesLo',
+        'leaders',
+        'minVolunteers',
+        'maxVolunteers',
+        'participants',
+        'activityIdeas',
+        'status',
+        'notes',
+        'notesLo',
+        'roleLabel',
+        'roleLabelLo',
+        'deskType',
+        'isPrepWindow',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == shiftId &&
+      data.date is string && data.date.size() >= 8 && data.date.size() <= 32 &&
+      (!('cohortYear' in data) || (data.cohortYear is int && data.cohortYear >= 2020 && data.cohortYear <= 2100)) &&
+      (!('programCycle' in data) || (data.programCycle is string && data.programCycle.size() <= 64)) &&
+      data.timeRange is string && data.timeRange.size() >= 1 && data.timeRange.size() <= 64 &&
+      data.startTime is string && data.startTime.size() >= 1 && data.startTime.size() <= 16 &&
+      data.period in ['Morning', 'Afternoon', 'Evening'] &&
+      data.category in ['activity', 'registration', 'online'] &&
+      data.activities is list && data.activities.size() <= 25 &&
+      (data.activities.size() == 0 || data.activities[0] is string) &&
+      data.activitiesLo is string && data.activitiesLo.size() <= 500 &&
+      data.leaders is list && data.leaders.size() <= 20 &&
+      (data.leaders.size() == 0 || data.leaders[0] is string) &&
+      data.minVolunteers is int && data.minVolunteers >= 0 && data.minVolunteers <= 50 &&
+      data.maxVolunteers is int && data.maxVolunteers >= 1 && data.maxVolunteers <= 50 &&
+      data.participants is list && data.participants.size() <= 50 &&
+      (data.participants.size() == 0 || data.participants[0] is map) &&
+      data.activityIdeas is list && data.activityIdeas.size() <= 50 &&
+      (data.activityIdeas.size() == 0 || data.activityIdeas[0] is map) &&
+      data.status in ['Pending', 'Complete', 'Not show up'] &&
+      (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+      (!('notesLo' in data) || (data.notesLo is string && data.notesLo.size() <= 500)) &&
+      (!('roleLabel' in data) || (data.roleLabel is string && data.roleLabel.size() <= 120)) &&
+      (!('roleLabelLo' in data) || (data.roleLabelLo is string && data.roleLabelLo.size() <= 120)) &&
+      (!('deskType' in data) || (data.deskType is string && data.deskType.size() <= 64)) &&
+      (!('isPrepWindow' in data) || data.isPrepWindow is bool) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAppConfig(data, configId) {
+      return data.keys().hasAll(['type', 'updatedBy', 'updatedAt']) &&
+      data.keys().hasOnly([
+        'type',
+        'sections',
+        'leaders',
+        'hospitalContact',
+        'whatsappInviteUrl',
+        'hospitalMapUrl',
+        'googleMapsUrl',
+        'driveDocsUrl',
+        'registrationBriefs',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.type in ['guidelines', 'directory'] &&
+      data.type == configId &&
+      (!('sections' in data) || (data.sections is list && data.sections.size() <= 30 && (data.sections.size() == 0 || data.sections[0] is map))) &&
+      (!('leaders' in data) || (data.leaders is list && data.leaders.size() <= 40 && (data.leaders.size() == 0 || data.leaders[0] is map))) &&
+      (!('hospitalContact' in data) || data.hospitalContact is map) &&
+      (!('whatsappInviteUrl' in data) || (data.whatsappInviteUrl is string && data.whatsappInviteUrl.size() <= 500)) &&
+      (!('hospitalMapUrl' in data) || (data.hospitalMapUrl is string && data.hospitalMapUrl.size() <= 500)) &&
+      (!('googleMapsUrl' in data) || (data.googleMapsUrl is string && data.googleMapsUrl.size() <= 500)) &&
+      (!('driveDocsUrl' in data) || (data.driveDocsUrl is string && data.driveDocsUrl.size() <= 500)) &&
+      (!('registrationBriefs' in data) || (data.registrationBriefs is list && data.registrationBriefs.size() <= 20 && (data.registrationBriefs.size() == 0 || data.registrationBriefs[0] is map))) &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCertificateRecord(data, certId) {
+      return data.keys().hasAll([
+        'key',
+        'fullName',
+        'certificateType',
+        'periodLabel',
+        'verified',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'key',
+        'fullName',
+        'certificateType',
+        'periodLabel',
+        'verified',
+        'verifiedBy',
+        'verifiedAt',
+        'note',
+        'source',
+        'updatedAt'
+      ]) &&
+      isValidId(certId) &&
+      data.key is string && data.key.size() >= 1 && data.key.size() <= 128 &&
+      data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+      data.certificateType in ['volunteer', 'volunteer_leader', 'fundraising', 'donation'] &&
+      data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 80 &&
+      data.verified is bool &&
+      (!('verifiedBy' in data) || (data.verifiedBy is string && data.verifiedBy.size() <= 120)) &&
+      (!('verifiedAt' in data) || (data.verifiedAt is string && data.verifiedAt.size() <= 64)) &&
+      (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+      (!('source' in data) || data.source in ['shift', 'manual']) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'fullName',
+        'phone',
+        'languages',
+        'preferredRole',
+        'participationMode',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid',
+        'fullName',
+        'nickname',
+        'phone',
+        'email',
+        'languages',
+        'preferredRole',
+        'participationMode',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == userId &&
+      data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+      (!('nickname' in data) || (data.nickname is string && data.nickname.size() <= 80)) &&
+      data.phone is string && data.phone.size() <= 40 &&
+      (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+      data.languages in ['LA', 'EN', 'LA+EN'] &&
+      data.preferredRole in ['Volunteer Lead', 'Volunteer', 'Registration/Translation', 'Donation', 'Fundraising', 'Admin'] &&
+      data.participationMode in ['onsite', 'online', 'core_team'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAdminGrant(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+      data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+      isValidId(data.uid) &&
+      data.uid == adminUid &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+      data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128 &&
+      data.createdAt is timestamp;
+    }
+
+    // 1. Public Schedule Slots (PII-free)
+    match /shifts/{shiftId} {
+      allow get: if isValidId(shiftId);
+      allow list: if resource.data.status in ['Pending', 'Complete', 'Not show up'];
+      allow create: if isVerifiedUser() &&
+        isValidId(shiftId) &&
+        isValidShift(incoming(), shiftId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(shiftId) &&
+        isValidShift(incoming(), shiftId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().status != 'Complete' &&
+            existing().status != 'Not show up' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['participants', 'activityIdeas', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(shiftId) && isAdmin();
+    }
+
+    // 2. Public Program Configuration (guidelines & support directory singletons)
+    match /appConfig/{configId} {
+      allow get: if isValidId(configId) && configId in ['guidelines', 'directory'];
+      allow create, update: if isVerifiedUser() &&
+        isValidId(configId) &&
+        configId in ['guidelines', 'directory'] &&
+        isValidAppConfig(incoming(), configId) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if false;
+    }
+
+    // 3. Public Certificate Verification Registry (PII-free)
+    match /certificates/{certId} {
+      allow get: if isValidId(certId);
+      allow list: if resource.data.key is string;
+      allow create, update: if isVerifiedUser() &&
+        isValidId(certId) &&
+        isValidCertificateRecord(incoming(), certId) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(certId) && isAdmin();
+    }
+
+    // 4. Private Volunteer Profiles (Strict PII Isolation)
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().preferredRole != 'Admin' &&
+            incoming().preferredRole != 'Volunteer Lead'
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().preferredRole == existing().preferredRole &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName',
+              'nickname',
+              'phone',
+              'email',
+              'languages',
+              'participationMode',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(userId) && isAdmin();
+    }
+
+    // 5. Trusted Admin Registry
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isVerifiedUser() && isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(adminUid) &&
+        isValidAdminGrant(incoming(), adminUid) &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(adminUid) && isAdmin();
+    }
+  }
+}

@@ -1,0 +1,828 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+  type FieldValue,
+  type Timestamp,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isFirebaseReady,
+  OperationType,
+} from '../firebase.ts';
+import type {
+  ActivityIdea,
+  CertificateVerificationRecord,
+  ShiftParticipant,
+  ShiftSlot,
+  VolunteerUser,
+} from '../types/volunteer.ts';
+import type { GuidelineSection } from '../data/guidelinesData.ts';
+import type { SupportDirectoryState } from './apiService.ts';
+import { maskEmailAddress, maskPhoneNumber } from '../utils/shiftHelpers.ts';
+
+const ADMIN_EMAIL = 'mailokhamsay@gmail.com';
+
+let cachedCloudShifts: ShiftSlot[] = [];
+let hasSyncedCloudShifts = false;
+let cloudShiftsCount = 0;
+let cachedCloudGuidelines: GuidelineSection[] | null = null;
+let cachedCloudDirectory: SupportDirectoryState | null = null;
+let cachedCloudCertificates: CertificateVerificationRecord[] = [];
+let hasSyncedCloudCertificates = false;
+
+export function hasLiveCloudSchedule(): boolean {
+  return hasSyncedCloudShifts && cloudShiftsCount > 0;
+}
+
+export function getCachedCloudShifts(): ShiftSlot[] {
+  return cachedCloudShifts;
+}
+
+export function getCachedCloudGuidelines(): GuidelineSection[] | null {
+  return cachedCloudGuidelines;
+}
+
+export function getCachedCloudDirectory(): SupportDirectoryState | null {
+  return cachedCloudDirectory;
+}
+
+export function getCachedCloudCertificates(): CertificateVerificationRecord[] {
+  return cachedCloudCertificates;
+}
+
+export function hasLiveCloudCertificates(): boolean {
+  return hasSyncedCloudCertificates && cachedCloudCertificates.length > 0;
+}
+
+export function isFirebaseSignedIn(): boolean {
+  return Boolean(auth?.currentUser && auth.currentUser.emailVerified);
+}
+
+export function isFirebaseAdminUser(): boolean {
+  const user = auth?.currentUser;
+  if (!user || !user.emailVerified) return false;
+  return (user.email || '').toLowerCase() === ADMIN_EMAIL;
+}
+
+export function sanitizeFirestoreId(raw: string, fallbackPrefix = 'doc'): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 120);
+  return cleaned || `${fallbackPrefix}_${Date.now()}`;
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function sortShifts(shifts: ShiftSlot[]): ShiftSlot[] {
+  return [...shifts].sort((a, b) => {
+    const dateDiff = a.date.localeCompare(b.date);
+    if (dateDiff !== 0) return dateDiff;
+    const timeDiff = (a.startTime || '').localeCompare(b.startTime || '');
+    if (timeDiff !== 0) return timeDiff;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+function sanitizeParticipantsForPublicCloud(
+  participants: ShiftParticipant[],
+): ShiftParticipant[] {
+  return participants.slice(0, 50).map((p) => {
+    const maskedPhone = p.phone
+      ? p.phone.includes('*') || p.phone.includes('•')
+        ? p.phone
+        : maskPhoneNumber(p.phone, false)
+      : '';
+    const maskedEmail = p.email
+      ? p.email.includes('*')
+        ? p.email
+        : maskEmailAddress(p.email)
+      : undefined;
+    return stripUndefinedDeep({
+      ...p,
+      id: String(p.id || sanitizeFirestoreId(p.name || 'part', 'p')).slice(0, 128),
+      name: String(p.name || 'Volunteer').slice(0, 120),
+      nickname: p.nickname ? String(p.nickname).slice(0, 80) : undefined,
+      phone: maskedPhone.slice(0, 40),
+      email: maskedEmail ? maskedEmail.slice(0, 160) : undefined,
+      joinedAt: p.joinedAt || new Date().toISOString(),
+    });
+  });
+}
+
+function sanitizeIdeasForCloud(ideas: ActivityIdea[]): ActivityIdea[] {
+  return ideas.slice(0, 50).map((idea) =>
+    stripUndefinedDeep({
+      id: String(idea.id || `idea_${Date.now()}`).slice(0, 128),
+      text: String(idea.text || '').slice(0, 300),
+      authorName: String(idea.authorName || 'Volunteer').slice(0, 120),
+      createdAt: idea.createdAt || new Date().toISOString(),
+    }),
+  );
+}
+
+function buildShiftDocPayload(
+  shift: ShiftSlot,
+  existingCreatedAt?: Timestamp | FieldValue | null,
+): { docId: string; payload: Record<string, unknown> } {
+  const docId = sanitizeFirestoreId(shift.id, 'shift');
+  const minVol = Math.max(0, Math.min(50, Math.round(Number(shift.minVolunteers) || 0)));
+  const maxVol = Math.max(
+    1,
+    Math.min(50, Math.round(Number(shift.maxVolunteers) || Math.max(1, minVol))),
+  );
+  const status =
+    shift.status === 'Complete' || shift.status === 'Not show up'
+      ? shift.status
+      : 'Pending';
+  const period =
+    shift.period === 'Afternoon' || shift.period === 'Evening'
+      ? shift.period
+      : 'Morning';
+  const category =
+    shift.category === 'registration' || shift.category === 'online'
+      ? shift.category
+      : 'activity';
+
+  const payload: Record<string, unknown> = {
+    id: docId,
+    date: String(shift.date || '2027-01-10').slice(0, 32),
+    timeRange: String(shift.timeRange || '09:30 - 11:30').slice(0, 64),
+    startTime: String(shift.startTime || '09:30').slice(0, 16),
+    period,
+    category,
+    activities: (Array.isArray(shift.activities) ? shift.activities : [])
+      .slice(0, 25)
+      .map((a) => String(a).slice(0, 160)),
+    activitiesLo: String(shift.activitiesLo || '').slice(0, 500),
+    leaders: (Array.isArray(shift.leaders) ? shift.leaders : [])
+      .slice(0, 20)
+      .map((l) => String(l).slice(0, 120)),
+    minVolunteers: minVol,
+    maxVolunteers: maxVol,
+    participants: sanitizeParticipantsForPublicCloud(
+      Array.isArray(shift.participants) ? shift.participants : [],
+    ),
+    activityIdeas: sanitizeIdeasForCloud(
+      Array.isArray(shift.activityIdeas) ? shift.activityIdeas : [],
+    ),
+    status,
+    createdAt: existingCreatedAt || serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (
+    typeof shift.cohortYear === 'number' &&
+    Number.isInteger(shift.cohortYear) &&
+    shift.cohortYear >= 2020 &&
+    shift.cohortYear <= 2100
+  ) {
+    payload.cohortYear = shift.cohortYear;
+  }
+  if (shift.programCycle) {
+    payload.programCycle = String(shift.programCycle).slice(0, 64);
+  }
+  if (shift.notes) {
+    payload.notes = String(shift.notes).slice(0, 500);
+  }
+  if (shift.notesLo) {
+    payload.notesLo = String(shift.notesLo).slice(0, 500);
+  }
+  if (shift.roleLabel) {
+    payload.roleLabel = String(shift.roleLabel).slice(0, 120);
+  }
+  if (shift.roleLabelLo) {
+    payload.roleLabelLo = String(shift.roleLabelLo).slice(0, 120);
+  }
+  if (shift.deskType) {
+    payload.deskType = String(shift.deskType).slice(0, 64);
+  }
+  if (typeof shift.isPrepWindow === 'boolean') {
+    payload.isPrepWindow = shift.isPrepWindow;
+  }
+
+  return { docId, payload };
+}
+
+function docToShiftSlot(data: Record<string, unknown>, docId: string): ShiftSlot {
+  return {
+    id: typeof data.id === 'string' ? data.id : docId,
+    date: typeof data.date === 'string' ? data.date : '2027-01-10',
+    cohortYear: typeof data.cohortYear === 'number' ? data.cohortYear : undefined,
+    programCycle:
+      typeof data.programCycle === 'string' ? data.programCycle : undefined,
+    timeRange: typeof data.timeRange === 'string' ? data.timeRange : '09:30 - 11:30',
+    startTime: typeof data.startTime === 'string' ? data.startTime : '09:30',
+    period:
+      data.period === 'Afternoon' || data.period === 'Evening'
+        ? data.period
+        : 'Morning',
+    category:
+      data.category === 'registration' || data.category === 'online'
+        ? data.category
+        : 'activity',
+    activities: Array.isArray(data.activities)
+      ? data.activities.map((a) => String(a))
+      : [],
+    activitiesLo: typeof data.activitiesLo === 'string' ? data.activitiesLo : '',
+    leaders: Array.isArray(data.leaders) ? data.leaders.map((l) => String(l)) : [],
+    minVolunteers:
+      typeof data.minVolunteers === 'number' ? data.minVolunteers : 2,
+    maxVolunteers:
+      typeof data.maxVolunteers === 'number' ? data.maxVolunteers : 8,
+    participants: Array.isArray(data.participants)
+      ? (data.participants as ShiftParticipant[])
+      : [],
+    activityIdeas: Array.isArray(data.activityIdeas)
+      ? (data.activityIdeas as ActivityIdea[])
+      : [],
+    status:
+      data.status === 'Complete' || data.status === 'Not show up'
+        ? data.status
+        : 'Pending',
+    notes: typeof data.notes === 'string' ? data.notes : undefined,
+    notesLo: typeof data.notesLo === 'string' ? data.notesLo : undefined,
+    roleLabel: typeof data.roleLabel === 'string' ? data.roleLabel : undefined,
+    roleLabelLo:
+      typeof data.roleLabelLo === 'string' ? data.roleLabelLo : undefined,
+    deskType:
+      typeof data.deskType === 'string'
+        ? (data.deskType as ShiftSlot['deskType'])
+        : undefined,
+    isPrepWindow:
+      typeof data.isPrepWindow === 'boolean' ? data.isPrepWindow : undefined,
+  };
+}
+
+function docToCertificateRecord(
+  data: Record<string, unknown>,
+): CertificateVerificationRecord {
+  return {
+    key: String(data.key || ''),
+    fullName: String(data.fullName || ''),
+    certificateType:
+      data.certificateType === 'volunteer_leader' ||
+      data.certificateType === 'fundraising' ||
+      data.certificateType === 'donation'
+        ? data.certificateType
+        : 'volunteer',
+    periodLabel: String(data.periodLabel || 'January 2027'),
+    verified: Boolean(data.verified),
+    verifiedBy:
+      typeof data.verifiedBy === 'string' ? data.verifiedBy : undefined,
+    verifiedAt:
+      typeof data.verifiedAt === 'string' ? data.verifiedAt : undefined,
+    note: typeof data.note === 'string' ? data.note : undefined,
+    source: data.source === 'manual' ? 'manual' : 'shift',
+  };
+}
+
+export interface LiveCloudCallbacks {
+  onShiftsChange: (shifts: ShiftSlot[], hasCloudData: boolean) => void;
+  onGuidelinesChange: (sections: GuidelineSection[]) => void;
+  onDirectoryChange: (directory: SupportDirectoryState) => void;
+  onCertificatesChange: (records: CertificateVerificationRecord[]) => void;
+}
+
+export function subscribeLiveCloudState(
+  callbacks: LiveCloudCallbacks,
+): () => void {
+  if (!isFirebaseReady() || !db) {
+    return () => {};
+  }
+
+  const shiftsQuery = query(collection(db, 'shifts'), limit(250));
+  const unsubShifts = onSnapshot(
+    shiftsQuery,
+    (snapshot) => {
+      const list = sortShifts(
+        snapshot.docs.map((d) =>
+          docToShiftSlot(d.data() as Record<string, unknown>, d.id),
+        ),
+      );
+      hasSyncedCloudShifts = true;
+      cloudShiftsCount = list.length;
+      cachedCloudShifts = list;
+      callbacks.onShiftsChange(list, list.length > 0);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'shifts');
+      } catch {
+        // Logged via handleFirestoreError
+      }
+    },
+  );
+
+  const unsubGuidelines = onSnapshot(
+    doc(db, 'appConfig', 'guidelines'),
+    (snap) => {
+      if (snap.exists()) {
+        const data = snap.data() as { sections?: GuidelineSection[] };
+        if (Array.isArray(data.sections) && data.sections.length > 0) {
+          cachedCloudGuidelines = data.sections;
+          callbacks.onGuidelinesChange(data.sections);
+        }
+      }
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, 'appConfig/guidelines');
+      } catch {
+        // Logged via handleFirestoreError
+      }
+    },
+  );
+
+  const unsubDirectory = onSnapshot(
+    doc(db, 'appConfig', 'directory'),
+    (snap) => {
+      if (snap.exists()) {
+        const data = snap.data() as Record<string, unknown>;
+        if (Array.isArray(data.leaders) && data.hospitalContact) {
+          const dir: SupportDirectoryState = {
+            leaders: data.leaders as SupportDirectoryState['leaders'],
+            hospitalContact:
+              data.hospitalContact as SupportDirectoryState['hospitalContact'],
+            whatsappInviteUrl:
+              typeof data.whatsappInviteUrl === 'string'
+                ? data.whatsappInviteUrl
+                : '',
+            hospitalMapUrl:
+              typeof data.hospitalMapUrl === 'string'
+                ? data.hospitalMapUrl
+                : undefined,
+            googleMapsUrl:
+              typeof data.googleMapsUrl === 'string'
+                ? data.googleMapsUrl
+                : undefined,
+            driveDocsUrl:
+              typeof data.driveDocsUrl === 'string'
+                ? data.driveDocsUrl
+                : undefined,
+            registrationBriefs: Array.isArray(data.registrationBriefs)
+              ? (data.registrationBriefs as SupportDirectoryState['registrationBriefs'])
+              : undefined,
+          };
+          cachedCloudDirectory = dir;
+          callbacks.onDirectoryChange(dir);
+        }
+      }
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, 'appConfig/directory');
+      } catch {
+        // Logged via handleFirestoreError
+      }
+    },
+  );
+
+  const certsQuery = query(collection(db, 'certificates'), limit(250));
+  const unsubCerts = onSnapshot(
+    certsQuery,
+    (snapshot) => {
+      const list = snapshot.docs.map((d) =>
+        docToCertificateRecord(d.data() as Record<string, unknown>),
+      );
+      hasSyncedCloudCertificates = true;
+      cachedCloudCertificates = list;
+      callbacks.onCertificatesChange(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'certificates');
+      } catch {
+        // Logged via handleFirestoreError
+      }
+    },
+  );
+
+  return () => {
+    unsubShifts();
+    unsubGuidelines();
+    unsubDirectory();
+    unsubCerts();
+  };
+}
+
+export async function fetchLiveCloudSnapshot(): Promise<{
+  shifts: ShiftSlot[];
+  hasCloudShifts: boolean;
+  guidelines?: GuidelineSection[];
+  directory?: SupportDirectoryState;
+  certificateRecords?: CertificateVerificationRecord[];
+} | null> {
+  if (!isFirebaseReady() || !db) return null;
+
+  try {
+    const [shiftsSnap, guidelinesSnap, directorySnap, certsSnap] =
+      await Promise.all([
+        getDocs(query(collection(db, 'shifts'), limit(250))),
+        getDoc(doc(db, 'appConfig', 'guidelines')),
+        getDoc(doc(db, 'appConfig', 'directory')),
+        getDocs(query(collection(db, 'certificates'), limit(250))),
+      ]);
+
+    const shifts = sortShifts(
+      shiftsSnap.docs.map((d) =>
+        docToShiftSlot(d.data() as Record<string, unknown>, d.id),
+      ),
+    );
+    hasSyncedCloudShifts = true;
+    cloudShiftsCount = shifts.length;
+    cachedCloudShifts = shifts;
+
+    let guidelines: GuidelineSection[] | undefined;
+    if (guidelinesSnap.exists()) {
+      const data = guidelinesSnap.data() as { sections?: GuidelineSection[] };
+      if (Array.isArray(data.sections) && data.sections.length > 0) {
+        guidelines = data.sections;
+        cachedCloudGuidelines = guidelines;
+      }
+    }
+
+    let directory: SupportDirectoryState | undefined;
+    if (directorySnap.exists()) {
+      const data = directorySnap.data() as Record<string, unknown>;
+      if (Array.isArray(data.leaders) && data.hospitalContact) {
+        directory = {
+          leaders: data.leaders as SupportDirectoryState['leaders'],
+          hospitalContact:
+            data.hospitalContact as SupportDirectoryState['hospitalContact'],
+          whatsappInviteUrl:
+            typeof data.whatsappInviteUrl === 'string'
+              ? data.whatsappInviteUrl
+              : '',
+          hospitalMapUrl:
+            typeof data.hospitalMapUrl === 'string'
+              ? data.hospitalMapUrl
+              : undefined,
+          googleMapsUrl:
+            typeof data.googleMapsUrl === 'string'
+              ? data.googleMapsUrl
+              : undefined,
+          driveDocsUrl:
+            typeof data.driveDocsUrl === 'string'
+              ? data.driveDocsUrl
+              : undefined,
+          registrationBriefs: Array.isArray(data.registrationBriefs)
+            ? (data.registrationBriefs as SupportDirectoryState['registrationBriefs'])
+            : undefined,
+        };
+        cachedCloudDirectory = directory;
+      }
+    }
+
+    const certificateRecords = certsSnap.docs.map((d) =>
+      docToCertificateRecord(d.data() as Record<string, unknown>),
+    );
+    hasSyncedCloudCertificates = true;
+    cachedCloudCertificates = certificateRecords;
+
+    return {
+      shifts,
+      hasCloudShifts: shifts.length > 0,
+      guidelines,
+      directory,
+      certificateRecords:
+        certificateRecords.length > 0 ? certificateRecords : undefined,
+    };
+  } catch (error) {
+    try {
+      handleFirestoreError(error, OperationType.LIST, 'shifts');
+    } catch {
+      return null;
+    }
+  }
+}
+
+export async function upsertCloudShift(
+  shift: ShiftSlot,
+  baselineShiftsToSeedIfEmpty?: ShiftSlot[],
+): Promise<boolean> {
+  if (!isFirebaseReady() || !db || !isFirebaseSignedIn()) return false;
+
+  const docId = sanitizeFirestoreId(shift.id, 'shift');
+  const shiftRef = doc(db, 'shifts', docId);
+
+  try {
+    // If cloud schedule is empty and an Admin is making the first shift edit/add,
+    // publish the full schedule + this shift together so all public users stay in sync.
+    if (
+      cloudShiftsCount === 0 &&
+      isFirebaseAdminUser() &&
+      baselineShiftsToSeedIfEmpty &&
+      baselineShiftsToSeedIfEmpty.length > 0
+    ) {
+      const merged = new Map<string, ShiftSlot>();
+      for (const item of baselineShiftsToSeedIfEmpty) {
+        merged.set(sanitizeFirestoreId(item.id, 'shift'), item);
+      }
+      merged.set(docId, shift);
+      await publishShiftsBatchToCloud(Array.from(merged.values()));
+      return true;
+    }
+
+    const existingSnap = await getDoc(shiftRef);
+    const existingData = existingSnap.exists()
+      ? (existingSnap.data() as Record<string, unknown>)
+      : null;
+
+    if (existingData && !isFirebaseAdminUser()) {
+      // Tier 2 (Volunteer): targeted update of participants & activityIdeas only
+      await updateDoc(shiftRef, {
+        participants: sanitizeParticipantsForPublicCloud(
+          Array.isArray(shift.participants) ? shift.participants : [],
+        ),
+        activityIdeas: sanitizeIdeasForCloud(
+          Array.isArray(shift.activityIdeas) ? shift.activityIdeas : [],
+        ),
+        updatedAt: serverTimestamp(),
+      });
+      return true;
+    }
+
+    if (!isFirebaseAdminUser()) {
+      return false;
+    }
+
+    const { payload } = buildShiftDocPayload(
+      shift,
+      (existingData?.createdAt as Timestamp | undefined) ?? null,
+    );
+    await setDoc(shiftRef, payload);
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `shifts/${docId}`);
+  }
+}
+
+export async function publishShiftsBatchToCloud(
+  shifts: ShiftSlot[],
+): Promise<boolean> {
+  if (!isFirebaseReady() || !db || !isFirebaseAdminUser()) return false;
+
+  try {
+    const existingSnap = await getDocs(query(collection(db, 'shifts'), limit(250)));
+    const existingCreatedMap = new Map<string, Timestamp>();
+    existingSnap.docs.forEach((d) => {
+      const createdAt = (d.data() as Record<string, unknown>).createdAt as
+        | Timestamp
+        | undefined;
+      if (createdAt) existingCreatedMap.set(d.id, createdAt);
+    });
+
+    const chunkSize = 400;
+    for (let i = 0; i < shifts.length; i += chunkSize) {
+      const chunk = shifts.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+      for (const s of chunk) {
+        const docId = sanitizeFirestoreId(s.id, 'shift');
+        const { payload } = buildShiftDocPayload(
+          s,
+          existingCreatedMap.get(docId) ?? null,
+        );
+        batch.set(doc(db, 'shifts', docId), payload);
+      }
+      await batch.commit();
+    }
+    cloudShiftsCount = Math.max(cloudShiftsCount, shifts.length);
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'shifts');
+  }
+}
+
+export async function deleteCloudShift(shiftId: string): Promise<boolean> {
+  if (!isFirebaseReady() || !db || !isFirebaseAdminUser()) return false;
+  const docId = sanitizeFirestoreId(shiftId, 'shift');
+  try {
+    await deleteDoc(doc(db, 'shifts', docId));
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `shifts/${docId}`);
+  }
+}
+
+export async function deleteCloudShiftsBatch(
+  shiftIds: string[],
+): Promise<boolean> {
+  if (!isFirebaseReady() || !db || !isFirebaseAdminUser() || shiftIds.length === 0) {
+    return false;
+  }
+  try {
+    const batch = writeBatch(db);
+    for (const rawId of shiftIds) {
+      const docId = sanitizeFirestoreId(rawId, 'shift');
+      batch.delete(doc(db, 'shifts', docId));
+    }
+    await batch.commit();
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'shifts');
+  }
+}
+
+export async function saveCloudGuidelines(
+  sections: GuidelineSection[],
+): Promise<boolean> {
+  if (!isFirebaseReady() || !db || !isFirebaseAdminUser()) return false;
+  try {
+    await setDoc(doc(db, 'appConfig', 'guidelines'), {
+      type: 'guidelines',
+      sections: stripUndefinedDeep(sections.slice(0, 30)),
+      updatedBy: String(auth?.currentUser?.email || 'Admin').slice(0, 128),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'appConfig/guidelines');
+  }
+}
+
+export async function saveCloudDirectory(
+  directory: SupportDirectoryState,
+): Promise<boolean> {
+  if (!isFirebaseReady() || !db || !isFirebaseAdminUser()) return false;
+  try {
+    const payload: Record<string, unknown> = {
+      type: 'directory',
+      leaders: stripUndefinedDeep((directory.leaders || []).slice(0, 40)),
+      hospitalContact: stripUndefinedDeep(directory.hospitalContact),
+      whatsappInviteUrl: String(directory.whatsappInviteUrl || '').slice(0, 500),
+      updatedBy: String(auth?.currentUser?.email || 'Admin').slice(0, 128),
+      updatedAt: serverTimestamp(),
+    };
+    if (directory.hospitalMapUrl) {
+      payload.hospitalMapUrl = String(directory.hospitalMapUrl).slice(0, 500);
+    }
+    if (directory.googleMapsUrl) {
+      payload.googleMapsUrl = String(directory.googleMapsUrl).slice(0, 500);
+    }
+    if (directory.driveDocsUrl) {
+      payload.driveDocsUrl = String(directory.driveDocsUrl).slice(0, 500);
+    }
+    if (Array.isArray(directory.registrationBriefs)) {
+      payload.registrationBriefs = stripUndefinedDeep(
+        directory.registrationBriefs.slice(0, 20),
+      );
+    }
+    await setDoc(doc(db, 'appConfig', 'directory'), payload);
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'appConfig/directory');
+  }
+}
+
+export async function saveCloudCertificateRecord(
+  record: CertificateVerificationRecord,
+): Promise<boolean> {
+  if (!isFirebaseReady() || !db || !isFirebaseAdminUser()) return false;
+  const certId = sanitizeFirestoreId(record.key || record.fullName, 'cert');
+  try {
+    const payload: Record<string, unknown> = {
+      key: String(record.key).slice(0, 128),
+      fullName: String(record.fullName).slice(0, 120),
+      certificateType: record.certificateType,
+      periodLabel: String(record.periodLabel || 'January 2027').slice(0, 80),
+      verified: Boolean(record.verified),
+      source: record.source === 'manual' ? 'manual' : 'shift',
+      updatedAt: serverTimestamp(),
+    };
+    if (record.verifiedBy) {
+      payload.verifiedBy = String(record.verifiedBy).slice(0, 120);
+    }
+    if (record.verifiedAt) {
+      payload.verifiedAt = String(record.verifiedAt).slice(0, 64);
+    }
+    if (record.note) {
+      payload.note = String(record.note).slice(0, 300);
+    }
+    await setDoc(doc(db, 'certificates', certId), payload);
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `certificates/${certId}`);
+  }
+}
+
+export async function syncVolunteerProfileToCloud(
+  user: VolunteerUser,
+): Promise<boolean> {
+  if (!isFirebaseReady() || !db || !isFirebaseSignedIn() || !auth?.currentUser) {
+    return false;
+  }
+  const uid = auth.currentUser.uid;
+  const userRef = doc(db, 'users', uid);
+  try {
+    const existingSnap = await getDoc(userRef);
+    const isAdmin = isFirebaseAdminUser();
+    const safeRole =
+      !isAdmin &&
+      (user.preferredRole === 'Admin' || user.preferredRole === 'Volunteer Lead')
+        ? 'Volunteer'
+        : user.preferredRole;
+    const mode =
+      user.participationMode === 'online' ||
+      user.participationMode === 'core_team'
+        ? user.participationMode
+        : 'onsite';
+
+    if (existingSnap.exists()) {
+      const existingRole = (existingSnap.data() as Record<string, unknown>)
+        .preferredRole;
+      const updatePayload: Record<string, unknown> = {
+        fullName: String(user.fullName || auth.currentUser.displayName || 'Volunteer').slice(0, 120),
+        phone: String(user.phone || '').slice(0, 40),
+        languages: user.languages || 'LA+EN',
+        participationMode: mode,
+        updatedAt: serverTimestamp(),
+      };
+      if (user.nickname) {
+        updatePayload.nickname = String(user.nickname).slice(0, 80);
+      }
+      if (user.email || auth.currentUser.email) {
+        updatePayload.email = String(
+          user.email || auth.currentUser.email || '',
+        ).slice(0, 160);
+      }
+      if (isAdmin && safeRole !== existingRole) {
+        updatePayload.preferredRole = safeRole;
+      }
+      await updateDoc(userRef, updatePayload);
+      return true;
+    }
+
+    const createPayload: Record<string, unknown> = {
+      uid,
+      fullName: String(user.fullName || auth.currentUser.displayName || 'Volunteer').slice(0, 120),
+      phone: String(user.phone || '').slice(0, 40),
+      languages: user.languages || 'LA+EN',
+      preferredRole: safeRole,
+      participationMode: mode,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (user.nickname) {
+      createPayload.nickname = String(user.nickname).slice(0, 80);
+    }
+    if (user.email || auth.currentUser.email) {
+      createPayload.email = String(
+        user.email || auth.currentUser.email || '',
+      ).slice(0, 160);
+    }
+    await setDoc(userRef, createPayload);
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+  }
+}
+
+export async function publishAllStateToCloud(params: {
+  shifts: ShiftSlot[];
+  guidelines?: GuidelineSection[];
+  directory?: SupportDirectoryState;
+  certificateRecords?: CertificateVerificationRecord[];
+}): Promise<boolean> {
+  if (!isFirebaseReady() || !db || !isFirebaseAdminUser()) return false;
+  await publishShiftsBatchToCloud(params.shifts);
+  if (params.guidelines && params.guidelines.length > 0) {
+    await saveCloudGuidelines(params.guidelines);
+  }
+  if (params.directory) {
+    await saveCloudDirectory(params.directory);
+  }
+  if (params.certificateRecords && params.certificateRecords.length > 0) {
+    for (const rec of params.certificateRecords) {
+      await saveCloudCertificateRecord(rec);
+    }
+  }
+  return true;
+}

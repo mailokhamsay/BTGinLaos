@@ -1,0 +1,351 @@
+{
+  "entities": {
+    "ShiftSlot": {
+      "title": "ShiftSlot",
+      "description": "A public volunteer schedule shift, online shift, or registration desk slot at Mahosot Hospital (PII-free public roster).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32
+        },
+        "cohortYear": {
+          "type": "number"
+        },
+        "programCycle": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "timeRange": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "startTime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "period": {
+          "type": "string",
+          "enum": ["Morning", "Afternoon", "Evening"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["activity", "registration", "online"]
+        },
+        "activities": {
+          "type": "array",
+          "description": "Bounded list (max 25) of activity labels."
+        },
+        "activitiesLo": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "leaders": {
+          "type": "array",
+          "description": "Bounded list (max 20) of leader display names."
+        },
+        "minVolunteers": {
+          "type": "number"
+        },
+        "maxVolunteers": {
+          "type": "number"
+        },
+        "participants": {
+          "type": "array",
+          "description": "Bounded list (max 50) of sanitized volunteer shift participants (masked contact info only, no raw PII)."
+        },
+        "activityIdeas": {
+          "type": "array",
+          "description": "Bounded list (max 50) of activity idea objects."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Complete", "Not show up"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "notesLo": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "roleLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "roleLabelLo": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "deskType": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "isPrepWindow": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "date",
+        "timeRange",
+        "startTime",
+        "period",
+        "category",
+        "activities",
+        "activitiesLo",
+        "leaders",
+        "minVolunteers",
+        "maxVolunteers",
+        "participants",
+        "activityIdeas",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Public hospital program configuration singletons (guidelines or support directory).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["guidelines", "directory"]
+        },
+        "sections": {
+          "type": "array",
+          "description": "Bounded list (max 30) of bilingual guideline sections."
+        },
+        "leaders": {
+          "type": "array",
+          "description": "Bounded list (max 40) of public coordinator directory entries."
+        },
+        "hospitalContact": {
+          "type": "object"
+        },
+        "whatsappInviteUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "hospitalMapUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "googleMapsUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "driveDocsUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "registrationBriefs": {
+          "type": "array",
+          "description": "Bounded list (max 20) of registration day task briefs."
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["type", "updatedBy", "updatedAt"]
+    },
+    "CertificateRecord": {
+      "title": "CertificateRecord",
+      "description": "Admin-approved volunteer certificate verification record (PII-free public certificate status).",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "certificateType": {
+          "type": "string",
+          "enum": ["volunteer", "volunteer_leader", "fundraising", "donation"]
+        },
+        "periodLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "verified": {
+          "type": "boolean"
+        },
+        "verifiedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "verifiedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "source": {
+          "type": "string",
+          "enum": ["shift", "manual"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "key",
+        "fullName",
+        "certificateType",
+        "periodLabel",
+        "verified",
+        "updatedAt"
+      ]
+    },
+    "VolunteerProfile": {
+      "title": "VolunteerProfile",
+      "description": "Private volunteer account profile containing PII, strictly readable/writable only by the owner or verified Admins.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "nickname": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "languages": {
+          "type": "string",
+          "enum": ["LA", "EN", "LA+EN"]
+        },
+        "preferredRole": {
+          "type": "string",
+          "enum": [
+            "Volunteer Lead",
+            "Volunteer",
+            "Registration/Translation",
+            "Donation",
+            "Fundraising",
+            "Admin"
+          ]
+        },
+        "participationMode": {
+          "type": "string",
+          "enum": ["onsite", "online", "core_team"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "fullName",
+        "phone",
+        "languages",
+        "preferredRole",
+        "participationMode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Trusted admin role assignment document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/shifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/ShiftSlot" },
+      "description": "Publicly readable, live-synced volunteer shift schedule and registration desk slots."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Publicly readable program guidelines and support directory singletons (guidelines, directory)."
+    },
+    "/certificates/{certId}": {
+      "schema": { "$ref": "#/entities/CertificateRecord" },
+      "description": "Publicly readable, admin-approved Thank You Certificate verification statuses."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/VolunteerProfile" },
+      "description": "Private volunteer profiles with PII restricted to the account owner and admins."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Admin RBAC registry documents."
+    }
+  }
+}

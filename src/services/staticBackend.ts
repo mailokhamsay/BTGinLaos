@@ -852,6 +852,88 @@ function getNotificationsForViewer(
 }
 
 export const staticBackend = {
+  hydrateFromCloud(payload: {
+    shifts?: ShiftSlot[];
+    guidelines?: GuidelineSection[];
+    directory?: StaticSupportDirectoryState;
+    certificateRecords?: CertificateVerificationRecord[];
+  }): void {
+    const store = loadStore();
+    let changed = false;
+    if (payload.shifts && payload.shifts.length > 0) {
+      store.schedule = structuredClone(payload.shifts);
+      changed = true;
+    }
+    if (payload.guidelines && payload.guidelines.length > 0) {
+      store.guidelines = structuredClone(payload.guidelines);
+      changed = true;
+    }
+    if (payload.directory) {
+      store.directory = {
+        ...store.directory,
+        ...structuredClone(payload.directory),
+      };
+      changed = true;
+    }
+    if (payload.certificateRecords && payload.certificateRecords.length > 0) {
+      store.certificateApprovals = structuredClone(payload.certificateRecords);
+      changed = true;
+    }
+    if (changed) {
+      saveStore(store);
+    }
+  },
+
+  signInWithGoogleUser(googleUser: {
+    uid: string;
+    email?: string | null;
+    displayName?: string | null;
+    emailVerified?: boolean;
+  }): { token: string; user: VolunteerUser } {
+    const store = loadStore();
+    const cleanEmail = (googleUser.email || '').trim().toLowerCase();
+    const isAdminEmail =
+      Boolean(googleUser.emailVerified) && cleanEmail === ADMIN_EMAIL;
+
+    let existing = store.users.find(
+      (u) =>
+        u.id === googleUser.uid ||
+        (cleanEmail && (u.email || '').trim().toLowerCase() === cleanEmail),
+    );
+
+    const nowIso = new Date().toISOString();
+    if (!existing) {
+      existing = {
+        id: googleUser.uid,
+        fullName:
+          (googleUser.displayName || '').trim() ||
+          (cleanEmail ? cleanEmail.split('@')[0] : 'Volunteer'),
+        phone: isAdminEmail ? '020 5555 0000' : '',
+        email: cleanEmail || undefined,
+        languages: 'LA+EN',
+        preferredRole: isAdminEmail ? 'Admin' : 'Volunteer',
+        participationMode: 'onsite',
+        isMainAdmin: isAdminEmail || undefined,
+        createdAt: nowIso,
+        lastLoginAt: nowIso,
+        passwordHash: '',
+      };
+      store.users.push(existing);
+    } else {
+      existing.lastLoginAt = nowIso;
+      if (cleanEmail && !existing.email) existing.email = cleanEmail;
+      if (isAdminEmail) {
+        existing.preferredRole = 'Admin';
+        existing.isMainAdmin = true;
+      }
+    }
+
+    saveStore(store);
+    const token = `static:${existing.id}`;
+    saveStaticSessionToken(token);
+    return { token, user: sanitizeUser(existing) };
+  },
+
   getLeadStatus() {
     return {
       leadCodeConfigured: true,

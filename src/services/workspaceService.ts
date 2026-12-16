@@ -1,34 +1,16 @@
-import { initializeApp, getApps, type FirebaseOptions } from 'firebase/app';
 import {
-  getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   User,
 } from 'firebase/auth';
+import { auth } from '../firebase.ts';
 import { DriveFileItem, ShiftSlot } from '../types/volunteer.ts';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
   'https://www.googleapis.com/auth/drive.readonly',
 ];
-
-const configModules = import.meta.glob<{ default?: FirebaseOptions }>(
-  '/firebase-applet-config.json',
-  { eager: true },
-);
-const firebaseConfig =
-  configModules['/firebase-applet-config.json']?.default || null;
-
-let auth: ReturnType<typeof getAuth> | null = null;
-try {
-  if (firebaseConfig && firebaseConfig.apiKey && firebaseConfig.projectId) {
-    const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
-    auth = getAuth(app);
-  }
-} catch (err) {
-  console.warn('Firebase workspace auth disabled on this host:', err);
-}
 
 export function isWorkspaceAuthEnabled(): boolean {
   return Boolean(auth);

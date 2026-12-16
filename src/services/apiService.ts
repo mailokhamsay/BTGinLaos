@@ -19,6 +19,21 @@ import {
 } from '../types/volunteer.ts';
 import { type GuidelineSection, type TaskBrief } from '../data/guidelinesData.ts';
 import { staticBackend } from './staticBackend.ts';
+import { auth } from '../firebase.ts';
+import {
+  deleteCloudShift,
+  deleteCloudShiftsBatch,
+  fetchLiveCloudSnapshot,
+  getCachedCloudShifts,
+  hasLiveCloudSchedule,
+  publishAllStateToCloud,
+  publishShiftsBatchToCloud,
+  saveCloudCertificateRecord,
+  saveCloudDirectory,
+  saveCloudGuidelines,
+  syncVolunteerProfileToCloud,
+  upsertCloudShift,
+} from './firestoreSyncService.ts';
 
 /**
  * ============================================================================
@@ -297,25 +312,41 @@ export const apiService = {
   },
 
   async exchangeGoogleSession(
-    googleAccessToken: string,
+    googleAccessToken?: string,
   ): Promise<{ token: string; user: VolunteerUser }> {
-    const res = await tryBackendJson<{ token: string; user: VolunteerUser }>(
-      '/api/auth/google-session',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ googleAccessToken }),
-      },
-      'Google session exchange failed',
-    );
-    if (res.kind === 'no_backend') {
+    if (googleAccessToken) {
+      const res = await tryBackendJson<{ token: string; user: VolunteerUser }>(
+        '/api/auth/google-session',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ googleAccessToken }),
+        },
+        'Google session exchange failed',
+      );
+      if (res.kind === 'ok') {
+        setMemorySessionToken(res.data.token);
+        void syncVolunteerProfileToCloud(res.data.user).catch(() => undefined);
+        return res.data;
+      }
+    }
+
+    const fbUser = auth?.currentUser;
+    if (!fbUser) {
       throw new Error(
-        'Google Sign-In requires the live backend server. Please register or log in with your phone number & password.',
+        'Please complete Google Sign-In to connect your live account.',
       );
     }
-    setMemorySessionToken(res.data.token);
-    return res.data;
+    const localSession = staticBackend.signInWithGoogleUser({
+      uid: fbUser.uid,
+      email: fbUser.email,
+      displayName: fbUser.displayName,
+      emailVerified: fbUser.emailVerified,
+    });
+    setMemorySessionToken(localSession.token);
+    void syncVolunteerProfileToCloud(localSession.user).catch(() => undefined);
+    return localSession;
   },
 
   async claimLeadCode(
@@ -342,21 +373,49 @@ export const apiService = {
     appsScriptConnected?: boolean;
     appsScriptRowCount?: number;
   }> {
-    const res = await tryBackendJson<{
-      shifts: ShiftSlot[];
-      directory?: SupportDirectoryState;
-      guidelines?: GuidelineSection[];
-      certificateRecords?: CertificateVerificationRecord[];
-    }>(
-      '/api/schedule',
-      { headers: authHeaders() },
-      'Failed to load schedule',
-    );
+    const [res, cloudSnap] = await Promise.all([
+      tryBackendJson<{
+        shifts: ShiftSlot[];
+        directory?: SupportDirectoryState;
+        guidelines?: GuidelineSection[];
+        certificateRecords?: CertificateVerificationRecord[];
+      }>(
+        '/api/schedule',
+        { headers: authHeaders() },
+        'Failed to load schedule',
+      ),
+      fetchLiveCloudSnapshot().catch(() => null),
+    ]);
 
-    const data =
+    if (cloudSnap) {
+      staticBackend.hydrateFromCloud({
+        shifts: cloudSnap.hasCloudShifts ? cloudSnap.shifts : undefined,
+        guidelines: cloudSnap.guidelines,
+        directory: cloudSnap.directory,
+        certificateRecords: cloudSnap.certificateRecords,
+      });
+    }
+
+    const fallbackData =
       res.kind === 'ok'
         ? res.data
         : staticBackend.getSchedule(memorySessionToken);
+
+    const shifts = cloudSnap?.hasCloudShifts
+      ? cloudSnap.shifts
+      : (fallbackData.shifts as ShiftSlot[]);
+    const directory =
+      cloudSnap?.directory ||
+      (fallbackData.directory as SupportDirectoryState | undefined);
+    const guidelines =
+      cloudSnap?.guidelines ||
+      (fallbackData.guidelines as GuidelineSection[] | undefined);
+    const certificateRecords =
+      cloudSnap?.certificateRecords && cloudSnap.certificateRecords.length > 0
+        ? cloudSnap.certificateRecords
+        : (fallbackData.certificateRecords as
+            | CertificateVerificationRecord[]
+            | undefined);
 
     let appsScriptConnected = false;
     let appsScriptRowCount = 0;
@@ -381,15 +440,22 @@ export const apiService = {
     }
 
     return {
-      shifts: data.shifts as ShiftSlot[],
-      directory: data.directory as SupportDirectoryState | undefined,
-      guidelines: data.guidelines as GuidelineSection[] | undefined,
-      certificateRecords: data.certificateRecords as
-        | CertificateVerificationRecord[]
-        | undefined,
+      shifts,
+      directory,
+      guidelines,
+      certificateRecords,
       appsScriptConnected,
       appsScriptRowCount,
     };
+  },
+
+  async publishLiveCloudData(params: {
+    shifts: ShiftSlot[];
+    guidelines?: GuidelineSection[];
+    directory?: SupportDirectoryState;
+    certificateRecords?: CertificateVerificationRecord[];
+  }): Promise<boolean> {
+    return publishAllStateToCloud(params);
   },
 
   async checkDuplicateVolunteer(input: {
@@ -676,6 +742,12 @@ export const apiService = {
         ? res.data
         : staticBackend.bookShift(shift.id, options, memorySessionToken);
 
+    const updatedShift = data.shift as ShiftSlot;
+    await upsertCloudShift(
+      updatedShift,
+      hasLiveCloudSchedule() ? undefined : staticBackend.getSchedule(memorySessionToken).shifts,
+    ).catch(() => undefined);
+
     if (appsScriptUrl) {
       await callAppsScriptPost(appsScriptUrl, {
         action: 'bookShift',
@@ -694,7 +766,7 @@ export const apiService = {
     }
 
     return {
-      shift: data.shift as ShiftSlot,
+      shift: updatedShift,
       pendingAdminApproval: Boolean(data.pendingAdminApproval),
     };
   },
@@ -725,14 +797,17 @@ export const apiService = {
       },
       'Cannot cancel shift',
     );
-    if (res.kind === 'ok') {
-      return {
-        shift: res.data.shift,
-        pendingCancelApproval: Boolean(res.data.pendingCancelApproval),
-        withdrewCancelRequest: Boolean(res.data.withdrewCancelRequest),
-      };
-    }
-    return staticBackend.cancelShift(shift.id, options, memorySessionToken);
+    const result =
+      res.kind === 'ok'
+        ? {
+            shift: res.data.shift,
+            pendingCancelApproval: Boolean(res.data.pendingCancelApproval),
+            withdrewCancelRequest: Boolean(res.data.withdrewCancelRequest),
+          }
+        : staticBackend.cancelShift(shift.id, options, memorySessionToken);
+
+    await upsertCloudShift(result.shift).catch(() => undefined);
+    return result;
   },
 
   async updateMyShiftSlot(
@@ -764,12 +839,19 @@ export const apiService = {
       },
       'Cannot update shift',
     );
-    if (res.kind === 'ok') return res.data;
-    return staticBackend.updateMyShiftSlot(
-      shiftId,
-      payload,
-      memorySessionToken,
-    );
+    const result =
+      res.kind === 'ok'
+        ? res.data
+        : staticBackend.updateMyShiftSlot(
+            shiftId,
+            payload,
+            memorySessionToken,
+          );
+    await upsertCloudShift(result.shift).catch(() => undefined);
+    if (result.sourceShift) {
+      await upsertCloudShift(result.sourceShift).catch(() => undefined);
+    }
+    return result;
   },
 
   async confirmMyShiftCompletion(
@@ -786,13 +868,17 @@ export const apiService = {
       },
       'Cannot confirm shift completion',
     );
-    if (res.kind === 'ok') return res.data.shift;
-    return staticBackend.confirmMyShiftCompletion(
-      shiftId,
-      completed,
-      note,
-      memorySessionToken,
-    );
+    const updated =
+      res.kind === 'ok'
+        ? res.data.shift
+        : staticBackend.confirmMyShiftCompletion(
+            shiftId,
+            completed,
+            note,
+            memorySessionToken,
+          );
+    await upsertCloudShift(updated).catch(() => undefined);
+    return updated;
   },
 
   async verifyParticipantCompletion(
@@ -810,14 +896,18 @@ export const apiService = {
       },
       'Cannot verify shift completion',
     );
-    if (res.kind === 'ok') return res.data.shift;
-    return staticBackend.verifyParticipantCompletion(
-      shiftId,
-      participantId,
-      decision,
-      note,
-      memorySessionToken,
-    );
+    const updated =
+      res.kind === 'ok'
+        ? res.data.shift
+        : staticBackend.verifyParticipantCompletion(
+            shiftId,
+            participantId,
+            decision,
+            note,
+            memorySessionToken,
+          );
+    await upsertCloudShift(updated).catch(() => undefined);
+    return updated;
   },
 
   async updateShiftStatus(
@@ -845,6 +935,8 @@ export const apiService = {
             participantId,
             memorySessionToken,
           );
+
+    await upsertCloudShift(updatedShift).catch(() => undefined);
 
     if (appsScriptUrl) {
       await callAppsScriptPost(appsScriptUrl, {
@@ -887,6 +979,8 @@ export const apiService = {
             memorySessionToken,
           );
 
+    await upsertCloudShift(updatedShift).catch(() => undefined);
+
     if (appsScriptUrl) {
       await callAppsScriptPost(appsScriptUrl, {
         action: 'addActivityIdea',
@@ -913,8 +1007,12 @@ export const apiService = {
       },
       'Failed to save synced shifts',
     );
-    if (res.kind === 'ok') return res.data.shifts;
-    return staticBackend.syncFromWorkspace(shifts, memorySessionToken);
+    const saved =
+      res.kind === 'ok'
+        ? res.data.shifts
+        : staticBackend.syncFromWorkspace(shifts, memorySessionToken);
+    await publishShiftsBatchToCloud(saved).catch(() => undefined);
+    return saved;
   },
 
   // --- ADMIN MANUAL EDIT ENDPOINTS ---
@@ -949,8 +1047,17 @@ export const apiService = {
       },
       'Failed to create shift',
     );
-    if (res.kind === 'ok') return res.data.shift;
-    return staticBackend.adminCreateShift(payload, memorySessionToken);
+    const created =
+      res.kind === 'ok'
+        ? res.data.shift
+        : staticBackend.adminCreateShift(payload, memorySessionToken);
+    const baseline = hasLiveCloudSchedule()
+      ? undefined
+      : (getCachedCloudShifts().length > 0
+          ? getCachedCloudShifts()
+          : staticBackend.getSchedule(memorySessionToken).shifts);
+    await upsertCloudShift(created, baseline).catch(() => undefined);
+    return created;
   },
 
   async adminUpdateShift(
@@ -966,8 +1073,15 @@ export const apiService = {
       },
       'Failed to update shift',
     );
-    if (res.kind === 'ok') return res.data.shift;
-    return staticBackend.adminUpdateShift(shiftId, payload, memorySessionToken);
+    const updated =
+      res.kind === 'ok'
+        ? res.data.shift
+        : staticBackend.adminUpdateShift(shiftId, payload, memorySessionToken);
+    const baseline = hasLiveCloudSchedule()
+      ? undefined
+      : staticBackend.getSchedule(memorySessionToken).shifts;
+    await upsertCloudShift(updated, baseline).catch(() => undefined);
+    return updated;
   },
 
   async adminDeleteShift(shiftId: string): Promise<void> {
@@ -982,6 +1096,7 @@ export const apiService = {
     if (res.kind === 'no_backend') {
       staticBackend.adminDeleteShift(shiftId, memorySessionToken);
     }
+    await deleteCloudShift(shiftId).catch(() => undefined);
   },
 
   async adminRestoreShifts(shifts: ShiftSlot[]): Promise<ShiftSlot[]> {
@@ -994,8 +1109,12 @@ export const apiService = {
       },
       'Failed to restore shifts',
     );
-    if (res.kind === 'ok') return res.data.shifts;
-    return staticBackend.adminRestoreShifts(shifts, memorySessionToken);
+    const restored =
+      res.kind === 'ok'
+        ? res.data.shifts
+        : staticBackend.adminRestoreShifts(shifts, memorySessionToken);
+    await publishShiftsBatchToCloud(shifts).catch(() => undefined);
+    return restored;
   },
 
   async adminRemoveCalendarDate(
@@ -1013,12 +1132,16 @@ export const apiService = {
       },
       'Failed to remove calendar date',
     );
-    if (res.kind === 'ok') return res.data;
-    return staticBackend.adminRemoveCalendarDate(
-      date,
-      scope,
-      memorySessionToken,
-    );
+    const result =
+      res.kind === 'ok'
+        ? res.data
+        : staticBackend.adminRemoveCalendarDate(
+            date,
+            scope,
+            memorySessionToken,
+          );
+    await deleteCloudShiftsBatch(result.removedShiftIds).catch(() => undefined);
+    return result;
   },
 
   async adminAddParticipant(
@@ -1043,12 +1166,16 @@ export const apiService = {
       },
       'Failed to add volunteer',
     );
-    if (res.kind === 'ok') return res.data.shift;
-    return staticBackend.adminAddParticipant(
-      shiftId,
-      payload,
-      memorySessionToken,
-    );
+    const updated =
+      res.kind === 'ok'
+        ? res.data.shift
+        : staticBackend.adminAddParticipant(
+            shiftId,
+            payload,
+            memorySessionToken,
+          );
+    await upsertCloudShift(updated).catch(() => undefined);
+    return updated;
   },
 
   async adminUpdateParticipant(
@@ -1074,13 +1201,17 @@ export const apiService = {
       },
       'Failed to update volunteer',
     );
-    if (res.kind === 'ok') return res.data.shift;
-    return staticBackend.adminUpdateParticipant(
-      shiftId,
-      participantId,
-      payload,
-      memorySessionToken,
-    );
+    const updated =
+      res.kind === 'ok'
+        ? res.data.shift
+        : staticBackend.adminUpdateParticipant(
+            shiftId,
+            participantId,
+            payload,
+            memorySessionToken,
+          );
+    await upsertCloudShift(updated).catch(() => undefined);
+    return updated;
   },
 
   async adminDecideShiftApproval(
@@ -1098,13 +1229,17 @@ export const apiService = {
       },
       'Failed to update volunteer approval',
     );
-    if (res.kind === 'ok') return res.data.shift;
-    return staticBackend.adminDecideShiftApproval(
-      shiftId,
-      participantId,
-      decision,
-      memorySessionToken,
-    );
+    const updated =
+      res.kind === 'ok'
+        ? res.data.shift
+        : staticBackend.adminDecideShiftApproval(
+            shiftId,
+            participantId,
+            decision,
+            memorySessionToken,
+          );
+    await upsertCloudShift(updated).catch(() => undefined);
+    return updated;
   },
 
   async decideCancelRequest(
@@ -1123,14 +1258,18 @@ export const apiService = {
       },
       'Failed to process cancellation decision',
     );
-    if (res.kind === 'ok') return res.data.shift;
-    return staticBackend.decideCancelRequest(
-      shiftId,
-      participantId,
-      decision,
-      note,
-      memorySessionToken,
-    );
+    const updated =
+      res.kind === 'ok'
+        ? res.data.shift
+        : staticBackend.decideCancelRequest(
+            shiftId,
+            participantId,
+            decision,
+            note,
+            memorySessionToken,
+          );
+    await upsertCloudShift(updated).catch(() => undefined);
+    return updated;
   },
 
   async adminRecordOnlineVolunteer(payload: {
@@ -1151,11 +1290,15 @@ export const apiService = {
       },
       'Failed to record online volunteer',
     );
-    if (res.kind === 'ok') return res.data.shift;
-    return staticBackend.adminRecordOnlineVolunteer(
-      payload,
-      memorySessionToken,
-    );
+    const updated =
+      res.kind === 'ok'
+        ? res.data.shift
+        : staticBackend.adminRecordOnlineVolunteer(
+            payload,
+            memorySessionToken,
+          );
+    await upsertCloudShift(updated).catch(() => undefined);
+    return updated;
   },
 
   async adminRemoveParticipant(
@@ -1170,12 +1313,16 @@ export const apiService = {
       },
       'Failed to remove volunteer',
     );
-    if (res.kind === 'ok') return res.data.shift;
-    return staticBackend.adminRemoveParticipant(
-      shiftId,
-      participantId,
-      memorySessionToken,
-    );
+    const updated =
+      res.kind === 'ok'
+        ? res.data.shift
+        : staticBackend.adminRemoveParticipant(
+            shiftId,
+            participantId,
+            memorySessionToken,
+          );
+    await upsertCloudShift(updated).catch(() => undefined);
+    return updated;
   },
 
   async adminUpdateDirectory(
@@ -1190,8 +1337,12 @@ export const apiService = {
       },
       'Failed to update directory',
     );
-    if (res.kind === 'ok') return res.data.directory;
-    return staticBackend.adminUpdateDirectory(payload, memorySessionToken);
+    const updated =
+      res.kind === 'ok'
+        ? res.data.directory
+        : staticBackend.adminUpdateDirectory(payload, memorySessionToken);
+    await saveCloudDirectory(updated).catch(() => undefined);
+    return updated;
   },
 
   async adminUpdateGuidelines(
@@ -1206,8 +1357,12 @@ export const apiService = {
       },
       'Failed to update guidelines',
     );
-    if (res.kind === 'ok') return res.data.guidelines;
-    return staticBackend.adminUpdateGuidelines(guidelines, memorySessionToken);
+    const updated =
+      res.kind === 'ok'
+        ? res.data.guidelines
+        : staticBackend.adminUpdateGuidelines(guidelines, memorySessionToken);
+    await saveCloudGuidelines(updated).catch(() => undefined);
+    return updated;
   },
 
   async adminVerifyCertificate(payload: {
@@ -1233,8 +1388,12 @@ export const apiService = {
       },
       'Failed to update certificate verification',
     );
-    if (res.kind === 'ok') return res.data;
-    return staticBackend.adminVerifyCertificate(payload, memorySessionToken);
+    const result =
+      res.kind === 'ok'
+        ? res.data
+        : staticBackend.adminVerifyCertificate(payload, memorySessionToken);
+    await saveCloudCertificateRecord(result.record).catch(() => undefined);
+    return result;
   },
 
   async adminGetRegisteredUsers(): Promise<VolunteerUser[]> {

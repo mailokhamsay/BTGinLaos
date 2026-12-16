@@ -17,7 +17,7 @@ import {
   UserCircle2,
   X,
 } from 'lucide-react';
-import { User } from 'firebase/auth';
+import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   AppsScriptConfig,
   CertificateType,
@@ -42,6 +42,9 @@ import {
   saveAppsScriptConfig,
   type SupportDirectoryState,
 } from './services/apiService.ts';
+import { staticBackend } from './services/staticBackend.ts';
+import { auth, firebaseGoogleSignIn, isFirebaseReady } from './firebase.ts';
+import { subscribeLiveCloudState } from './services/firestoreSyncService.ts';
 import { initWorkspaceAuth } from './services/workspaceService.ts';
 import { GUIDELINE_SECTIONS, type GuidelineSection } from './data/guidelinesData.ts';
 import { UI_COPY } from './data/translations.ts';
@@ -194,6 +197,11 @@ export default function App() {
 
   const [workspaceUser, setWorkspaceUser] = useState<User | null>(null);
   const [workspaceToken, setWorkspaceToken] = useState<string | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(
+    () => auth?.currentUser ?? null,
+  );
+  const [cloudHasLiveShifts, setCloudHasLiveShifts] = useState(false);
+  const [publishingCloud, setPublishingCloud] = useState(false);
 
   const [notifications, setNotifications] = useState<ShiftNotification[]>([]);
   const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
@@ -237,6 +245,45 @@ export default function App() {
   useEffect(() => {
     fetchSchedule();
   }, [fetchSchedule]);
+
+  // Real-time live Firestore subscription so every newly added schedule, booking,
+  // guideline, directory entry, and certificate approval updates across all devices.
+  useEffect(() => {
+    if (!isFirebaseReady()) return;
+    const unsubscribe = subscribeLiveCloudState({
+      onShiftsChange: (cloudShifts, hasData) => {
+        setCloudHasLiveShifts(hasData);
+        if (hasData) {
+          staticBackend.hydrateFromCloud({ shifts: cloudShifts });
+          setShifts(cloudShifts);
+          setLoading(false);
+        }
+      },
+      onGuidelinesChange: (cloudGuidelines) => {
+        staticBackend.hydrateFromCloud({ guidelines: cloudGuidelines });
+        setGuidelines(cloudGuidelines);
+      },
+      onDirectoryChange: (cloudDirectory) => {
+        staticBackend.hydrateFromCloud({ directory: cloudDirectory });
+        setDirectory(cloudDirectory);
+      },
+      onCertificatesChange: (cloudRecords) => {
+        if (cloudRecords.length > 0) {
+          staticBackend.hydrateFromCloud({ certificateRecords: cloudRecords });
+          setCertificateRecords(cloudRecords);
+        }
+      },
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    if (!auth) return;
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      setFirebaseUser(fbUser);
+    });
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -680,12 +727,50 @@ export default function App() {
 
   const handleSignOut = async () => {
     await apiService.logoutSession();
+    if (auth) {
+      await auth.signOut().catch(() => undefined);
+    }
     setCurrentUser(null);
     setNotifMenuOpen(false);
     setNotifications([]);
     setUnreadNotificationCount(0);
     setDirtySources({});
     fetchSchedule();
+  };
+
+  const handleConnectLiveCloud = async () => {
+    setPublishingCloud(true);
+    try {
+      if (!auth?.currentUser) {
+        await firebaseGoogleSignIn();
+        const session = await apiService.exchangeGoogleSession();
+        setCurrentUser(session.user);
+      }
+      if (!cloudHasLiveShifts && shifts.length > 0) {
+        await apiService.publishLiveCloudData({
+          shifts,
+          guidelines,
+          directory,
+          certificateRecords,
+        });
+        setCloudHasLiveShifts(true);
+      }
+      showBriefFeedback(
+        lang === 'lo'
+          ? 'ເຊື່ອມຕໍ່ ແລະ ອັບເດດຕາຕະລາງສົດສຳເລັດແລ້ວ.'
+          : 'Live schedule published — all devices now update in real time.',
+      );
+    } catch (err) {
+      showBriefFeedback(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດເຊື່ອມຕໍ່ການອັບເດດສົດໄດ້.'
+            : 'Could not connect live cloud sync.',
+      );
+    } finally {
+      setPublishingCloud(false);
+    }
   };
 
   const handleExecuteUndo = async () => {
@@ -1176,6 +1261,40 @@ export default function App() {
           </div>
         ) : (
           <>
+            {isFirebaseReady() &&
+              currentUser?.preferredRole === 'Admin' &&
+              (!firebaseUser || !cloudHasLiveShifts) && (
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-orange-200 bg-orange-50/80 px-4 py-3 text-xs">
+                  <p className="text-slate-700 font-medium">
+                    {!firebaseUser
+                      ? lang === 'lo'
+                        ? 'ເຂົ້າລະບົບດ້ວຍ Google (mailokhamsay@gmail.com) ເພື່ອໃຫ້ຮອບອາສາໃໝ່ທີ່ທ່ານເພີ່ມ ອັບເດດສົດໃຫ້ທຸກຄົນໃນເວັບສາທາລະນະທັນທີ.'
+                        : 'Sign in with Google (mailokhamsay@gmail.com) so newly added schedules and edits publish live to everyone on the public web app.'
+                      : lang === 'lo'
+                        ? 'ກົດປຸ່ມເພື່ອເຜີຍແຜ່ຕາຕະລາງປັດຈຸບັນຂຶ້ນລະບົບສົດ ໃຫ້ທຸກອຸປະກອນເຫັນຮອບອາສາໃໝ່ທັນທີ.'
+                        : 'Publish the current schedule to live cloud sync so all visitors and mobile devices see updates immediately.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleConnectLiveCloud}
+                    disabled={publishingCloud}
+                    className="min-h-[36px] rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-3.5 py-1.5 text-xs font-semibold text-white whitespace-nowrap disabled:opacity-60"
+                  >
+                    {publishingCloud
+                      ? lang === 'lo'
+                        ? 'ກຳລັງເຊື່ອມຕໍ່...'
+                        : 'Syncing...'
+                      : !firebaseUser
+                        ? lang === 'lo'
+                          ? 'ເຊື່ອມຕໍ່ Google ເພື່ອອັບເດດສົດ'
+                          : 'Connect Google for Live Updates'
+                        : lang === 'lo'
+                          ? 'ເຜີຍແຜ່ຕາຕະລາງສົດ'
+                          : 'Publish Live Schedule'}
+                  </button>
+                </div>
+              )}
+
             {activeTab === 'overview' && (
               <OverviewTab
                 lang={lang}
@@ -1423,6 +1542,13 @@ export default function App() {
         onDirtyChange={handleDirtyChange}
         onSaved={(updated, prevSnapshot) => {
           replaceShiftInState(updated);
+          if (!prevSnapshot) {
+            setFocusedScheduleShift({
+              id: updated.id,
+              date: updated.date,
+              category: updated.category,
+            });
+          }
           refreshNotifications();
           if (prevSnapshot) {
             pushUndoAction(

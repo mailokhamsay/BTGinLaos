@@ -20,6 +20,7 @@ import {
   VolunteerUser,
 } from '../types/volunteer.ts';
 import { apiService, isStaticHostMode } from '../services/apiService.ts';
+import { firebaseGoogleSignIn } from '../firebase.ts';
 import {
   googleWorkspaceSignIn,
   isWorkspaceAuthEnabled,
@@ -226,15 +227,21 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      const ws = await googleWorkspaceSignIn();
-      if (!ws) {
-        throw new Error(
-          isLo
-            ? 'ຍົກເລີກການເຂົ້າລະບົບດ້ວຍ Google.'
-            : 'Google sign-in canceled.',
-        );
+      if (isStaticHostMode()) {
+        await firebaseGoogleSignIn();
+        const session = await apiService.exchangeGoogleSession();
+        onAuthSuccess(session.user);
+        return;
       }
-      const session = await apiService.exchangeGoogleSession(ws.accessToken);
+
+      let accessToken: string | undefined;
+      try {
+        const ws = await googleWorkspaceSignIn();
+        accessToken = ws?.accessToken;
+      } catch {
+        await firebaseGoogleSignIn();
+      }
+      const session = await apiService.exchangeGoogleSession(accessToken);
       onAuthSuccess(session.user);
     } catch (err) {
       setErrorMsg(
@@ -506,25 +513,25 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
             <div>
               <p className="text-xs font-bold text-[#111111]">
                 {isLo
-                  ? 'ເຂົ້າລະບົບສຳລັບຜູ້ດູແລລະບົບ ແລະ ຜູ້ປະສານງານ'
-                  : 'Admin & Coordinator Sign-In'}
+                  ? 'ເຂົ້າລະບົບດ້ວຍ Google (ອັບເດດສົດຂ້າມອຸປະກອນ)'
+                  : 'Sign In with Google (Live Real-Time Sync)'}
               </p>
               <p className="text-xs text-slate-600">
                 {isLo ? (
                   <>
-                    ເຂົ້າລະບົບດ້ວຍ{' '}
+                    ອາສາສະໝັກ ແລະ ຜູ້ດູແລລະບົບ (
                     <span className="font-semibold">
                       mailokhamsay@gmail.com
-                    </span>{' '}
-                    ເພື່ອຈັດການຕາຕະລາງ ແລະ ລາຍຊື່ຜູ້ນຳ.
+                    </span>
+                    ) ສາມາດເຂົ້າລະບົບດ້ວຍ Google ເພື່ອບັນທຶກ ແລະ ອັບເດດຕາຕະລາງສົດທັນທີ.
                   </>
                 ) : (
                   <>
-                    Sign in with{' '}
+                    Volunteers and Admin (
                     <span className="font-semibold">
                       mailokhamsay@gmail.com
-                    </span>{' '}
-                    for instant Admin access to edit shifts &amp; contacts.
+                    </span>
+                    ) can sign in with Google so every new shift and booking syncs live across all devices.
                   </>
                 )}
               </p>
