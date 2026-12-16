@@ -1522,24 +1522,17 @@ export const staticBackend = {
       throw new StaticApiError('Reset code must be at least 4 characters.');
     }
     const actor = getCurrentUserFromStore(store, tokenOverride);
-    const isAdminOrLead = Boolean(actor && isLeadOrAdminRole(actor.preferredRole));
+    const isAdmin = Boolean(actor && actor.preferredRole === 'Admin');
 
-    if (store.claimedResetCodeHash && !isAdminOrLead) {
+    if (store.claimedResetCodeHash && !isAdmin) {
       throw new StaticApiError(
-        'Volunteer reset code is already configured. Only an Admin or Volunteer Lead can update it.',
+        'Volunteer reset code is already configured. Only an Admin can update it.',
       );
     }
 
-    if (
-      !isAdminOrLead &&
-      store.claimedLeadCodeHash &&
-      !(
-        typeof leadAccessCode === 'string' &&
-        (await verifySecret(leadAccessCode.trim(), store.claimedLeadCodeHash))
-      )
-    ) {
+    if (!isAdmin && !(await verifyAdminAccessCode(leadAccessCode))) {
       throw new StaticApiError(
-        'Coordinator / Admin Access Code is required to configure the volunteer reset code.',
+        'Admin Access Code is required to configure the volunteer reset code.',
       );
     }
 

@@ -2,9 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
-  Bell,
   Calendar,
-  CheckCheck,
   CheckCircle2,
   Clock,
   Edit3,
@@ -28,7 +26,6 @@ import {
   LeaderContact,
   ParticipationMode,
   RegistrationDeskType,
-  ShiftNotification,
   ShiftParticipant,
   ShiftSlot,
   ShiftStatus,
@@ -57,7 +54,6 @@ import {
   getCertificateTypeLabel,
   getDisplayName,
   getModeLabel,
-  getNotificationBadgeMeta,
   getParticipantApprovalStatus,
   getProjectCertificateReleaseStatus,
   getRegistrationDeskLabel,
@@ -90,9 +86,6 @@ interface AccountTabProps {
   shifts: ShiftSlot[];
   directoryLeaders?: LeaderContact[];
   certificateRecords: CertificateVerificationRecord[];
-  notifications?: ShiftNotification[];
-  unreadNotificationCount?: number;
-  onMarkNotificationsRead?: (notificationId?: string) => void;
   appsScriptUrl?: string;
   onAuthSuccess: (user: VolunteerUser) => void;
   onSignOut: () => void;
@@ -153,9 +146,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   shifts,
   directoryLeaders = [],
   certificateRecords,
-  notifications = [],
-  unreadNotificationCount = 0,
-  onMarkNotificationsRead,
   appsScriptUrl,
   onAuthSuccess,
   onSignOut,
@@ -1810,6 +1800,427 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         )}
       </section>
 
+      {/* My Upcoming & Past Shifts with Multi-Year & Cycle Filter */}
+      <section className="rounded-2xl bg-white border border-slate-200 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-[#111111]">
+              {copy.account.myShiftsTitle}
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              {isLo
+                ? 'ຮອບອາສາທີ່ເຫຼືອເວລາໜ້ອຍກວ່າ 72 ຊົ່ວໂມງຈະປິດຮັບການປ່ຽນແປງເພື່ອປົກປ້ອງການດູແລຄົນເຈັບ.'
+                : 'Shifts within 72 hours are locked to protect ward coverage.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {myShiftYears.length > 0 && (
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-[#FCFCFA] px-2.5 py-1 text-xs">
+                <Calendar className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                <select
+                  aria-label={copy.common.yearFilterLabel}
+                  value={myYearFilter}
+                  onChange={(e) =>
+                    setMyYearFilter(
+                      e.target.value === 'all' ? 'all' : Number(e.target.value),
+                    )
+                  }
+                  className="bg-transparent font-semibold text-[#111111] focus:outline-none"
+                >
+                  <option value="all">{copy.common.allYears}</option>
+                  {myShiftYears.map((yr) => (
+                    <option key={yr} value={yr}>
+                      {yr}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {myShiftCycles.length > 1 && (
+              <select
+                aria-label={copy.common.cycleFilterLabel}
+                value={myCycleFilter}
+                onChange={(e) => setMyCycleFilter(e.target.value)}
+                className="min-h-[34px] rounded-lg border border-slate-200 bg-[#FCFCFA] px-2.5 py-1 text-xs font-semibold text-[#111111]"
+              >
+                <option value="all">{copy.common.allCycles}</option>
+                {myShiftCycles.map((ck) => (
+                  <option key={ck} value={ck}>
+                    {formatCycleLabel(ck, lang)}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={onNavigateSchedule}
+              className="min-h-[38px] rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-semibold text-[#111111] hover:bg-slate-50"
+            >
+              {isLo ? 'ເບິ່ງຮອບອາສາທັງໝົດ' : 'Browse All Shifts'}
+            </button>
+          </div>
+        </div>
+
+        {filteredMyShifts.length === 0 ? (
+          <div className="mt-5 rounded-xl border border-dashed border-slate-300 bg-[#FCFCFA] p-8 text-center">
+            <p className="text-sm text-slate-600">
+              {myShifts.length === 0
+                ? isLo
+                  ? 'ທ່ານຍັງບໍ່ໄດ້ລົງຊື່ເຂົ້າຮ່ວມຮອບອາສາເທື່ອ.'
+                  : 'You have not joined any shifts yet.'
+                : isLo
+                  ? 'ບໍ່ພົບຮອບອາສາໃນປີ ຫຼື ຮອບໂຄງການທີ່ເລືອກ.'
+                  : 'No shifts found for the selected year or program cycle.'}
+            </p>
+            <button
+              type="button"
+              onClick={
+                myShifts.length === 0
+                  ? onNavigateSchedule
+                  : () => {
+                      setMyYearFilter('all');
+                      setMyCycleFilter('all');
+                    }
+              }
+              className="mt-3 min-h-[40px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
+            >
+              {myShifts.length === 0
+                ? isLo
+                  ? 'ເຂົ້າຮ່ວມຮອບອາສາໃນຕາຕະລາງ'
+                  : 'Join a Shift in Volunteer Schedule'
+                : copy.common.allYears}
+            </button>
+          </div>
+        ) : (
+          <div className="mt-4 divide-y divide-slate-100 rounded-xl border border-slate-200">
+            {filteredMyShifts.map((shift) => {
+              const locked = isShiftWithin72Hours(shift);
+              const withinOneWeek = isShiftWithinOneWeek(shift);
+              const userDigits = currentUser.phone.replace(/\D/g, '');
+              const mySlot = shift.participants.find(
+                (p) =>
+                  p.volunteerId === currentUser.id ||
+                  (userDigits.length >= 7 &&
+                    p.phone.replace(/\D/g, '') === userDigits),
+              );
+              const isPendingAdmin =
+                getParticipantApprovalStatus(mySlot) === 'pending_admin';
+              const isPendingCancel =
+                mySlot?.cancelRequest?.status === 'pending_approval';
+              const timing = getShiftPlanTimingMeta(shift, lang);
+              return (
+                <div
+                  key={shift.id}
+                  className="flex flex-wrap items-center justify-between gap-4 p-4"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                      {!shift.isPrepWindow &&
+                        (timing.isTomorrowOnPlan || timing.isUpcoming) &&
+                        (timing.isTomorrowOnPlan ? (
+                          <span className="inline-flex items-center rounded bg-[#FB5A0A] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                            {timing.badgeLabel}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded border border-[#FB5A0A]/50 bg-[#FB5A0A]/5 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold text-[#FB5A0A]">
+                            <Clock className="h-2.5 w-2.5" />
+                            {timing.badgeLabel}
+                          </span>
+                        ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenShiftInSchedule
+                            ? onOpenShiftInSchedule(shift)
+                            : onNavigateSchedule()
+                        }
+                        className="font-semibold text-[#111111] hover:text-[#FB5A0A] hover:underline"
+                      >
+                        {formatDateWithYear(shift.date, lang)}
+                      </button>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular">
+                        {shift.timeRange}
+                      </span>
+                      <span className="rounded bg-[#FCFCFA] border border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                        {formatCycleLabel(getShiftCycleKey(shift), lang)}
+                      </span>
+                      {isPendingAdmin && (
+                        <span className="inline-flex items-center rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                          {copy.schedule.pendingApprovalBadge}
+                        </span>
+                      )}
+                      {isPendingCancel && (
+                        <span className="inline-flex items-center rounded bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-900">
+                          {isLo
+                            ? 'ລໍຖ້າຜູ້ດູແລລະບົບ / ຜູ້ນຳອາສາອະນຸມັດຍົກເລີກ'
+                            : 'Cancel Pending Lead/Admin Approval'}
+                        </span>
+                      )}
+                      {locked && mySlot?.status !== 'Complete' && (
+                        <span className="inline-flex items-center gap-1 font-semibold text-amber-800">
+                          <Lock className="h-3.5 w-3.5" />
+                          {copy.schedule.lockedBadge}
+                        </span>
+                      )}
+                      {mySlot?.status === 'Complete' && (
+                        <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900">
+                          <CheckCircle2 className="h-3 w-3" />
+                          {isLo
+                            ? 'ສຳເລັດຮອບ (ຜູ້ນຳຢືນຢັນແລ້ວ)'
+                            : 'Completed (Leader Verified)'}
+                        </span>
+                      )}
+                      {mySlot?.status !== 'Complete' &&
+                        mySlot?.completionConfirm?.status ===
+                          'volunteer_confirmed' && (
+                          <span className="inline-flex items-center gap-1 rounded bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-900">
+                            <CheckCircle2 className="h-3 w-3" />
+                            {isLo
+                              ? 'ຢືນຢັນສຳເລັດແລ້ວ · ລໍຖ້າຜູ້ນຳກວດສອບ'
+                              : 'Confirmed Completed · Awaiting Leader Verify'}
+                          </span>
+                        )}
+                      {mySlot?.status !== 'Complete' &&
+                        mySlot?.completionConfirm?.status ===
+                          'leader_declined' && (
+                          <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                            {isLo
+                              ? 'ຜູ້ນຳສົ່ງກັບ — ກະລຸນາກວດສອບຄືນ'
+                              : 'Returned by Leader — Please re-confirm'}
+                          </span>
+                        )}
+                    </div>
+                    <p className="mt-1 text-sm font-bold text-[#111111]">
+                      {getShiftActivitiesText(shift, lang)}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {isLo ? 'ຜູ້ນຳຮອບອາສາ: ' : 'Leads: '}
+                      {shift.leaders
+                        .map((l) =>
+                          resolveLeaderDisplayName(l, directoryLeaders),
+                        )
+                        .join(', ')}
+                    </p>
+                    {isPendingCancel && mySlot?.cancelRequest && (
+                      <p className="mt-1 text-xs text-amber-900">
+                        {isLo ? 'ເຫດຜົນ: ' : 'Reason: '}
+                        {mySlot.cancelRequest.reason} ·{' '}
+                        {isLo ? 'ຜູ້ມາແທນ: ' : 'Cover: '}
+                        {mySlot.cancelRequest.coverVolunteer}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!isPendingAdmin &&
+                      !isPendingCancel &&
+                      mySlot &&
+                      onConfirmMyCompletion &&
+                      (mySlot.status === 'Complete' ? (
+                        <span className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 whitespace-nowrap">
+                          <CheckCircle2 className="h-4 w-4" />
+                          {isLo ? 'ຢືນຢັນສຳເລັດແລ້ວ' : 'Verified Completed'}
+                        </span>
+                      ) : mySlot.completionConfirm?.status ===
+                        'volunteer_confirmed' ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void handleConfirmMyShiftCompletion(shift, false)
+                          }
+                          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-900 hover:bg-sky-100 whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5 text-sky-700" />
+                          {isLo ? 'ຍົກເລີກການຢືນຢັນສຳເລັດ' : 'Undo Completed'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void handleConfirmMyShiftCompletion(shift, true)
+                          }
+                          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          {isLo ? 'ຢືນຢັນວ່າສຳເລັດຮອບແລ້ວ' : 'Confirm Completed'}
+                        </button>
+                      ))}
+
+                    {mySlot?.status === 'Complete' ? null : isPendingCancel ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleWithdrawCancelRequest(shift)}
+                          className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          {isLo ? 'ຖອນຄຳຂໍຍົກເລີກ' : 'Keep Shift'}
+                        </button>
+                        <a
+                          href={buildEmergencyLeadWhatsAppLink(
+                            shift,
+                            getDisplayName(currentUser),
+                            lang,
+                          )}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-3.5 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-200 whitespace-nowrap"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          {isLo ? 'ແຊັດຫາຜູ້ນຳທາງ WhatsApp' : 'WhatsApp Lead'}
+                        </a>
+                      </>
+                    ) : withinOneWeek && !isLead && !isPendingAdmin ? (
+                      <>
+                        {!locked && (
+                          <button
+                            type="button"
+                            onClick={() => openEditShiftModal(shift)}
+                            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-orange-50 hover:border-orange-300 whitespace-nowrap"
+                          >
+                            <Edit3 className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                            {copy.schedule.editShift}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setCancelRequestTarget(shift)}
+                          className="min-h-[40px] rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap"
+                        >
+                          {isLo
+                            ? 'ຂໍຍົກເລີກ (< 7 ວັນ)'
+                            : 'Request Cancel (< 7d)'}
+                        </button>
+                        {locked && (
+                          <a
+                            href={buildEmergencyLeadWhatsAppLink(
+                              shift,
+                              getDisplayName(currentUser),
+                              lang,
+                            )}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-3.5 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-200 whitespace-nowrap"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            {isLo
+                              ? 'ແຊັດຫາຜູ້ນຳທາງ WhatsApp'
+                              : 'WhatsApp Lead'}
+                          </a>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEditShiftModal(shift)}
+                          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-orange-50 hover:border-orange-300 whitespace-nowrap"
+                        >
+                          <Edit3 className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                          {copy.schedule.editShift}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCancelTarget(shift)}
+                          className="min-h-[40px] rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap"
+                        >
+                          {copy.schedule.leaveShift}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Volunteer Password Reset Code (Admin Only) */}
+      {isAdmin && (
+        <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-[#FB5A0A]" />
+                {isLo
+                  ? 'ລະຫັດທີມສຳລັບຕັ້ງລະຫັດຜ່ານໃໝ່ (ສະເພາະຜູ້ດູແລລະບົບ)'
+                  : 'Volunteer Password Reset Code (Admin Only)'}
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {hasEnvResetCode
+                  ? isLo
+                    ? 'ລະຫັດທີມຖືກຕັ້ງຄ່າຜ່ານລະບົບເຊີບເວີແລ້ວ.'
+                    : 'The shared volunteer reset code is configured via server environment Secrets.'
+                  : resetCodeConfigured
+                    ? isLo
+                      ? 'ລະຫັດທີມກຳລັງເປີດໃຊ້ງານ. ອາສາສະໝັກທີ່ລືມລະຫັດຜ່ານສາມາດໃຊ້ລະຫັດນີ້ຕັ້ງລະຫັດຜ່ານໃໝ່ໄດ້.'
+                      : 'Shared team reset code is active. Volunteers who forgot their password can use it to set a new password.'
+                    : isLo
+                      ? 'ຍັງບໍ່ໄດ້ຕັ້ງຄ່າລະຫັດທີມ. ກະລຸນາປ້ອນລະຫັດດ້ານລຸ່ມເພື່ອເປີດໃຊ້ງານ.'
+                      : 'No volunteer reset code is set yet. Enter a shared team code below to enable self-service password resets.'}
+              </p>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold ${
+                resetCodeConfigured
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border border-amber-200'
+              }`}
+            >
+              {resetCodeConfigured
+                ? isLo
+                  ? 'ເປີດໃຊ້ງານແລ້ວ'
+                  : 'Active'
+                : isLo
+                  ? 'ຍັງບໍ່ໄດ້ຕັ້ງຄ່າ'
+                  : 'Not Configured'}
+            </span>
+          </div>
+
+          {!hasEnvResetCode && (
+            <form
+              onSubmit={handleAdminUpdateResetCode}
+              className="flex flex-wrap items-center gap-2.5"
+            >
+              <input
+                type="text"
+                required
+                minLength={4}
+                value={adminNewResetCode}
+                onChange={(e) => setAdminNewResetCode(e.target.value)}
+                placeholder={
+                  isLo
+                    ? 'ຕັ້ງ ຫຼື ປ່ຽນລະຫັດທີມສຳລັບອາສາ (ຢ່າງໜ້ອຍ 4 ຕົວ)'
+                    : 'Set or update shared volunteer reset code (min 4 chars)'
+                }
+                className="flex-1 min-w-[240px] min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
+              />
+              <button
+                type="submit"
+                disabled={busy || adminNewResetCode.trim().length < 4}
+                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#111111] px-4 py-1.5 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                {resetCodeConfigured
+                  ? isLo
+                    ? 'ປ່ຽນລະຫັດທີມ'
+                    : 'Update Reset Code'
+                  : isLo
+                    ? 'ເປີດໃຊ້ງານລະຫັດທີມ'
+                    : 'Activate Reset Code'}
+              </button>
+            </form>
+          )}
+        </section>
+      )}
+
       {/* Multi-Year Participation History Card */}
       {yearlyHistory.length > 0 && (
         <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-3">
@@ -2306,91 +2717,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         </section>
       )}
 
-      {/* Volunteer Password Reset Code (Admin / Lead) & Role-Scoped Login Accounts */}
+      {/* Role-Scoped Recorded Registered & Login Accounts */}
       <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
-        {isLead && (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
-                  <KeyRound className="h-4 w-4 text-[#FB5A0A]" />
-                  {isLo
-                    ? 'ລະຫັດທີມສຳລັບຕັ້ງລະຫັດຜ່ານໃໝ່ (ຜູ້ດູແລລະບົບ / ຜູ້ນຳອາສາ)'
-                    : 'Volunteer Password Reset Code (Admin / Lead)'}
-                </h2>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  {hasEnvResetCode
-                    ? isLo
-                      ? 'ລະຫັດທີມຖືກຕັ້ງຄ່າຜ່ານລະບົບເຊີບເວີແລ້ວ.'
-                      : 'The shared volunteer reset code is configured via server environment Secrets.'
-                    : resetCodeConfigured
-                      ? isLo
-                        ? 'ລະຫັດທີມກຳລັງເປີດໃຊ້ງານ. ອາສາສະໝັກທີ່ລືມລະຫັດຜ່ານສາມາດໃຊ້ລະຫັດນີ້ຕັ້ງລະຫັດຜ່ານໃໝ່ໄດ້.'
-                        : 'Shared team reset code is active. Volunteers who forgot their password can use it to set a new password.'
-                      : isLo
-                        ? 'ຍັງບໍ່ໄດ້ຕັ້ງຄ່າລະຫັດທີມ. ກະລຸນາປ້ອນລະຫັດດ້ານລຸ່ມເພື່ອເປີດໃຊ້ງານ.'
-                        : 'No volunteer reset code is set yet. Enter a shared team code below to enable self-service password resets.'}
-                </p>
-              </div>
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold ${
-                  resetCodeConfigured
-                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                    : 'bg-amber-50 text-amber-800 border border-amber-200'
-                }`}
-              >
-                {resetCodeConfigured
-                  ? isLo
-                    ? 'ເປີດໃຊ້ງານແລ້ວ'
-                    : 'Active'
-                  : isLo
-                    ? 'ຍັງບໍ່ໄດ້ຕັ້ງຄ່າ'
-                    : 'Not Configured'}
-              </span>
-            </div>
-
-            {!hasEnvResetCode && (
-              <form
-                onSubmit={handleAdminUpdateResetCode}
-                className="flex flex-wrap items-center gap-2.5"
-              >
-                <input
-                  type="text"
-                  required
-                  minLength={4}
-                  value={adminNewResetCode}
-                  onChange={(e) => setAdminNewResetCode(e.target.value)}
-                  placeholder={
-                    isLo
-                      ? 'ຕັ້ງ ຫຼື ປ່ຽນລະຫັດທີມສຳລັບອາສາ (ຢ່າງໜ້ອຍ 4 ຕົວ)'
-                      : 'Set or update shared volunteer reset code (min 4 chars)'
-                  }
-                  className="flex-1 min-w-[240px] min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
-                />
-                <button
-                  type="submit"
-                  disabled={busy || adminNewResetCode.trim().length < 4}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#111111] px-4 py-1.5 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
-                >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  {resetCodeConfigured
-                    ? isLo
-                      ? 'ປ່ຽນລະຫັດທີມ'
-                      : 'Update Reset Code'
-                    : isLo
-                      ? 'ເປີດໃຊ້ງານລະຫັດທີມ'
-                      : 'Activate Reset Code'}
-                </button>
-              </form>
-            )}
-          </>
-        )}
-
-        <div
-          className={
-            isLead ? 'pt-3 border-t border-slate-100 space-y-2.5' : 'space-y-2.5'
-          }
-        >
+        <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
@@ -2891,449 +3220,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           </section>
         )}
 
-      {/* Notifications & Updates */}
-      {(isLead || notifications.length > 0) && (
-        <section className="rounded-2xl bg-white border border-orange-200 p-6 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Bell className="h-5 w-5 text-[#FB5A0A]" />
-              <div>
-                <h2 className="text-base font-bold text-[#111111]">
-                  {copy.common.notificationsTitle} ({unreadNotificationCount}{' '}
-                  {copy.common.unreadSuffix})
-                </h2>
-                <p className="text-xs text-slate-500">
-                  {currentUser.preferredRole === 'Admin'
-                    ? isLo
-                      ? 'ບັນທຶກແຈ້ງເຕືອນຜູ້ດູແລລະບົບ: ການເຂົ້າຮ່ວມ, ການຍົກເລີກ, ການອະນຸມັດ ແລະ ການປັບປຸງຕາຕະລາງ.'
-                      : 'Admin alert log: shift joins, cancellations, approvals & schedule changes.'
-                    : isLead
-                      ? isLo
-                        ? 'ບັນທຶກແຈ້ງເຕືອນຜູ້ນຳອາສາ: ການອັບເດດສຳລັບຮອບອາສາທີ່ທ່ານຮັບຜິດຊອບ.'
-                        : 'Volunteer Lead alert log: updates for shifts you lead & Admin changes.'
-                      : isLo
-                        ? 'ການແຈ້ງເຕືອນຈາກຜູ້ດູແລລະບົບ, ຜູ້ນຳອາສາ ແລະ ການປ່ຽນແປງກ່ຽວກັບຮອບອາສາ ຫຼື ໃບຢັ້ງຢືນຂອງທ່ານ.'
-                        : 'Updates from Admin, Volunteer Leader & changes related to your shifts or certificate.'}
-                </p>
-              </div>
-            </div>
-            {unreadNotificationCount > 0 && onMarkNotificationsRead && (
-              <button
-                type="button"
-                onClick={() => onMarkNotificationsRead()}
-                className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-[#FCFCFA] px-3 py-1 text-xs font-semibold text-[#111111] hover:bg-slate-100"
-              >
-                <CheckCheck className="h-3.5 w-3.5 text-[#FB5A0A]" />
-                {copy.common.markAllRead}
-              </button>
-            )}
-          </div>
 
-          {notifications.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-slate-200 bg-[#FCFCFA] px-4 py-4 text-xs text-slate-500">
-              {copy.common.noNotifications}
-            </p>
-          ) : (
-            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 max-h-64 overflow-y-auto">
-              {notifications.slice(0, 15).map((n) => {
-                const isUnread = !n.readByUserIds.includes(currentUser.id);
-                const badge = getNotificationBadgeMeta(n, lang);
-                return (
-                  <div
-                    key={n.id}
-                    className={`flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs ${
-                      isUnread ? 'bg-orange-50/50' : 'bg-white'
-                    }`}
-                  >
-                    <div>
-                      <span
-                        className={`mr-2 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${badge.badgeClass}`}
-                      >
-                        {badge.label}
-                      </span>
-                      <span className="font-bold text-[#111111]">
-                        {n.summary || n.volunteerName}
-                      </span>{' '}
-                      <span className="text-slate-600">
-                        {!n.summary ? `(${n.volunteerPhone}) · ` : '· '}
-                        {formatDateWithYear(n.shiftDate, lang)} ({n.shiftTimeRange}) —{' '}
-                        {n.shiftActivities.join(', ')}
-                      </span>
-                      <div className="mt-0.5 text-[11px] text-slate-500">
-                        {n.actorName
-                          ? `${isLo ? 'ຈາກ ' : 'From '}${getRoleLabel(n.actorRole || 'Volunteer', lang)}: ${n.actorName} · `
-                          : ''}
-                        {isLo ? 'ຜູ້ນຳຮອບອາສາ: ' : 'Shift Lead(s): '}
-                        {n.shiftLeaders
-                          .map((l) =>
-                            resolveLeaderDisplayName(l, directoryLeaders),
-                          )
-                          .join(', ') || (isLo ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono-tabular text-[11px] text-slate-400">
-                        {formatDateTimeWithYear(n.createdAt, lang)}
-                      </span>
-                      {isUnread && onMarkNotificationsRead && (
-                        <button
-                          type="button"
-                          onClick={() => onMarkNotificationsRead(n.id)}
-                          className="rounded border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-[#111111] hover:bg-slate-100"
-                        >
-                          {copy.common.markRead}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* My Upcoming & Past Shifts with Multi-Year & Cycle Filter */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-bold text-[#111111]">
-              {copy.account.myShiftsTitle}
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              {isLo
-                ? 'ຮອບອາສາທີ່ເຫຼືອເວລາໜ້ອຍກວ່າ 72 ຊົ່ວໂມງຈະປິດຮັບການປ່ຽນແປງເພື່ອປົກປ້ອງການດູແລຄົນເຈັບ.'
-                : 'Shifts within 72 hours are locked to protect ward coverage.'}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {myShiftYears.length > 0 && (
-              <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-[#FCFCFA] px-2.5 py-1 text-xs">
-                <Calendar className="h-3.5 w-3.5 text-[#FB5A0A]" />
-                <select
-                  aria-label={copy.common.yearFilterLabel}
-                  value={myYearFilter}
-                  onChange={(e) =>
-                    setMyYearFilter(
-                      e.target.value === 'all' ? 'all' : Number(e.target.value),
-                    )
-                  }
-                  className="bg-transparent font-semibold text-[#111111] focus:outline-none"
-                >
-                  <option value="all">{copy.common.allYears}</option>
-                  {myShiftYears.map((yr) => (
-                    <option key={yr} value={yr}>
-                      {yr}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {myShiftCycles.length > 1 && (
-              <select
-                aria-label={copy.common.cycleFilterLabel}
-                value={myCycleFilter}
-                onChange={(e) => setMyCycleFilter(e.target.value)}
-                className="min-h-[34px] rounded-lg border border-slate-200 bg-[#FCFCFA] px-2.5 py-1 text-xs font-semibold text-[#111111]"
-              >
-                <option value="all">{copy.common.allCycles}</option>
-                {myShiftCycles.map((ck) => (
-                  <option key={ck} value={ck}>
-                    {formatCycleLabel(ck, lang)}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <button
-              type="button"
-              onClick={onNavigateSchedule}
-              className="min-h-[38px] rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-semibold text-[#111111] hover:bg-slate-50"
-            >
-              {isLo ? 'ເບິ່ງຮອບອາສາທັງໝົດ' : 'Browse All Shifts'}
-            </button>
-          </div>
-        </div>
-
-        {filteredMyShifts.length === 0 ? (
-          <div className="mt-5 rounded-xl border border-dashed border-slate-300 bg-[#FCFCFA] p-8 text-center">
-            <p className="text-sm text-slate-600">
-              {myShifts.length === 0
-                ? isLo
-                  ? 'ທ່ານຍັງບໍ່ໄດ້ລົງຊື່ເຂົ້າຮ່ວມຮອບອາສາເທື່ອ.'
-                  : 'You have not joined any shifts yet.'
-                : isLo
-                  ? 'ບໍ່ພົບຮອບອາສາໃນປີ ຫຼື ຮອບໂຄງການທີ່ເລືອກ.'
-                  : 'No shifts found for the selected year or program cycle.'}
-            </p>
-            <button
-              type="button"
-              onClick={
-                myShifts.length === 0
-                  ? onNavigateSchedule
-                  : () => {
-                      setMyYearFilter('all');
-                      setMyCycleFilter('all');
-                    }
-              }
-              className="mt-3 min-h-[40px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
-            >
-              {myShifts.length === 0
-                ? isLo
-                  ? 'ເຂົ້າຮ່ວມຮອບອາສາໃນຕາຕະລາງ'
-                  : 'Join a Shift in Volunteer Schedule'
-                : copy.common.allYears}
-            </button>
-          </div>
-        ) : (
-          <div className="mt-4 divide-y divide-slate-100 rounded-xl border border-slate-200">
-            {filteredMyShifts.map((shift) => {
-              const locked = isShiftWithin72Hours(shift);
-              const withinOneWeek = isShiftWithinOneWeek(shift);
-              const userDigits = currentUser.phone.replace(/\D/g, '');
-              const mySlot = shift.participants.find(
-                (p) =>
-                  p.volunteerId === currentUser.id ||
-                  (userDigits.length >= 7 &&
-                    p.phone.replace(/\D/g, '') === userDigits),
-              );
-              const isPendingAdmin =
-                getParticipantApprovalStatus(mySlot) === 'pending_admin';
-              const isPendingCancel =
-                mySlot?.cancelRequest?.status === 'pending_approval';
-              const timing = getShiftPlanTimingMeta(shift, lang);
-              return (
-                <div
-                  key={shift.id}
-                  className="flex flex-wrap items-center justify-between gap-4 p-4"
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                      {!shift.isPrepWindow &&
-                        (timing.isTomorrowOnPlan || timing.isUpcoming) &&
-                        (timing.isTomorrowOnPlan ? (
-                          <span className="inline-flex items-center rounded bg-[#FB5A0A] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
-                            {timing.badgeLabel}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded border border-[#FB5A0A]/50 bg-[#FB5A0A]/5 px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold text-[#FB5A0A]">
-                            <Clock className="h-2.5 w-2.5" />
-                            {timing.badgeLabel}
-                          </span>
-                        ))}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onOpenShiftInSchedule
-                            ? onOpenShiftInSchedule(shift)
-                            : onNavigateSchedule()
-                        }
-                        className="font-semibold text-[#111111] hover:text-[#FB5A0A] hover:underline"
-                      >
-                        {formatDateWithYear(shift.date, lang)}
-                      </button>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono-tabular">
-                        {shift.timeRange}
-                      </span>
-                      <span className="rounded bg-[#FCFCFA] border border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
-                        {formatCycleLabel(getShiftCycleKey(shift), lang)}
-                      </span>
-                      {isPendingAdmin && (
-                        <span className="inline-flex items-center rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
-                          {copy.schedule.pendingApprovalBadge}
-                        </span>
-                      )}
-                      {isPendingCancel && (
-                        <span className="inline-flex items-center rounded bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-900">
-                          {isLo
-                            ? 'ລໍຖ້າຜູ້ດູແລລະບົບ / ຜູ້ນຳອາສາອະນຸມັດຍົກເລີກ'
-                            : 'Cancel Pending Lead/Admin Approval'}
-                        </span>
-                      )}
-                      {locked && mySlot?.status !== 'Complete' && (
-                        <span className="inline-flex items-center gap-1 font-semibold text-amber-800">
-                          <Lock className="h-3.5 w-3.5" />
-                          {copy.schedule.lockedBadge}
-                        </span>
-                      )}
-                      {mySlot?.status === 'Complete' && (
-                        <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900">
-                          <CheckCircle2 className="h-3 w-3" />
-                          {isLo
-                            ? 'ສຳເລັດຮອບ (ຜູ້ນຳຢືນຢັນແລ້ວ)'
-                            : 'Completed (Leader Verified)'}
-                        </span>
-                      )}
-                      {mySlot?.status !== 'Complete' &&
-                        mySlot?.completionConfirm?.status ===
-                          'volunteer_confirmed' && (
-                          <span className="inline-flex items-center gap-1 rounded bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-900">
-                            <CheckCircle2 className="h-3 w-3" />
-                            {isLo
-                              ? 'ຢືນຢັນສຳເລັດແລ້ວ · ລໍຖ້າຜູ້ນຳກວດສອບ'
-                              : 'Confirmed Completed · Awaiting Leader Verify'}
-                          </span>
-                        )}
-                      {mySlot?.status !== 'Complete' &&
-                        mySlot?.completionConfirm?.status ===
-                          'leader_declined' && (
-                          <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
-                            {isLo
-                              ? 'ຜູ້ນຳສົ່ງກັບ — ກະລຸນາກວດສອບຄືນ'
-                              : 'Returned by Leader — Please re-confirm'}
-                          </span>
-                        )}
-                    </div>
-                    <p className="mt-1 text-sm font-bold text-[#111111]">
-                      {getShiftActivitiesText(shift, lang)}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {isLo ? 'ຜູ້ນຳຮອບອາສາ: ' : 'Leads: '}
-                      {shift.leaders
-                        .map((l) =>
-                          resolveLeaderDisplayName(l, directoryLeaders),
-                        )
-                        .join(', ')}
-                    </p>
-                    {isPendingCancel && mySlot?.cancelRequest && (
-                      <p className="mt-1 text-xs text-amber-900">
-                        {isLo ? 'ເຫດຜົນ: ' : 'Reason: '}
-                        {mySlot.cancelRequest.reason} ·{' '}
-                        {isLo ? 'ຜູ້ມາແທນ: ' : 'Cover: '}
-                        {mySlot.cancelRequest.coverVolunteer}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {!isPendingAdmin &&
-                      !isPendingCancel &&
-                      mySlot &&
-                      onConfirmMyCompletion &&
-                      (mySlot.status === 'Complete' ? (
-                        <span className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 whitespace-nowrap">
-                          <CheckCircle2 className="h-4 w-4" />
-                          {isLo ? 'ຢືນຢັນສຳເລັດແລ້ວ' : 'Verified Completed'}
-                        </span>
-                      ) : mySlot.completionConfirm?.status ===
-                        'volunteer_confirmed' ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            void handleConfirmMyShiftCompletion(shift, false)
-                          }
-                          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-900 hover:bg-sky-100 whitespace-nowrap"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5 text-sky-700" />
-                          {isLo ? 'ຍົກເລີກການຢືນຢັນສຳເລັດ' : 'Undo Completed'}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            void handleConfirmMyShiftCompletion(shift, true)
-                          }
-                          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap"
-                        >
-                          <CheckCircle2 className="h-4 w-4" />
-                          {isLo ? 'ຢືນຢັນວ່າສຳເລັດຮອບແລ້ວ' : 'Confirm Completed'}
-                        </button>
-                      ))}
-
-                    {mySlot?.status === 'Complete' ? null : isPendingCancel ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleWithdrawCancelRequest(shift)}
-                          className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-slate-50 whitespace-nowrap"
-                        >
-                          {isLo ? 'ຖອນຄຳຂໍຍົກເລີກ' : 'Keep Shift'}
-                        </button>
-                        <a
-                          href={buildEmergencyLeadWhatsAppLink(
-                            shift,
-                            getDisplayName(currentUser),
-                            lang,
-                          )}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-3.5 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-200 whitespace-nowrap"
-                        >
-                          <MessageCircle className="h-3.5 w-3.5" />
-                          {isLo ? 'ແຊັດຫາຜູ້ນຳທາງ WhatsApp' : 'WhatsApp Lead'}
-                        </a>
-                      </>
-                    ) : withinOneWeek && !isLead && !isPendingAdmin ? (
-                      <>
-                        {!locked && (
-                          <button
-                            type="button"
-                            onClick={() => openEditShiftModal(shift)}
-                            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-orange-50 hover:border-orange-300 whitespace-nowrap"
-                          >
-                            <Edit3 className="h-3.5 w-3.5 text-[#FB5A0A]" />
-                            {copy.schedule.editShift}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setCancelRequestTarget(shift)}
-                          className="min-h-[40px] rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap"
-                        >
-                          {isLo
-                            ? 'ຂໍຍົກເລີກ (< 7 ວັນ)'
-                            : 'Request Cancel (< 7d)'}
-                        </button>
-                        {locked && (
-                          <a
-                            href={buildEmergencyLeadWhatsAppLink(
-                              shift,
-                              getDisplayName(currentUser),
-                              lang,
-                            )}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-3.5 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-200 whitespace-nowrap"
-                          >
-                            <MessageCircle className="h-3.5 w-3.5" />
-                            {isLo
-                              ? 'ແຊັດຫາຜູ້ນຳທາງ WhatsApp'
-                              : 'WhatsApp Lead'}
-                          </a>
-                        )}
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => openEditShiftModal(shift)}
-                          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-orange-50 hover:border-orange-300 whitespace-nowrap"
-                        >
-                          <Edit3 className="h-3.5 w-3.5 text-[#FB5A0A]" />
-                          {copy.schedule.editShift}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCancelTarget(shift)}
-                          className="min-h-[40px] rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap"
-                        >
-                          {copy.schedule.leaveShift}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
 
       {/* Volunteer Completion Roster & Admin Online Volunteer Quick-Add */}
       <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-5">

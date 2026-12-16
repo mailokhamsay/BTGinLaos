@@ -1102,6 +1102,27 @@ export default function App() {
                                 {formatDateWithYear(n.shiftDate, lang)} ({n.shiftTimeRange}) ·{' '}
                                 {n.shiftActivities.join(', ')}
                               </p>
+                              <p className="text-[10px] text-neutral-600">
+                                {n.actorName
+                                  ? `${lang === 'lo' ? 'ຈາກ' : 'From'} ${
+                                      n.actorRole
+                                        ? getRoleLabel(n.actorRole, lang)
+                                        : lang === 'lo'
+                                          ? 'ທີມງານ'
+                                          : 'Team'
+                                    }: ${n.actorName} · `
+                                  : ''}
+                                {lang === 'lo' ? 'ຜູ້ນຳ:' : 'Lead(s):'}{' '}
+                                {n.shiftLeaders
+                                  .map((l) =>
+                                    resolveLeaderDisplayName(
+                                      l,
+                                      directory?.leaders,
+                                    ),
+                                  )
+                                  .join(', ') ||
+                                  (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}
+                              </p>
                             </button>
                           );
                         })
@@ -1244,9 +1265,6 @@ export default function App() {
                 shifts={shifts}
                 directoryLeaders={directory?.leaders}
                 certificateRecords={certificateRecords}
-                notifications={notifications}
-                unreadNotificationCount={unreadNotificationCount}
-                onMarkNotificationsRead={handleMarkNotificationsRead}
                 appsScriptUrl={config.webAppUrl || undefined}
                 onAuthSuccess={handleAuthSuccess}
                 onSignOut={handleSignOut}

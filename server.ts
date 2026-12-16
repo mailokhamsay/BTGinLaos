@@ -1807,21 +1807,21 @@ async function createServer() {
       return;
     }
 
-    const isAdminOrLead =
-      Boolean(req.authUser) && isLeadOrAdminRole(req.authUser!.preferredRole);
+    const isAdmin =
+      Boolean(req.authUser) && req.authUser!.preferredRole === 'Admin';
 
-    if (isVolunteerResetCodeConfigured() && !isAdminOrLead) {
+    if (isVolunteerResetCodeConfigured() && !isAdmin) {
       res.status(403).json({
         error:
-          'Volunteer reset code is already configured. Only an Admin or Volunteer Lead can update it.',
+          'Volunteer reset code is already configured. Only an Admin can update it.',
       });
       return;
     }
 
-    if (!isAdminOrLead && isLeadAccessConfigured() && !verifyLeadAccessCode(leadAccessCode)) {
+    if (!isAdmin && !verifyAdminAccessCode(leadAccessCode)) {
       res.status(403).json({
         error:
-          'Coordinator / Admin Access Code is required to configure the volunteer reset code.',
+          'Admin Access Code is required to configure the volunteer reset code.',
       });
       return;
     }
