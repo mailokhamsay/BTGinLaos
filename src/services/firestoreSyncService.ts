@@ -10,6 +10,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
   type FieldValue,
   type Timestamp,
@@ -311,6 +312,30 @@ export interface LiveCloudCallbacks {
   onCertificatesChange: (records: CertificateVerificationRecord[]) => void;
 }
 
+const PUBLIC_SHIFT_STATUSES = ['Pending', 'Complete', 'Not show up'] as const;
+const PUBLIC_CERT_TYPES = [
+  'volunteer',
+  'volunteer_leader',
+  'fundraising',
+  'donation',
+] as const;
+
+function buildPublicShiftsQuery() {
+  return query(
+    collection(db!, 'shifts'),
+    where('status', 'in', [...PUBLIC_SHIFT_STATUSES]),
+    limit(250),
+  );
+}
+
+function buildPublicCertificatesQuery() {
+  return query(
+    collection(db!, 'certificates'),
+    where('certificateType', 'in', [...PUBLIC_CERT_TYPES]),
+    limit(250),
+  );
+}
+
 export function subscribeLiveCloudState(
   callbacks: LiveCloudCallbacks,
 ): () => void {
@@ -318,7 +343,7 @@ export function subscribeLiveCloudState(
     return () => {};
   }
 
-  const shiftsQuery = query(collection(db, 'shifts'), limit(250));
+  const shiftsQuery = buildPublicShiftsQuery();
   const unsubShifts = onSnapshot(
     shiftsQuery,
     (snapshot) => {
@@ -405,7 +430,7 @@ export function subscribeLiveCloudState(
     },
   );
 
-  const certsQuery = query(collection(db, 'certificates'), limit(250));
+  const certsQuery = buildPublicCertificatesQuery();
   const unsubCerts = onSnapshot(
     certsQuery,
     (snapshot) => {
@@ -445,10 +470,10 @@ export async function fetchLiveCloudSnapshot(): Promise<{
   try {
     const [shiftsSnap, guidelinesSnap, directorySnap, certsSnap] =
       await Promise.all([
-        getDocs(query(collection(db, 'shifts'), limit(250))),
+        getDocs(buildPublicShiftsQuery()),
         getDoc(doc(db, 'appConfig', 'guidelines')),
         getDoc(doc(db, 'appConfig', 'directory')),
-        getDocs(query(collection(db, 'certificates'), limit(250))),
+        getDocs(buildPublicCertificatesQuery()),
       ]);
 
     const shifts = sortShifts(
@@ -591,7 +616,7 @@ export async function publishShiftsBatchToCloud(
   if (!isFirebaseReady() || !db || !isFirebaseAdminUser()) return false;
 
   try {
-    const existingSnap = await getDocs(query(collection(db, 'shifts'), limit(250)));
+    const existingSnap = await getDocs(buildPublicShiftsQuery());
     const existingCreatedMap = new Map<string, Timestamp>();
     existingSnap.docs.forEach((d) => {
       const createdAt = (d.data() as Record<string, unknown>).createdAt as

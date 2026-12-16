@@ -268,7 +268,7 @@ service cloud.firestore {
     // 3. Public Certificate Verification Registry (PII-free)
     match /certificates/{certId} {
       allow get: if isValidId(certId);
-      allow list: if resource.data.key is string;
+      allow list: if resource.data.certificateType in ['volunteer', 'volunteer_leader', 'fundraising', 'donation'];
       allow create, update: if isVerifiedUser() &&
         isValidId(certId) &&
         isValidCertificateRecord(incoming(), certId) &&
