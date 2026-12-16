@@ -1138,8 +1138,16 @@ export default function App() {
                 type="button"
                 onClick={() => setSettingsOpen(true)}
                 className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-neutral-200 bg-white text-[#111111] hover:bg-[#FCFCFA] hover:border-[#FB5A0A]/50"
-                aria-label={copy.common.settingsLink}
-                title={copy.common.settingsLink}
+                aria-label={
+                  lang === 'lo'
+                    ? 'ຕັ້ງຄ່າບັນຊີ ແລະ ອອກຈາກລະບົບ'
+                    : 'Account Settings & Log Out'
+                }
+                title={
+                  lang === 'lo'
+                    ? 'ຕັ້ງຄ່າບັນຊີ ແລະ ອອກຈາກລະບົບ'
+                    : 'Account Settings & Log Out'
+                }
               >
                 <Settings className="h-4 w-4" />
               </button>
@@ -1385,6 +1393,7 @@ export default function App() {
       <SettingsModal
         open={Boolean(currentUser) && settingsOpen}
         lang={lang}
+        currentUser={currentUser}
         config={config}
         shifts={shifts}
         workspaceUser={workspaceUser}
@@ -1392,6 +1401,10 @@ export default function App() {
         onAdminSessionLinked={handleAuthSuccess}
         onSaveConfig={handleSaveConfig}
         onFetchAppsScript={() => fetchSchedule(true)}
+        onSignOut={async () => {
+          setSettingsOpen(false);
+          await handleSignOut();
+        }}
         onClose={() => setSettingsOpen(false)}
       />
 

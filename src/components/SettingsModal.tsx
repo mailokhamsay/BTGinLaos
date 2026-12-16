@@ -6,9 +6,11 @@ import {
   ExternalLink,
   FileSpreadsheet,
   FolderOpen,
+  KeyRound,
   LogOut,
   RefreshCw,
   UploadCloud,
+  UserCircle2,
   X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
@@ -29,12 +31,13 @@ import {
   syncScheduleToGoogleSheet,
 } from '../services/workspaceService.ts';
 import { UI_COPY } from '../data/translations.ts';
-import { getRoleLabel } from '../utils/shiftHelpers.ts';
+import { getDisplayName, getRoleLabel } from '../utils/shiftHelpers.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 
 interface SettingsModalProps {
   open: boolean;
   lang: UILanguage;
+  currentUser: VolunteerUser | null;
   config: AppsScriptConfig;
   shifts: ShiftSlot[];
   workspaceUser: User | null;
@@ -42,12 +45,14 @@ interface SettingsModalProps {
   onAdminSessionLinked: (user: VolunteerUser) => void;
   onSaveConfig: (next: AppsScriptConfig) => void;
   onFetchAppsScript: () => Promise<void>;
+  onSignOut: () => Promise<void> | void;
   onClose: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   lang,
+  currentUser,
   config,
   shifts,
   workspaceUser,
@@ -55,9 +60,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onAdminSessionLinked,
   onSaveConfig,
   onFetchAppsScript,
+  onSignOut,
   onClose,
 }) => {
   const copy = UI_COPY[lang];
+  const isLo = lang === 'lo';
+  const isAdmin = currentUser?.preferredRole === 'Admin';
   const [webAppUrl, setWebAppUrl] = useState(config.webAppUrl);
   const [spreadsheetId, setSpreadsheetId] = useState(config.spreadsheetId);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -67,8 +75,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [driveFiles, setDriveFiles] = useState<DriveFileItem[]>([]);
   const [driveQuery, setDriveQuery] = useState('');
   const [confirmPushOpen, setConfirmPushOpen] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmNewPasswordInput, setConfirmNewPasswordInput] = useState('');
+  const [signingOut, setSigningOut] = useState(false);
 
   if (!open) return null;
+
+  const handleChangePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPasswordInput !== confirmNewPasswordInput) {
+      setErrorMsg(
+        isLo
+          ? 'ລະຫັດຜ່ານໃໝ່ທັງສອງຊ່ອງບໍ່ກົງກັນ.'
+          : 'New passwords do not match.',
+      );
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await apiService.changePassword({
+        currentPassword: currentPasswordInput || undefined,
+        newPassword: newPasswordInput,
+      });
+      setCurrentPasswordInput('');
+      setNewPasswordInput('');
+      setConfirmNewPasswordInput('');
+      setChangingPassword(false);
+      setStatusMsg(
+        isLo ? 'ປ່ຽນລະຫັດຜ່ານສຳເລັດແລ້ວ.' : 'Password updated successfully.',
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ບໍ່ສາມາດປ່ຽນລະຫັດຜ່ານໄດ້.'
+            : 'Could not change password.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSignOutClick = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await onSignOut();
+    } finally {
+      setSigningOut(false);
+    }
+  };
 
   const handleSave = () => {
     const next: AppsScriptConfig = {
@@ -271,12 +332,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 id="settings-modal-title"
                 className="text-xl font-bold text-[#111111]"
               >
-                {copy.settings.title}
+                {isAdmin
+                  ? isLo
+                    ? 'ການຕັ້ງຄ່າບັນຊີ ແລະ ລະບົບ'
+                    : 'Account & System Settings'
+                  : isLo
+                    ? 'ການຕັ້ງຄ່າບັນຊີ'
+                    : 'Account Settings'}
               </h2>
               <p className="mt-1 text-sm text-neutral-700">
-                {lang === 'lo'
-                  ? 'ເຊື່ອມຕໍ່ຜ່ານ Google Sheets ແລະ Google Drive ຫຼື ວາງລິ້ງ Google Apps Script Web App.'
-                  : 'Connect via Google Sheets & Drive or paste your Google Apps Script Web App URL.'}
+                {isAdmin
+                  ? isLo
+                    ? 'ຈັດການລະຫັດຜ່ານ, ອອກຈາກລະບົບ, ແລະ ການເຊື່ອມຕໍ່ Google Sheets / Drive.'
+                    : 'Manage your password, sign out, and configure Google Sheets & Drive sync.'
+                  : isLo
+                    ? 'ປ່ຽນລະຫັດຜ່ານ ຫຼື ອອກຈາກລະບົບບັນຊີຂອງທ່ານ.'
+                    : 'Update your password or log out of your account.'}
               </p>
             </div>
             <button
@@ -300,15 +371,145 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
-          {/* Section 1: Google Sheets & Google Drive */}
-          <div className="mt-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-[#111111]">
-                  {lang === 'lo'
-                    ? '1. ການເຊື່ອມຕໍ່ໂດຍກົງກັບ Google Sheets ແລະ Google Drive'
-                    : '1. Google Sheets & Google Drive Direct Sync'}
-                </h3>
+          {/* Account & Security (All Logged-In Users) */}
+          {currentUser && (
+            <div className="mt-5 rounded-xl border border-neutral-200 bg-[#FCFCFA] p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FB5A0A]/10 text-[#FB5A0A]">
+                    <UserCircle2 className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#111111] truncate">
+                      {getDisplayName(currentUser)}
+                    </p>
+                    <p className="text-xs text-neutral-600 truncate">
+                      {getRoleLabel(currentUser.preferredRole, lang)}
+                      {currentUser.phone ? ` · ${currentUser.phone}` : ''}
+                      {currentUser.email ? ` · ${currentUser.email}` : ''}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChangingPassword((v) => !v);
+                      setErrorMsg(null);
+                      setStatusMsg(null);
+                    }}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-neutral-50 whitespace-nowrap shrink-0"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                    {copy.account.changePassword}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSignOutClick}
+                    disabled={signingOut}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    {signingOut
+                      ? isLo
+                        ? 'ກຳລັງອອກ...'
+                        : 'Logging out...'
+                      : copy.account.signOut}
+                  </button>
+                </div>
+              </div>
+
+              {changingPassword && (
+                <form
+                  onSubmit={handleChangePasswordSubmit}
+                  className="pt-4 border-t border-neutral-200 grid gap-3 sm:grid-cols-3"
+                >
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {isLo
+                        ? 'ລະຫັດຜ່ານປັດຈຸບັນ (ຖ້າມີ)'
+                        : 'Current Password (if set)'}
+                    </label>
+                    <input
+                      type="password"
+                      value={currentPasswordInput}
+                      onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                      placeholder={
+                        isLo ? 'ປ້ອນລະຫັດຜ່ານປັດຈຸບັນ' : 'Enter current password'
+                      }
+                      className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {isLo
+                        ? 'ລະຫັດຜ່ານໃໝ່ (ຢ່າງໜ້ອຍ 4 ຕົວ)'
+                        : 'New Password (min 4 chars)'}
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={4}
+                      value={newPasswordInput}
+                      onChange={(e) => setNewPasswordInput(e.target.value)}
+                      className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {isLo ? 'ຢືນຢັນລະຫັດຜ່ານໃໝ່' : 'Confirm New Password'}
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={4}
+                      value={confirmNewPasswordInput}
+                      onChange={(e) =>
+                        setConfirmNewPasswordInput(e.target.value)
+                      }
+                      className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+                  <div className="sm:col-span-3 flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setChangingPassword(false)}
+                      className="min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-neutral-700 hover:bg-neutral-50"
+                    >
+                      {copy.common.cancel}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="min-h-[38px] rounded-lg bg-[#FB5A0A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#E04D05] disabled:opacity-50"
+                    >
+                      {busy
+                        ? isLo
+                          ? 'ກຳລັງບັນທຶກ...'
+                          : 'Saving...'
+                        : isLo
+                          ? 'ອັບເດດລະຫັດຜ່ານ'
+                          : 'Update Password'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
+          {/* Admin Backend Settings: Google Sheets & Google Drive */}
+          {isAdmin && (
+            <>
+              {/* Section 1: Google Sheets & Google Drive */}
+              <div className="mt-6 pt-5 border-t border-neutral-200 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#111111]">
+                      {lang === 'lo'
+                        ? '1. ການເຊື່ອມຕໍ່ໂດຍກົງກັບ Google Sheets ແລະ Google Drive'
+                        : '1. Google Sheets & Google Drive Direct Sync'}
+                    </h3>
                 <p className="text-xs text-neutral-600">
                   {lang === 'lo'
                     ? 'ເຂົ້າສູ່ລະບົບດ້ວຍບັນຊີ Google ເພື່ອຄົ້ນຫາໄຟລ໌ໃນ Google Drive ແລະ ອັບເດດຂໍ້ມູນໄປຍັງ Google Sheets.'
@@ -616,7 +817,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </>
               )}
             </div>
-          </div>
+              </div>
+            </>
+          )}
         </div>
       </div>
 

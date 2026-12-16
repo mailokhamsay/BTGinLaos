@@ -10,7 +10,6 @@ import {
   History,
   KeyRound,
   Lock,
-  LogOut,
   MessageCircle,
   Plus,
   Search,
@@ -181,10 +180,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
   // Edit profile & change password state
   const [editingProfile, setEditingProfile] = useState(false);
-  const [changingPassword, setChangingPassword] = useState(false);
-  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
-  const [newPasswordInput, setNewPasswordInput] = useState('');
-  const [confirmNewPasswordInput, setConfirmNewPasswordInput] = useState('');
   const [editName, setEditName] = useState('');
   const [editNickname, setEditNickname] = useState('');
   const [editPhone, setEditPhone] = useState('');
@@ -318,22 +313,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
   useEffect(() => {
     onDirtyChange?.(
-      'account-change-pw',
-      Boolean(
-        changingPassword &&
-          (currentPasswordInput || newPasswordInput || confirmNewPasswordInput),
-      ),
-    );
-  }, [
-    changingPassword,
-    currentPasswordInput,
-    newPasswordInput,
-    confirmNewPasswordInput,
-    onDirtyChange,
-  ]);
-
-  useEffect(() => {
-    onDirtyChange?.(
       'account-lead-grant',
       Boolean(
         editingGrantId ||
@@ -379,6 +358,49 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
       );
   }, [shifts, currentUser]);
+
+  const profileShiftStats = useMemo(() => {
+    if (!currentUser) {
+      return { total: 0, completed: 0, cancelOrNoShow: 0 };
+    }
+    const userDigits = currentUser.phone.replace(/\D/g, '');
+    let completed = 0;
+    let cancelOrNoShow = 0;
+    for (const s of myShifts) {
+      const mySlot = s.participants.find(
+        (p) =>
+          p.volunteerId === currentUser.id ||
+          (userDigits.length >= 7 &&
+            p.phone.replace(/\D/g, '') === userDigits),
+      );
+      const isNoShowOrCancel =
+        mySlot?.status === 'Not show up' ||
+        s.status === 'Not show up' ||
+        mySlot?.cancelRequest?.status === 'pending_approval' ||
+        mySlot?.approvalStatus === 'rejected';
+      const isDone =
+        !isNoShowOrCancel &&
+        (mySlot?.status === 'Complete' || s.status === 'Complete');
+      if (isDone) completed += 1;
+      if (isNoShowOrCancel) cancelOrNoShow += 1;
+    }
+    return {
+      total: myShifts.length,
+      completed,
+      cancelOrNoShow,
+    };
+  }, [currentUser, myShifts]);
+
+  const profileInitials = useMemo(() => {
+    if (!currentUser) return 'BT';
+    const parts = (currentUser.fullName || currentUser.nickname || '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (parts.length === 0) return 'BT';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }, [currentUser]);
 
   const allScheduleYears = useMemo(() => getAvailableYears(shifts), [shifts]);
   const myShiftYears = useMemo(() => getAvailableYears(myShifts), [myShifts]);
@@ -654,46 +676,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     }
   };
 
-  const handleChangePasswordSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (newPasswordInput !== confirmNewPasswordInput) {
-      setErrorMsg(
-        isLo
-          ? 'ລະຫັດຜ່ານໃໝ່ທັງສອງຊ່ອງບໍ່ກົງກັນ.'
-          : 'New passwords do not match.',
-      );
-      return;
-    }
-    setBusy(true);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    try {
-      await apiService.changePassword({
-        currentPassword: currentPasswordInput || undefined,
-        newPassword: newPasswordInput,
-      });
-      setCurrentPasswordInput('');
-      setNewPasswordInput('');
-      setConfirmNewPasswordInput('');
-      setChangingPassword(false);
-      setSuccessMsg(
-        isLo
-          ? 'ປ່ຽນລະຫັດຜ່ານສຳເລັດແລ້ວ.'
-          : 'Password updated successfully.',
-      );
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : isLo
-            ? 'ບໍ່ສາມາດປ່ຽນລະຫັດຜ່ານໄດ້.'
-            : 'Could not change password.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleAdminUpdateResetCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (adminNewResetCode.trim().length < 4) return;
@@ -893,13 +875,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         source: 'manual',
       });
       setSuccessMsg(
-        projectReleaseStatus.projectEnded
-          ? isLo
-            ? `ຢືນຢັນ "${cleanName}" (${getCertificateTypeLabel(customCertType, lang)}) ແລ້ວ — ພ້ອມພິມ ແລະ ບັນທຶກ PDF.`
-            : `Verified "${cleanName}" (${getCertificateTypeLabel(customCertType, lang)}) — 1 certificate unlocked for printing & PDF.`
-          : isLo
-            ? `ຢືນຢັນລ່ວງໜ້າສຳລັບ "${cleanName}" (${getCertificateTypeLabel(customCertType, lang)}) ແລ້ວ — ຈະເປີດໃຫ້ດາວໂຫຼດຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel}).`
-            : `Pre-verified "${cleanName}" (${getCertificateTypeLabel(customCertType, lang)}) — 1 certificate per person, queued to release at the end of the project (${projectReleaseStatus.releaseDateLabel}).`,
+        isLo
+          ? `ອະນຸມັດ "${cleanName}" (${getCertificateTypeLabel(customCertType, lang)}) ແລ້ວ — ພ້ອມບັນທຶກ PDF ແລະ ພິມ.`
+          : `Approved "${cleanName}" (${getCertificateTypeLabel(customCertType, lang)}) — Save PDF & Print unlocked.`,
       );
       setCustomCertName('');
       setCustomCertNote('');
@@ -934,16 +912,12 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       });
       setSuccessMsg(
         nextVerified
-          ? projectReleaseStatus.projectEnded
-            ? isLo
-              ? `ຢືນຢັນ "${c.fullName}" ແລ້ວ — ພ້ອມພິມ ແລະ ບັນທຶກ PDF.`
-              : `Verified "${c.fullName}" — Print / Save PDF is now unlocked.`
-            : isLo
-              ? `ຢືນຢັນລ່ວງໜ້າ "${c.fullName}" ແລ້ວ — ຈະເປີດໃຫ້ດາວໂຫຼດຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel}).`
-              : `Pre-verified "${c.fullName}" — certificate will release at the end of the project (${projectReleaseStatus.releaseDateLabel}).`
+          ? isLo
+            ? `ອະນຸມັດ "${c.fullName}" ແລ້ວ — ພ້ອມບັນທຶກ PDF ແລະ ພິມ.`
+            : `Approved "${c.fullName}" — Save PDF & Print is now unlocked.`
           : isLo
-            ? `ຍົກເລີກການຢືນຢັນສຳລັບ "${c.fullName}" ແລ້ວ.`
-            : `Verification revoked for "${c.fullName}".`,
+            ? `ຍົກເລີກການອະນຸມັດສຳລັບ "${c.fullName}" ແລ້ວ.`
+            : `Approval revoked for "${c.fullName}".`,
       );
     } catch (err) {
       setErrorMsg(
@@ -980,7 +954,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     if (isSelf) {
       setInspectedProfile(null);
       setEditingProfile(true);
-      setChangingPassword(false);
     } else {
       setInspectedProfile({ summary, profile: matchedProfile });
       setCertSearch(summary.fullName);
@@ -1464,70 +1437,151 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       <section
         id="volunteer-profile-section"
         ref={profileSectionRef}
-        className="rounded-2xl bg-white border border-slate-200 p-6 scroll-mt-20"
+        className="relative overflow-hidden rounded-2xl bg-white border border-slate-200 p-6 pt-7 shadow-xs scroll-mt-20"
       >
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold text-[#FB5A0A]">
-              {getRoleLabel(currentUser.preferredRole, lang)} ·{' '}
-              {getModeLabel(currentUser.participationMode || 'onsite', lang)} ·{' '}
-              {getSpokenLangLabel(currentUser.languages, lang)}
-              {currentUser.preferredRole === 'Admin'
-                ? isLo
-                  ? ' · ສິດແກ້ໄຂຂໍ້ມູນເຕັມຮູບແບບ'
-                  : ' · Full Manual Edit Privileges Active'
-                : ''}
-            </p>
-            <h1 className="mt-1 text-2xl font-bold text-[#111111]">
-              {getDisplayName(currentUser)}
-            </h1>
-            <p className="mt-0.5 text-xs text-slate-500">
-              {isLo
-                ? 'ຊື່ ແລະ ນາມສະກຸນພາສາອັງກິດ (ສຳລັບໃບຢັ້ງຢືນ): '
-                : 'English Full Name (Certificate): '}
-              <span className="font-semibold text-[#111111]">
-                {currentUser.fullName}
-              </span>
-            </p>
-            <p className="mt-1 font-mono-tabular text-sm text-slate-600">
-              {currentUser.phone}
-              {currentUser.email ? ` · ${currentUser.email}` : ''}
-            </p>
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-1.5 bg-gradient-to-r from-[#FB5A0A] via-[#FF7D3B] to-[#FB5A0A]"
+        />
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-4 min-w-0">
+              <div
+                aria-hidden="true"
+                className="flex h-14 w-14 sm:h-16 sm:w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#FB5A0A] to-[#D94602] text-white text-lg sm:text-xl font-extrabold tracking-tight shadow-md shadow-[#FB5A0A]/20 ring-4 ring-[#FB5A0A]/10 select-none"
+              >
+                {profileInitials}
+              </div>
+
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[#FB5A0A]">
+                  {getRoleLabel(currentUser.preferredRole, lang)} ·{' '}
+                  {getModeLabel(
+                    currentUser.participationMode || 'onsite',
+                    lang,
+                  )}{' '}
+                  · {getSpokenLangLabel(currentUser.languages, lang)}
+                  {currentUser.preferredRole === 'Admin'
+                    ? isLo
+                      ? ' · ສິດແກ້ໄຂຂໍ້ມູນເຕັມຮູບແບບ'
+                      : ' · Full Manual Edit Privileges Active'
+                    : ''}
+                </p>
+                <h1 className="mt-1 text-2xl sm:text-3xl font-extrabold tracking-tight text-[#111111] truncate">
+                  {getDisplayName(currentUser)}
+                </h1>
+                <p className="mt-1 text-xs text-slate-600">
+                  {isLo
+                    ? 'ຊື່ ແລະ ນາມສະກຸນພາສາອັງກິດ (ສຳລັບໃບຢັ້ງຢືນ): '
+                    : 'English Full Name (Certificate): '}
+                  <span className="font-semibold text-[#111111]">
+                    {currentUser.fullName}
+                  </span>
+                </p>
+                <p className="mt-0.5 font-mono-tabular text-xs sm:text-sm text-slate-500">
+                  {currentUser.phone}
+                  {currentUser.email ? ` · ${currentUser.email}` : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProfile((v) => !v);
+                }}
+                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-[#111111] transition-colors hover:border-[#FB5A0A] hover:text-[#FB5A0A] whitespace-nowrap shrink-0"
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+                {copy.account.editProfile}
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                setEditingProfile((v) => !v);
-                setChangingPassword(false);
-              }}
-              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <Edit3 className="h-3.5 w-3.5" />
-              {copy.account.editProfile}
-            </button>
+          {/* Shift Impact Summary Strip: Total Shift | Completed | Cancel/Not Show-up */}
+          <div className="rounded-xl border border-slate-200 bg-[#FCFCFA] overflow-hidden">
+            <div className="grid grid-cols-3 divide-x divide-slate-200">
+              <div className="px-3 sm:px-5 py-3.5 sm:py-4 text-center sm:text-left">
+                <p className="text-[11px] sm:text-xs font-semibold text-slate-500">
+                  {isLo ? 'ຮອບອາສາທັງໝົດ' : 'Total Shift'}
+                </p>
+                <p className="mt-1 text-2xl sm:text-3xl font-extrabold font-mono-tabular text-[#111111] leading-none">
+                  {profileShiftStats.total}
+                </p>
+                <p className="mt-1.5 text-[11px] text-slate-500 hidden sm:block">
+                  {isLo ? 'ຮອບທີ່ລົງທະບຽນທັງໝົດ' : 'Registered shifts'}
+                </p>
+              </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setChangingPassword((v) => !v);
-                setEditingProfile(false);
-              }}
-              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              {copy.account.changePassword}
-            </button>
+              <div className="px-3 sm:px-5 py-3.5 sm:py-4 text-center sm:text-left">
+                <p className="text-[11px] sm:text-xs font-semibold text-slate-500">
+                  {isLo ? 'ສຳເລັດແລ້ວ' : 'Completed'}
+                </p>
+                <p
+                  className={`mt-1 text-2xl sm:text-3xl font-extrabold font-mono-tabular leading-none ${
+                    profileShiftStats.completed > 0
+                      ? 'text-[#FB5A0A]'
+                      : 'text-[#111111]'
+                  }`}
+                >
+                  {profileShiftStats.completed}
+                </p>
+                <p className="mt-1.5 text-[11px] text-slate-500 hidden sm:block">
+                  {profileShiftStats.total > 0
+                    ? `${Math.round(
+                        (profileShiftStats.completed /
+                          profileShiftStats.total) *
+                          100,
+                      )}% ${isLo ? 'ສຳເລັດ' : 'completion rate'}`
+                    : isLo
+                      ? 'ຍັງບໍ່ມີຮອບທີ່ສຳເລັດ'
+                      : 'Verified completed'}
+                </p>
+              </div>
 
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              {copy.account.signOut}
-            </button>
+              <div className="px-3 sm:px-5 py-3.5 sm:py-4 text-center sm:text-left">
+                <p className="text-[11px] sm:text-xs font-semibold text-slate-500">
+                  {isLo ? 'ຍົກເລີກ / ບໍ່ມາຮ່ວມ' : 'Cancel / Not Show-up'}
+                </p>
+                <p
+                  className={`mt-1 text-2xl sm:text-3xl font-extrabold font-mono-tabular leading-none ${
+                    profileShiftStats.cancelOrNoShow > 0
+                      ? 'text-rose-700'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {profileShiftStats.cancelOrNoShow}
+                </p>
+                <p className="mt-1.5 text-[11px] text-slate-500 hidden sm:block">
+                  {profileShiftStats.cancelOrNoShow === 0
+                    ? isLo
+                      ? 'ບໍ່ມີປະຫວັດຂາດຮອບ'
+                      : 'Perfect attendance'
+                    : isLo
+                      ? 'ລວມຄຳຂໍຍົກເລີກ / ຂາດຮອບ'
+                      : 'Canceled or missed'}
+                </p>
+              </div>
+            </div>
+
+            {profileShiftStats.total > 0 && (
+              <div className="h-1.5 w-full bg-slate-200/80">
+                <div
+                  className="h-full bg-[#FB5A0A] transition-all duration-300"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round(
+                        (profileShiftStats.completed /
+                          profileShiftStats.total) *
+                          100,
+                      ),
+                    )}%`,
+                  }}
+                />
+              </div>
+            )}
           </div>
         </div>
 
@@ -1709,80 +1763,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           </form>
         )}
 
-        {changingPassword && (
-          <form
-            onSubmit={handleChangePasswordSubmit}
-            className="mt-6 pt-5 border-t border-slate-100 grid gap-4 sm:grid-cols-3"
-          >
-            <div>
-              <label className="block text-xs font-semibold text-[#111111] mb-1">
-                {isLo
-                  ? 'ລະຫັດຜ່ານປັດຈຸບັນ (ຖ້າມີ)'
-                  : 'Current Password (if set)'}
-              </label>
-              <input
-                type="password"
-                value={currentPasswordInput}
-                onChange={(e) => setCurrentPasswordInput(e.target.value)}
-                placeholder={
-                  isLo ? 'ປ້ອນລະຫັດຜ່ານປັດຈຸບັນ' : 'Enter current password'
-                }
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#111111]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#111111] mb-1">
-                {isLo
-                  ? 'ລະຫັດຜ່ານໃໝ່ (ຢ່າງໜ້ອຍ 4 ຕົວ)'
-                  : 'New Password (min 4 chars)'}
-              </label>
-              <input
-                type="password"
-                required
-                minLength={4}
-                value={newPasswordInput}
-                onChange={(e) => setNewPasswordInput(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#111111]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#111111] mb-1">
-                {isLo ? 'ຢືນຢັນລະຫັດຜ່ານໃໝ່' : 'Confirm New Password'}
-              </label>
-              <input
-                type="password"
-                required
-                minLength={4}
-                value={confirmNewPasswordInput}
-                onChange={(e) => setConfirmNewPasswordInput(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#111111]"
-              />
-            </div>
-            <div className="sm:col-span-3 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setChangingPassword(false)}
-                className="min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                {copy.common.cancel}
-              </button>
-              <button
-                type="submit"
-                disabled={busy}
-                className="min-h-[40px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05] disabled:opacity-50"
-              >
-                {busy
-                  ? isLo
-                    ? 'ກຳລັງບັນທຶກ...'
-                    : 'Saving...'
-                  : isLo
-                    ? 'ອັບເດດລະຫັດຜ່ານ'
-                    : 'Update Password'}
-              </button>
-            </div>
-          </form>
-        )}
-
         {/* Admin-Only Volunteer Password Reset Code Box inside Admin Profile */}
         {isAdmin && (
           <div className="mt-5 pt-5 border-t border-slate-100">
@@ -1866,40 +1846,77 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       </section>
 
       {/* My Project Certificate Eligibility Card */}
-      {myCertificateSummary && (
-        <section className="rounded-2xl bg-white border border-slate-200 p-6">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <Award className="h-6 w-6 text-[#FB5A0A] shrink-0 mt-0.5" />
-              <div>
-                <h2 className="text-lg font-bold text-[#111111]">
-                  {copy.certificates.title}
-                </h2>
-                <p className="mt-0.5 text-xs text-slate-600">
-                  {isLo ? 'ຊື່ເທິງໃບຢັ້ງຢືນ: ' : 'Certificate Name: '}
-                  <span className="font-semibold text-[#111111]">
-                    {myCertificateSummary.fullName}
-                  </span>{' '}
-                  · {isLo ? 'ປະເພດ: ' : 'Type: '}
-                  <span className="font-semibold text-[#111111]">
-                    {getCertificateTypeLabel(
-                      myCertificateSummary.certificateType,
-                      lang,
-                    )}
-                  </span>{' '}
-                  · {isLo ? 'ສຳເລັດແລ້ວ: ' : 'Completed: '}
-                  <span className="font-mono-tabular font-bold text-[#111111]">
-                    {myCertificateSummary.completedCount}
-                  </span>{' '}
-                  (
-                  {isLo
-                    ? `${myCertificateSummary.onsiteCompletedCount} ລົງພື້ນທີ່, ${myCertificateSummary.onlineCompletedCount} ອອນລາຍ`
-                    : `${myCertificateSummary.onsiteCompletedCount} On-Site, ${myCertificateSummary.onlineCompletedCount} Online`}
-                  )
-                </p>
-                <p className="mt-1 text-xs text-slate-500">
-                  {myCertificateSummary.verified
-                    ? projectReleaseStatus.projectEnded
+      {myCertificateSummary && (() => {
+        const hasCompletedShift =
+          myCertificateSummary.completedCount >= 1 ||
+          Boolean(myCertificateSummary.verified);
+        return (
+          <section
+            className={`rounded-2xl border p-6 transition-colors ${
+              hasCompletedShift
+                ? 'bg-[#FB5A0A] border-[#E04D05] text-white shadow-sm'
+                : 'bg-white border-slate-200 text-[#111111]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <Award
+                  className={`h-6 w-6 shrink-0 mt-0.5 ${
+                    hasCompletedShift ? 'text-white' : 'text-[#FB5A0A]'
+                  }`}
+                />
+                <div>
+                  <h2
+                    className={`text-lg font-bold ${
+                      hasCompletedShift ? 'text-white' : 'text-[#111111]'
+                    }`}
+                  >
+                    {isLo ? 'ໃບຢັ້ງຢືນຂອບໃຈ' : 'Thank You Certificate'}
+                  </h2>
+                  <p
+                    className={`mt-0.5 text-xs ${
+                      hasCompletedShift ? 'text-white/90' : 'text-slate-600'
+                    }`}
+                  >
+                    {isLo ? 'ຊື່ເທິງໃບຢັ້ງຢືນ: ' : 'Certificate Name: '}
+                    <span
+                      className={`font-semibold ${
+                        hasCompletedShift ? 'text-white' : 'text-[#111111]'
+                      }`}
+                    >
+                      {myCertificateSummary.fullName}
+                    </span>{' '}
+                    · {isLo ? 'ປະເພດ: ' : 'Type: '}
+                    <span
+                      className={`font-semibold ${
+                        hasCompletedShift ? 'text-white' : 'text-[#111111]'
+                      }`}
+                    >
+                      {getCertificateTypeLabel(
+                        myCertificateSummary.certificateType,
+                        lang,
+                      )}
+                    </span>{' '}
+                    · {isLo ? 'ສຳເລັດແລ້ວ: ' : 'Completed: '}
+                    <span
+                      className={`font-mono-tabular font-bold ${
+                        hasCompletedShift ? 'text-white' : 'text-[#111111]'
+                      }`}
+                    >
+                      {myCertificateSummary.completedCount}
+                    </span>{' '}
+                    (
+                    {isLo
+                      ? `${myCertificateSummary.onsiteCompletedCount} ລົງພື້ນທີ່, ${myCertificateSummary.onlineCompletedCount} ອອນລາຍ`
+                      : `${myCertificateSummary.onsiteCompletedCount} On-Site, ${myCertificateSummary.onlineCompletedCount} Online`}
+                    )
+                  </p>
+                  <p
+                    className={`mt-1 text-xs ${
+                      hasCompletedShift ? 'text-white/90' : 'text-slate-500'
+                    }`}
+                  >
+                    {myCertificateSummary.verified
                       ? `${copy.certificates.unlockedLabel}${
                           myCertificateSummary.verifiedBy
                             ? isLo
@@ -1907,60 +1924,55 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                               : ` by ${myCertificateSummary.verifiedBy}`
                             : ''
                         } — ${isLo ? 'ລະຫັດ' : 'ID'}: ${myCertificateSummary.certificateId}`
-                      : isLo
-                        ? `ຢືນຢັນແລ້ວ · ຈະເປີດໃຫ້ດາວໂຫຼດຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel}) — 1 ຄົນຕໍ່ 1 ໃບ`
-                        : `Pre-Verified${
-                            myCertificateSummary.verifiedBy
-                              ? ` by ${myCertificateSummary.verifiedBy}`
-                              : ''
-                          } · Releases at End of Project (${projectReleaseStatus.releaseDateLabel}) — 1 certificate per person`
-                    : `${copy.certificates.pendingVerifyLabel} · ${
-                        isLo
-                          ? `ອອກໃຫ້ຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel}) · 1 ຄົນຕໍ່ 1 ໃບ`
-                          : `Releases at End of Project (${projectReleaseStatus.releaseDateLabel}) · 1 certificate per person`
-                      }`}
-                </p>
+                      : `${copy.certificates.pendingVerifyLabel} · ${
+                          isLo
+                            ? '1 ຄົນຕໍ່ 1 ໃບ · ເປີດບັນທຶກ PDF ແລະ ພິມຫຼັງ Admin ອະນຸມັດ'
+                            : '1 certificate per person · Save PDF & Print unlock after Admin approval'
+                        }`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectedProfile(null);
+                    setEditingProfile(true);
+                    scrollToProfileSection();
+                  }}
+                  className={`min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
+                    hasCompletedShift
+                      ? 'border-white/40 bg-white/15 text-white hover:bg-white/25'
+                      : 'border-slate-300 bg-white text-[#111111] hover:bg-slate-50'
+                  }`}
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                  {isLo ? 'ກວດສອບຂໍ້ມູນສ່ວນຕົວ' : 'Recheck Profile'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCertificate(myCertificateSummary)}
+                  className={`min-h-[42px] inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
+                    hasCompletedShift
+                      ? myCertificateSummary.verified
+                        ? 'bg-white text-[#FB5A0A] hover:bg-orange-50 shadow-xs'
+                        : 'bg-white text-[#111111] hover:bg-orange-50 shadow-xs'
+                      : myCertificateSummary.verified
+                        ? 'bg-[#FB5A0A] text-white hover:bg-[#E04D05]'
+                        : 'border border-slate-300 bg-[#FCFCFA] text-[#111111] hover:bg-slate-100'
+                  }`}
+                >
+                  <Award className="h-4 w-4" />
+                  {myCertificateSummary.verified
+                    ? copy.certificates.printPdfBtn
+                    : copy.certificates.viewDownloadBtn}
+                </button>
               </div>
             </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setInspectedProfile(null);
-                  setEditingProfile(true);
-                  setChangingPassword(false);
-                  scrollToProfileSection();
-                }}
-                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-slate-50 whitespace-nowrap"
-              >
-                <Edit3 className="h-3.5 w-3.5" />
-                {isLo ? 'ກວດສອບຂໍ້ມູນສ່ວນຕົວ' : 'Recheck Profile'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedCertificate(myCertificateSummary)}
-                className={`min-h-[42px] inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap ${
-                  myCertificateSummary.verified &&
-                  projectReleaseStatus.projectEnded
-                    ? 'bg-emerald-700 text-white hover:bg-emerald-800'
-                    : 'border border-slate-300 bg-[#FCFCFA] text-[#111111] hover:bg-slate-100'
-                }`}
-              >
-                <Award className="h-4 w-4" />
-                {myCertificateSummary.verified &&
-                projectReleaseStatus.projectEnded
-                  ? copy.certificates.printPdfBtn
-                  : myCertificateSummary.verified
-                    ? isLo
-                      ? `ເບິ່ງສະຖານະ (${projectReleaseStatus.releaseDateLabel})`
-                      : `View Status (Releases ${projectReleaseStatus.releaseDateLabel})`
-                    : copy.certificates.viewDownloadBtn}
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
+          </section>
+        );
+      })()}
 
       {/* My Upcoming & Past Shifts with Multi-Year & Cycle Filter */}
       <section className="rounded-2xl bg-white border border-slate-200 p-6">
@@ -3102,13 +3114,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             </p>
             <p className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50/70 px-3 py-1 text-[11px] font-semibold text-[#111111]">
               <Award className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
-              {projectReleaseStatus.projectEnded
-                ? isLo
-                  ? `ນະໂຍບາຍ: 1 ຄົນໄດ້ຮັບພຽງ 1 ໃບຕໍ່ຮອບໂຄງການ · ເປີດໃຫ້ດາວໂຫຼດ ແລະ ພິມ PDF ແລ້ວ (ວັນສຸດທ້າຍຂອງໂຄງການ: ${projectReleaseStatus.releaseDateLabel})`
-                  : `Policy: Strictly 1 certificate per person per cohort · Download & PDF printing unlocked (Last day of project: ${projectReleaseStatus.releaseDateLabel})`
-                : isLo
-                  ? `ນະໂຍບາຍ: 1 ຄົນໄດ້ຮັບພຽງ 1 ໃບຕໍ່ຮອບໂຄງການ · ໃບຢັ້ງຢືນຈະອອກໃຫ້ຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel})`
-                  : `Policy: Strictly 1 certificate per person per cohort · Download & PDF printing unlock at the end of the project (${projectReleaseStatus.releaseDateLabel})`}
+              {isLo
+                ? 'ນະໂຍບາຍ: 1 ຄົນໄດ້ຮັບພຽງ 1 ໃບຕໍ່ຮອບໂຄງການ · ເມື່ອ Admin ອະນຸມັດແລ້ວ ຜູ້ໃຊ້ສາມາດບັນທຶກ PDF ແລະ ພິມໄດ້ທັນທີ'
+                : 'Policy: Strictly 1 certificate per person per cohort · Save PDF & Print unlock immediately after Admin approval'}
             </p>
             <p className="mt-1 text-[11px] text-slate-600">
               {isLo
@@ -3296,13 +3304,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 <span>{copy.certificates.addCustomCertTitle}</span>
               </div>
               <span className="text-[11px] font-medium text-slate-500">
-                {projectReleaseStatus.projectEnded
-                  ? isLo
-                    ? '1 ຄົນຕໍ່ 1 ໃບ · ພ້ອມອອກໃບຢັ້ງຢືນ'
-                    : '1 certificate per person · Ready to issue'
-                  : isLo
-                    ? `1 ຄົນຕໍ່ 1 ໃບ · ຈະເປີດໃຫ້ດາວໂຫຼດຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel})`
-                    : `1 certificate per person · Unlocks at end of project (${projectReleaseStatus.releaseDateLabel})`}
+                {isLo
+                  ? '1 ຄົນຕໍ່ 1 ໃບ · ພ້ອມບັນທຶກ PDF ແລະ ພິມຫຼັງອະນຸມັດ'
+                  : '1 certificate per person · Unlocks PDF & Print immediately'}
               </span>
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
@@ -3371,13 +3375,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 className="lg:col-span-2 min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                {projectReleaseStatus.projectEnded
-                  ? isLo
-                    ? 'ອະນຸມັດ ແລະ ເພີ່ມ'
-                    : 'Approve & Add'
-                  : isLo
-                    ? 'ອະນຸມັດລ່ວງໜ້າ'
-                    : 'Pre-Approve & Queue'}
+                {isLo ? 'ອະນຸມັດ ແລະ ເພີ່ມ' : 'Approve & Add'}
               </button>
             </div>
             {existingCustomCertMatch && (
@@ -3504,30 +3502,18 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       <div className="space-y-0.5">
                         <span className="inline-flex items-center gap-1 font-semibold text-emerald-800">
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          {projectReleaseStatus.projectEnded
-                            ? isLo
-                              ? 'ຜູ້ດູແລລະບົບອະນຸມັດແລ້ວ'
-                              : 'Admin Approved & Issued'
-                            : isLo
-                              ? 'ຜູ້ດູແລລະບົບອະນຸມັດລ່ວງໜ້າແລ້ວ'
-                              : 'Admin Pre-Approved'}
+                          {isLo
+                            ? 'Admin ອະນຸມັດແລ້ວ'
+                            : 'Admin Approved'}
                         </span>
                         <div className="text-[11px] text-slate-500">
-                          {projectReleaseStatus.projectEnded
-                            ? c.verifiedBy
-                              ? isLo
-                                ? `ໂດຍ ${c.verifiedBy}`
-                                : `by ${c.verifiedBy}`
-                              : isLo
-                                ? 'ພ້ອມດາວໂຫຼດ'
-                                : 'Ready to download'
-                            : `${isLo ? 'ອອກວັນທີ' : 'Releases'} ${projectReleaseStatus.releaseDateLabel}${
-                                c.verifiedBy
-                                  ? isLo
-                                    ? ` · ໂດຍ ${c.verifiedBy}`
-                                    : ` · by ${c.verifiedBy}`
-                                  : ''
-                              }`}
+                          {c.verifiedBy
+                            ? isLo
+                              ? `ໂດຍ ${c.verifiedBy} · ພ້ອມ PDF / ພິມ`
+                              : `by ${c.verifiedBy} · PDF & Print ready`
+                            : isLo
+                              ? 'ພ້ອມບັນທຶກ PDF ແລະ ພິມ'
+                              : 'Ready to Save PDF & Print'}
                         </div>
                       </div>
                     ) : (
@@ -3549,15 +3535,15 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         <div className="text-[11px] text-slate-500">
                           {c.completedCount >= 1
                             ? isLo
-                              ? `ພ້ອມໃຫ້ຜູ້ດູແລລະບົບອະນຸມັດ · ອອກວັນທີ ${projectReleaseStatus.releaseDateLabel}`
-                              : `Ready for Admin approval · Releases ${projectReleaseStatus.releaseDateLabel}`
+                              ? 'ພ້ອມໃຫ້ Admin ອະນຸມັດເພື່ອເປີດ PDF / ພິມ'
+                              : 'Ready for Admin approval to unlock PDF & Print'
                             : (c.pendingLeaderVerifyCount || 0) > 0
                               ? isLo
-                                ? `ຜູ້ນຳອາສາຕ້ອງກວດສອບກ່ອນ · ອອກວັນທີ ${projectReleaseStatus.releaseDateLabel}`
-                                : `Volunteer Leader must verify shift first · Releases ${projectReleaseStatus.releaseDateLabel}`
+                                ? 'ຜູ້ນຳອາສາຕ້ອງກວດສອບກ່ອນ'
+                                : 'Volunteer Leader must verify shift first'
                               : isLo
-                                ? `ຍັງບໍ່ມີຮອບທີ່ສຳເລັດ · ອອກວັນທີ ${projectReleaseStatus.releaseDateLabel}`
-                                : `No completed shift yet · Releases ${projectReleaseStatus.releaseDateLabel}`}
+                                ? 'ຍັງບໍ່ມີຮອບທີ່ສຳເລັດ'
+                                : 'No completed shift yet'}
                         </div>
                       </div>
                     )}
@@ -3582,20 +3568,16 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                             ? isLo
                               ? 'ຍົກເລີກ'
                               : 'Revoke'
-                            : projectReleaseStatus.projectEnded
-                              ? isLo
-                                ? 'ອະນຸມັດ'
-                                : 'Approve'
-                              : isLo
-                                ? 'ອະນຸມັດລ່ວງໜ້າ'
-                                : 'Pre-Approve'}
+                            : isLo
+                              ? 'ອະນຸມັດ'
+                              : 'Approve'}
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => setSelectedCertificate(c)}
                         className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold whitespace-nowrap ${
-                          c.verified && projectReleaseStatus.projectEnded
+                          c.verified
                             ? 'bg-[#FB5A0A] text-white hover:bg-[#E04D05]'
                             : 'border border-slate-200 text-slate-700 hover:bg-slate-50'
                         }`}
@@ -3605,17 +3587,13 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                           ? isLo
                             ? 'ປະເພດ / ເບິ່ງ'
                             : 'Type / View'
-                          : c.verified && projectReleaseStatus.projectEnded
+                          : c.verified
                             ? isLo
-                              ? 'ພິມ / ບັນທຶກ'
-                              : 'Print / Save'
-                            : c.verified
-                              ? isLo
-                                ? `ອອກວັນທີ ${projectReleaseStatus.releaseDateLabel}`
-                                : `Releases ${projectReleaseStatus.releaseDateLabel}`
-                              : isLo
-                                ? 'ສະຖານະ'
-                                : 'Status'}
+                              ? 'ບັນທຶກ PDF / ພິມ'
+                              : 'Save PDF / Print'
+                            : isLo
+                              ? 'ສະຖານະ'
+                              : 'Status'}
                       </button>
                     </div>
                   </td>

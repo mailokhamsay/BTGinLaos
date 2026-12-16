@@ -133,6 +133,23 @@
   body:not([data-print-target="schedule"]) * {
     visibility: hidden;
   }
+  body:not([data-print-target="schedule"]) .certificate-modal-overlay,
+  body:not([data-print-target="schedule"]) .certificate-modal-dialog,
+  body:not([data-print-target="schedule"]) .certificate-modal-body {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
   body:not([data-print-target="schedule"]) .print-certificate-stack,
   body:not([data-print-target="schedule"]) .print-certificate-stack * {
     visibility: visible;
@@ -141,14 +158,21 @@
     position: absolute;
     left: 0;
     top: 0;
+    display: block !important;
     width: 210mm;
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
   }
+  body:not([data-print-target="schedule"]) .print-certificate-stack > div {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
   body:not([data-print-target="schedule"]) .print-cert-page {
     display: block !important;
     width: 210mm !important;
+    max-width: 210mm !important;
     height: 297mm !important;
     margin: 0 !important;
     padding: 0 !important;
@@ -156,12 +180,12 @@
     border: none !important;
     border-radius: 0 !important;
     overflow: hidden !important;
-    page-break-after: always;
-    break-after: page;
-  }
-  body:not([data-print-target="schedule"]) .print-cert-page:last-child {
     page-break-after: auto;
     break-after: auto;
+  }
+  body:not([data-print-target="schedule"]) .print-cert-page-first {
+    page-break-after: always;
+    break-after: page;
   }
 
   /* Schedule PDF / Print mode */
