@@ -3512,8 +3512,15 @@ export const staticBackend = {
 
   adminGetRegisteredUsers(tokenOverride?: string | null): VolunteerUser[] {
     const store = loadStore();
-    requireLeadOrAdminUser(store, tokenOverride);
+    const viewer = requireAuthUser(store, tokenOverride);
     return store.users
+      .filter((u) => {
+        if (viewer.preferredRole === 'Admin') return true;
+        if (viewer.preferredRole === 'Volunteer Lead') {
+          return u.id === viewer.id || !isLeadOrAdminRole(u.preferredRole);
+        }
+        return u.id === viewer.id;
+      })
       .map(sanitizeUser)
       .sort((a, b) =>
         (b.lastLoginAt || b.createdAt).localeCompare(a.lastLoginAt || a.createdAt),

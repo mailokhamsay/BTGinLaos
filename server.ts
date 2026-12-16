@@ -3453,12 +3453,23 @@ async function createServer() {
     },
   );
 
-  // List registered & recently logged-in users (Admin / Lead ONLY)
+  // List registered & recently logged-in users scoped by viewer role:
+  // - Admin: all registered accounts
+  // - Volunteer Lead: own account + Volunteer accounts (excluding Admin and other Volunteer Leads)
+  // - Volunteer: own account only
   app.get(
     '/api/admin/registered-users',
-    requireLeadOrAdmin,
-    (_req: AuthedRequest, res: Response) => {
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const viewer = req.authUser!;
       const users = Array.from(usersById.values())
+        .filter((u) => {
+          if (viewer.preferredRole === 'Admin') return true;
+          if (viewer.preferredRole === 'Volunteer Lead') {
+            return u.id === viewer.id || !isLeadOrAdminRole(u.preferredRole);
+          }
+          return u.id === viewer.id;
+        })
         .map(sanitizeUser)
         .sort((a, b) =>
           (b.lastLoginAt || b.createdAt).localeCompare(
