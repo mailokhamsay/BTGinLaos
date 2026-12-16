@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
-  FileDown,
   FileText,
   Lock,
   Printer,
@@ -465,7 +464,6 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
 }) => {
   const copy = UI_COPY[lang];
   const isLo = lang === 'lo';
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [downloadingPng, setDownloadingPng] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -664,45 +662,21 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
       }
 
       // 3. Sandboxed iframe fallback: download a print-ready 2-page A4 PDF with autoPrint
-      const printFileName = `BtG-Certificate-${safeFileName}-Print.pdf`;
+      const printFileName = `BtG-Certificate-${safeFileName}.pdf`;
       pdf.save(printFileName);
       setPrintNotice(
         isLo
-          ? `ໜ້າຕົວຢ່າງຂອງບຣາວເຊີບລັອກໜ້າຕ່າງພິມໂດຍກົງ, ລະບົບຈຶ່ງດາວໂຫຼດໄຟລ໌ PDF 2 ໜ້າ A4 (${printFileName}) ໃຫ້ແລ້ວ. ເປີດໄຟລ໌ດັ່ງກ່າວເພື່ອສັ່ງພິມໄດ້ທັນທີ.`
-          : `This embedded preview blocks direct browser print popups, so a print-ready 2-page A4 PDF (${printFileName}) was downloaded instead. Open the file to print immediately.`,
+          ? `ດາວໂຫຼດໄຟລ໌ PDF 2 ໜ້າ A4 (${printFileName}) ແລ້ວ — ເປີດໄຟລ໌ເພື່ອພິມ ຫຼື ບັນທຶກໄດ້ທັນທີ.`
+          : `Downloaded print-ready 2-page A4 PDF (${printFileName}) — open the file to print or keep your copy.`,
       );
     } catch {
       setExportError(
         isLo
-          ? 'ບໍ່ສາມາດກະກຽມໜ້າພິມໄດ້. ກະລຸນາໃຊ້ປຸ່ມ ບັນທຶກ PDF ແທນ.'
-          : 'Could not prepare the certificate for printing. Please use Save PDF instead.',
+          ? 'ບໍ່ສາມາດກະກຽມໜ້າພິມ / PDF ໄດ້.'
+          : 'Could not prepare the certificate for Print/PDF.',
       );
     } finally {
       setPrinting(false);
-    }
-  };
-
-  const handleDownloadCertificatePdf = async () => {
-    if (!canDownloadOrPrint || downloadingPdf) return;
-    setDownloadingPdf(true);
-    setExportError(null);
-    setPrintNotice(null);
-    try {
-      const { page1, page2 } = await renderCertificateCanvases(
-        summary.fullName,
-        activeType,
-        activePeriod,
-      );
-      const { pdf } = buildCertificatePdfDocument(page1, page2, false);
-      pdf.save(`BtG-Certificate-${safeFileName}.pdf`);
-    } catch {
-      setExportError(
-        isLo
-          ? 'ບໍ່ສາມາດສ້າງໄຟລ໌ PDF ໄດ້. ກະລຸນາລອງໃຊ້ປຸ່ມພິມແທນ.'
-          : 'Could not generate the PDF file. Please try the Print button instead.',
-      );
-    } finally {
-      setDownloadingPdf(false);
     }
   };
 
@@ -755,20 +729,20 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
     >
       <div className="certificate-modal-dialog my-auto w-full max-w-4xl rounded-2xl bg-white border border-neutral-200 shadow-2xl overflow-hidden text-[#111111] print:my-0 print:max-w-none print:rounded-none print:border-0 print:shadow-none print:overflow-visible">
         {/* 1. Modal Header & Document Export Toolbar */}
-        <div className="no-print relative flex flex-wrap items-center justify-between gap-4 border-b border-neutral-200 px-5 sm:px-6 pr-14 sm:pr-16 py-4 bg-white">
+        <div className="no-print relative flex flex-wrap items-center justify-between gap-4 border-b border-[#E04D05] px-5 sm:px-6 pr-14 sm:pr-16 py-4 bg-[#FB5A0A] text-white">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FB5A0A]/10 text-[#FB5A0A]">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/20 text-white ring-1 ring-white/25">
               <Award className="h-5 w-5" />
             </div>
             <div className="min-w-0">
               <h2
                 id="certificate-modal-title"
-                className="text-base font-bold text-[#111111] truncate"
+                className="text-base font-bold text-white truncate"
               >
                 {copy.certificates.title}
               </h2>
-              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-neutral-500">
-                <span className="font-medium text-neutral-700">
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-white/85">
+                <span className="font-semibold text-white">
                   {getCertificateTypeLabel(activeType, lang)}
                 </span>
                 <span aria-hidden="true">·</span>
@@ -781,66 +755,19 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {canDownloadOrPrint ? (
-              <>
-                <button
-                  type="button"
-                  onClick={handleDownloadCertificatePdf}
-                  disabled={downloadingPdf}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#E04D05] disabled:opacity-60 whitespace-nowrap shrink-0"
-                >
-                  <FileDown className="h-4 w-4" />
-                  {downloadingPdf
-                    ? isLo
-                      ? 'ກຳລັງສ້າງ PDF...'
-                      : 'Saving PDF...'
-                    : isLo
-                      ? 'ບັນທຶກ PDF (2 ໜ້າ)'
-                      : 'Save PDF'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handlePrintCertificate}
-                  disabled={printing}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-4 py-2 text-xs font-semibold text-[#111111] transition-colors hover:bg-[#FCFCFA] hover:border-neutral-400 disabled:opacity-60 whitespace-nowrap shrink-0"
-                >
-                  <Printer className="h-4 w-4 text-neutral-700" />
-                  {printing
-                    ? isLo
-                      ? 'ກຳລັງກະກຽມພິມ...'
-                      : 'Preparing Print...'
-                    : isLo
-                      ? 'ພິມໃບຢັ້ງຢືນ'
-                      : 'Print'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadCertificatePng}
-                  disabled={downloadingPng}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 bg-[#FCFCFA] px-3 py-2 text-xs font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-[#111111] disabled:opacity-60 whitespace-nowrap shrink-0"
-                  title={copy.certificates.downloadPngBtn}
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  {downloadingPng
-                    ? isLo
-                      ? 'ກຳລັງບັນທຶກ...'
-                      : 'Saving...'
-                    : 'PNG'}
-                </button>
-              </>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 whitespace-nowrap">
-                <Lock className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+          {!canDownloadOrPrint && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/30 bg-white/15 px-3 py-2 text-xs font-semibold text-white whitespace-nowrap">
+                <Lock className="h-3.5 w-3.5 text-white shrink-0" />
                 {isLo ? 'ລໍຖ້າ Admin ອະນຸມັດ' : 'Pending Admin Approval'}
               </span>
-            )}
-          </div>
+            </div>
+          )}
 
           <button
             type="button"
             onClick={onClose}
-            className="absolute top-3.5 right-3.5 sm:top-4 sm:right-4 min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-[#111111]"
+            className="absolute top-3.5 right-3.5 sm:top-4 sm:right-4 min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-white/90 transition-colors hover:bg-white/20 hover:text-white"
             aria-label={
               isLo ? 'ປິດຕົວຢ່າງໃບຢັ້ງຢືນ' : 'Close certificate preview'
             }
@@ -1153,9 +1080,10 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
 
         {/* 3. Document Page Switcher & Print Spec Bar */}
         {(isVerified || canVerify) && (
-          <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 bg-white px-5 sm:px-6 py-2.5 text-xs">
+          <div className="no-print flex flex-col gap-3 border-b border-neutral-200 bg-white px-4 sm:px-6 py-3 text-xs md:flex-row md:items-center md:justify-between md:gap-4">
+            {/* Page Switcher Segmented Control */}
             <div
-              className="inline-flex items-center rounded-lg bg-neutral-100 p-1"
+              className="grid grid-cols-3 w-full md:inline-flex md:w-auto items-center rounded-lg bg-neutral-100 p-1 gap-0.5"
               role="tablist"
               aria-label={isLo ? 'ເລືອກໜ້າຕົວຢ່າງ' : 'Certificate page view'}
             >
@@ -1164,35 +1092,45 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                 role="tab"
                 aria-selected={previewMode === 'page2'}
                 onClick={() => setPreviewMode('page2')}
-                className={`rounded-md px-3 py-1.5 font-semibold transition-colors whitespace-nowrap ${
+                className={`min-h-[36px] md:min-h-[32px] rounded-md px-2 sm:px-3 py-1.5 text-center font-semibold transition-colors whitespace-nowrap truncate ${
                   previewMode === 'page2'
-                    ? 'bg-white text-[#111111] shadow-xs ring-1 ring-neutral-200'
+                    ? 'bg-[#FB5A0A] text-white shadow-xs'
                     : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
-                {isLo ? 'ໜ້າ 2: ໃບຢັ້ງຢືນ' : 'Certificate (Page 2)'}
+                <span className="sm:hidden">
+                  {isLo ? 'ໜ້າ 2 · ໃບຢັ້ງຢືນ' : 'Page 2'}
+                </span>
+                <span className="hidden sm:inline">
+                  {isLo ? 'ໜ້າ 2: ໃບຢັ້ງຢືນ' : 'Certificate (P2)'}
+                </span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={previewMode === 'page1'}
                 onClick={() => setPreviewMode('page1')}
-                className={`rounded-md px-3 py-1.5 font-semibold transition-colors whitespace-nowrap ${
+                className={`min-h-[36px] md:min-h-[32px] rounded-md px-2 sm:px-3 py-1.5 text-center font-semibold transition-colors whitespace-nowrap truncate ${
                   previewMode === 'page1'
-                    ? 'bg-white text-[#111111] shadow-xs ring-1 ring-neutral-200'
+                    ? 'bg-[#FB5A0A] text-white shadow-xs'
                     : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
-                {isLo ? 'ໜ້າ 1: ໜ້າປົກຂອບໃຈ' : 'Thank You Cover (Page 1)'}
+                <span className="sm:hidden">
+                  {isLo ? 'ໜ້າ 1 · ໜ້າປົກ' : 'Page 1'}
+                </span>
+                <span className="hidden sm:inline">
+                  {isLo ? 'ໜ້າ 1: ໜ້າປົກ' : 'Cover (P1)'}
+                </span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={previewMode === 'both'}
                 onClick={() => setPreviewMode('both')}
-                className={`rounded-md px-3 py-1.5 font-semibold transition-colors whitespace-nowrap ${
+                className={`min-h-[36px] md:min-h-[32px] rounded-md px-2 sm:px-3 py-1.5 text-center font-semibold transition-colors whitespace-nowrap truncate ${
                   previewMode === 'both'
-                    ? 'bg-white text-[#111111] shadow-xs ring-1 ring-neutral-200'
+                    ? 'bg-[#FB5A0A] text-white shadow-xs'
                     : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
@@ -1200,17 +1138,60 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center gap-2 text-[11px] text-neutral-500">
-              <FileText className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
-              <span>
-                {canDownloadOrPrint
-                  ? isLo
-                    ? 'A4 ແນວຕັ້ງ · 2 ໜ້າ · ພ້ອມບັນທຶກ PDF ແລະ ພິມ'
-                    : 'A4 Portrait · 2 Pages · Ready to Save PDF & Print'
-                  : isLo
-                    ? 'ຕົວຢ່າງຜູ້ດູແລລະບົບ · ກົດອະນຸມັດເພື່ອເປີດບັນທຶກ PDF ແລະ ພິມ'
-                    : 'Admin preview · Approve above to unlock Save PDF & Print'}
-              </span>
+            {/* Print Spec & Export Actions */}
+            <div className="flex flex-col gap-2.5 border-t border-neutral-100 pt-2.5 sm:flex-row sm:items-center sm:justify-between md:border-t-0 md:pt-0 md:justify-end md:gap-3 shrink-0">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-neutral-500">
+                <FileText className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
+                <span className="truncate">
+                  {canDownloadOrPrint
+                    ? isLo
+                      ? 'A4 ແນວຕັ້ງ · 2 ໜ້າ'
+                      : 'A4 Portrait · 2 Pages'
+                    : isLo
+                      ? 'ຕົວຢ່າງ Admin · ກົດອະນຸມັດເພື່ອພິມ / PDF'
+                      : 'Admin preview · Approve to unlock Print/PDF'}
+                </span>
+              </div>
+
+              {canDownloadOrPrint && (
+                <>
+                  <span
+                    className="hidden md:block h-4 w-px bg-neutral-200 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="grid grid-cols-[1fr_auto] sm:flex items-center gap-2 w-full sm:w-auto shrink-0">
+                    <button
+                      type="button"
+                      onClick={handlePrintCertificate}
+                      disabled={printing}
+                      className="min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#FB5A0A] px-4 sm:px-3.5 py-2 sm:py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#E04D05] disabled:opacity-60 whitespace-nowrap shrink-0"
+                    >
+                      <Printer className="h-3.5 w-3.5 shrink-0" />
+                      {printing
+                        ? isLo
+                          ? 'ກຳລັງກະກຽມ...'
+                          : 'Preparing...'
+                        : isLo
+                          ? 'ພິມ / PDF'
+                          : 'Print/PDF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadCertificatePng}
+                      disabled={downloadingPng}
+                      className="min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-200 bg-[#FCFCFA] px-3.5 sm:px-3 py-2 sm:py-1.5 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-[#111111] disabled:opacity-60 whitespace-nowrap shrink-0"
+                      title={copy.certificates.downloadPngBtn}
+                    >
+                      <Download className="h-3.5 w-3.5 shrink-0" />
+                      {downloadingPng
+                        ? isLo
+                          ? 'ກຳລັງບັນທຶກ...'
+                          : 'Saving...'
+                        : 'PNG'}
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         )}
