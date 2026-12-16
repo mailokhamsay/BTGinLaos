@@ -17,7 +17,7 @@ import {
   VolunteerLeadGrant,
   VolunteerUser,
 } from '../types/volunteer.ts';
-import { type GuidelineSection } from '../data/guidelinesData.ts';
+import { type GuidelineSection, type TaskBrief } from '../data/guidelinesData.ts';
 import { staticBackend } from './staticBackend.ts';
 
 /**
@@ -248,6 +248,7 @@ export interface SupportDirectoryState {
   hospitalMapUrl?: string;
   googleMapsUrl?: string;
   driveDocsUrl?: string;
+  registrationBriefs?: TaskBrief[];
 }
 
 export const apiService = {

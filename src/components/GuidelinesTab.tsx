@@ -16,6 +16,7 @@ import {
   GUIDELINE_SECTIONS,
   REGISTRATION_TASK_BRIEFS,
   type GuidelineSection,
+  type TaskBrief,
 } from '../data/guidelinesData.ts';
 import { UI_COPY } from '../data/translations.ts';
 import { listDriveFiles } from '../services/workspaceService.ts';
@@ -55,6 +56,10 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
   const copy = UI_COPY[lang];
   const isAdminOrLead = isLeadOrAdminRole(currentUser?.preferredRole);
   const activeSections = guidelines.length ? guidelines : GUIDELINE_SECTIONS;
+  const activeBriefs: TaskBrief[] =
+    directory?.registrationBriefs && directory.registrationBriefs.length > 0
+      ? directory.registrationBriefs
+      : REGISTRATION_TASK_BRIEFS;
 
   const customMapUrl = isSafeHttpUrl(directory?.hospitalMapUrl)
     ? directory!.hospitalMapUrl!.trim()
@@ -82,12 +87,38 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
   const [linksError, setLinksError] = useState<string | null>(null);
   const [linksSavedMsg, setLinksSavedMsg] = useState<string | null>(null);
 
-  // Admin inline edit state
+  // Admin / Lead inline edit state for Guideline Sections
   const [editMode, setEditMode] = useState(false);
+  const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
+  const [draftSecTitleEn, setDraftSecTitleEn] = useState('');
+  const [draftSecTitleLo, setDraftSecTitleLo] = useState('');
+  const [draftSecSubEn, setDraftSecSubEn] = useState('');
+  const [draftSecSubLo, setDraftSecSubLo] = useState('');
+  const [editingItemKey, setEditingItemKey] = useState<{
+    sectionId: string;
+    itemId: string;
+  } | null>(null);
+  const [draftItemEn, setDraftItemEn] = useState('');
+  const [draftItemLo, setDraftItemLo] = useState('');
   const [newItemSectionId, setNewItemSectionId] = useState<string | null>(null);
   const [newItemEn, setNewItemEn] = useState('');
   const [newItemLo, setNewItemLo] = useState('');
   const [busy, setBusy] = useState(false);
+  const [guidelinesError, setGuidelinesError] = useState<string | null>(null);
+
+  // Admin / Lead inline edit state for Registration Day Task Briefs
+  const [editBriefsMode, setEditBriefsMode] = useState(false);
+  const [editingBriefId, setEditingBriefId] = useState<string | null>(null);
+  const [addingBrief, setAddingBrief] = useState(false);
+  const [draftBriefRoleEn, setDraftBriefRoleEn] = useState('');
+  const [draftBriefRoleLo, setDraftBriefRoleLo] = useState('');
+  const [draftBriefLangNeed, setDraftBriefLangNeed] = useState('LA / LA+EN');
+  const [draftBriefSummaryEn, setDraftBriefSummaryEn] = useState('');
+  const [draftBriefSummaryLo, setDraftBriefSummaryLo] = useState('');
+  const [draftBriefRespEn, setDraftBriefRespEn] = useState('');
+  const [draftBriefRespLo, setDraftBriefRespLo] = useState('');
+  const [briefsBusy, setBriefsBusy] = useState(false);
+  const [briefsError, setBriefsError] = useState<string | null>(null);
 
   const openLinksEditor = () => {
     setDraftMapUrl(customMapUrl);
@@ -177,11 +208,110 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
     }
   };
 
+  const startEditSection = (section: GuidelineSection) => {
+    setEditingSectionId(section.id);
+    setDraftSecTitleEn(section.titleEn);
+    setDraftSecTitleLo(section.titleLo);
+    setDraftSecSubEn(section.subtitleEn);
+    setDraftSecSubLo(section.subtitleLo);
+    setGuidelinesError(null);
+  };
+
+  const handleSaveSectionMeta = async (sectionId: string) => {
+    const cleanTitleEn = draftSecTitleEn.trim();
+    const cleanTitleLo = draftSecTitleLo.trim();
+    if (!cleanTitleEn && !cleanTitleLo) return;
+    setBusy(true);
+    setGuidelinesError(null);
+    try {
+      const next = activeSections.map((sec) =>
+        sec.id === sectionId
+          ? {
+              ...sec,
+              titleEn: cleanTitleEn || cleanTitleLo,
+              titleLo: cleanTitleLo || cleanTitleEn,
+              subtitleEn: draftSecSubEn.trim() || draftSecSubLo.trim(),
+              subtitleLo: draftSecSubLo.trim() || draftSecSubEn.trim(),
+            }
+          : sec,
+      );
+      await onSaveGuidelines(next);
+      setEditingSectionId(null);
+      setLinksSavedMsg(
+        lang === 'lo'
+          ? 'ອັບເດດຫົວຂໍ້ຄູ່ມືອາສາແລ້ວ.'
+          : 'Guideline section updated.',
+      );
+    } catch (err) {
+      setGuidelinesError(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດອັບເດດຄູ່ມືໄດ້.'
+            : 'Failed to update guideline section.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startEditItem = (sectionId: string, item: { id: string; en: string; lo: string }) => {
+    setEditingItemKey({ sectionId, itemId: item.id });
+    setDraftItemEn(item.en);
+    setDraftItemLo(item.lo);
+    setGuidelinesError(null);
+  };
+
+  const handleSaveEditedItem = async () => {
+    if (!editingItemKey) return;
+    const cleanEn = draftItemEn.trim();
+    const cleanLo = draftItemLo.trim();
+    if (!cleanEn && !cleanLo) return;
+    setBusy(true);
+    setGuidelinesError(null);
+    try {
+      const next = activeSections.map((sec) =>
+        sec.id === editingItemKey.sectionId
+          ? {
+              ...sec,
+              items: sec.items.map((it) =>
+                it.id === editingItemKey.itemId
+                  ? {
+                      ...it,
+                      en: cleanEn || cleanLo,
+                      lo: cleanLo || cleanEn,
+                    }
+                  : it,
+              ),
+            }
+          : sec,
+      );
+      await onSaveGuidelines(next);
+      setEditingItemKey(null);
+      setLinksSavedMsg(
+        lang === 'lo'
+          ? 'ອັບເດດລາຍການຄູ່ມືອາສາແລ້ວ.'
+          : 'Guideline rule updated.',
+      );
+    } catch (err) {
+      setGuidelinesError(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດອັບເດດລາຍການໄດ້.'
+            : 'Failed to update guideline item.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleAddChecklistItem = async (sectionId: string) => {
     const cleanEn = newItemEn.trim();
     const cleanLo = newItemLo.trim();
     if (!cleanEn && !cleanLo) return;
     setBusy(true);
+    setGuidelinesError(null);
     try {
       const next = activeSections.map((sec) =>
         sec.id === sectionId
@@ -202,6 +332,17 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
       setNewItemEn('');
       setNewItemLo('');
       setNewItemSectionId(null);
+      setLinksSavedMsg(
+        lang === 'lo' ? 'ເພີ່ມລາຍການຄູ່ມືແລ້ວ.' : 'Guideline rule added.',
+      );
+    } catch (err) {
+      setGuidelinesError(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດບັນທຶກລາຍການໄດ້.'
+            : 'Failed to add guideline item.',
+      );
     } finally {
       setBusy(false);
     }
@@ -209,6 +350,7 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
 
   const handleDeleteChecklistItem = async (sectionId: string, itemId: string) => {
     setBusy(true);
+    setGuidelinesError(null);
     try {
       const next = activeSections.map((sec) =>
         sec.id === sectionId
@@ -216,8 +358,130 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
           : sec,
       );
       await onSaveGuidelines(next);
+      if (
+        editingItemKey?.sectionId === sectionId &&
+        editingItemKey?.itemId === itemId
+      ) {
+        setEditingItemKey(null);
+      }
+    } catch (err) {
+      setGuidelinesError(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດລຶບລາຍການໄດ້.'
+            : 'Failed to remove guideline item.',
+      );
     } finally {
       setBusy(false);
+    }
+  };
+
+  const startEditBrief = (brief: TaskBrief) => {
+    setAddingBrief(false);
+    setEditingBriefId(brief.id);
+    setOpenBriefId(brief.id);
+    setDraftBriefRoleEn(brief.roleEn);
+    setDraftBriefRoleLo(brief.roleLo);
+    setDraftBriefLangNeed(brief.languageNeed);
+    setDraftBriefSummaryEn(brief.summaryEn);
+    setDraftBriefSummaryLo(brief.summaryLo);
+    setDraftBriefRespEn(brief.responsibilitiesEn.join('\n'));
+    setDraftBriefRespLo(brief.responsibilitiesLo.join('\n'));
+    setBriefsError(null);
+  };
+
+  const startAddBrief = () => {
+    setEditingBriefId(null);
+    setAddingBrief(true);
+    setDraftBriefRoleEn('');
+    setDraftBriefRoleLo('');
+    setDraftBriefLangNeed('LA / LA+EN');
+    setDraftBriefSummaryEn('');
+    setDraftBriefSummaryLo('');
+    setDraftBriefRespEn('');
+    setDraftBriefRespLo('');
+    setBriefsError(null);
+  };
+
+  const handleSaveBrief = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const roleEn = draftBriefRoleEn.trim();
+    const roleLo = draftBriefRoleLo.trim();
+    if (!roleEn && !roleLo) return;
+
+    const respEn = draftBriefRespEn
+      .split('\n')
+      .map((line) => line.replace(/^[•\-*]\s*/, '').trim())
+      .filter(Boolean);
+    const respLo = draftBriefRespLo
+      .split('\n')
+      .map((line) => line.replace(/^[•\-*]\s*/, '').trim())
+      .filter(Boolean);
+
+    const updatedBrief: TaskBrief = {
+      id: editingBriefId || `brief-${Date.now()}`,
+      roleEn: roleEn || roleLo,
+      roleLo: roleLo || roleEn,
+      languageNeed: draftBriefLangNeed.trim() || 'LA / LA+EN',
+      summaryEn: draftBriefSummaryEn.trim() || draftBriefSummaryLo.trim(),
+      summaryLo: draftBriefSummaryLo.trim() || draftBriefSummaryEn.trim(),
+      responsibilitiesEn: respEn.length > 0 ? respEn : respLo,
+      responsibilitiesLo: respLo.length > 0 ? respLo : respEn,
+    };
+
+    setBriefsBusy(true);
+    setBriefsError(null);
+    try {
+      const nextBriefs = editingBriefId
+        ? activeBriefs.map((b) => (b.id === editingBriefId ? updatedBrief : b))
+        : [...activeBriefs, updatedBrief];
+      await onSaveDirectory({ registrationBriefs: nextBriefs });
+      setEditingBriefId(null);
+      setAddingBrief(false);
+      setOpenBriefId(updatedBrief.id);
+      setLinksSavedMsg(
+        lang === 'lo'
+          ? 'ອັບເດດລາຍລະອຽດໜ້າວຽກມື້ລົງທະບຽນແລ້ວ.'
+          : 'Registration Day task brief updated.',
+      );
+    } catch (err) {
+      setBriefsError(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດບັນທຶກໜ້າວຽກໄດ້.'
+            : 'Failed to save task brief.',
+      );
+    } finally {
+      setBriefsBusy(false);
+    }
+  };
+
+  const handleDeleteBrief = async (briefId: string) => {
+    if (activeBriefs.length <= 1) return;
+    setBriefsBusy(true);
+    setBriefsError(null);
+    try {
+      const nextBriefs = activeBriefs.filter((b) => b.id !== briefId);
+      await onSaveDirectory({ registrationBriefs: nextBriefs });
+      if (editingBriefId === briefId) setEditingBriefId(null);
+      if (openBriefId === briefId) setOpenBriefId(nextBriefs[0]?.id || null);
+      setLinksSavedMsg(
+        lang === 'lo'
+          ? 'ລຶບລາຍການໜ້າວຽກມື້ລົງທະບຽນແລ້ວ.'
+          : 'Task brief removed.',
+      );
+    } catch (err) {
+      setBriefsError(
+        err instanceof Error
+          ? err.message
+          : lang === 'lo'
+            ? 'ບໍ່ສາມາດລຶບລາຍການໄດ້.'
+            : 'Failed to delete task brief.',
+      );
+    } finally {
+      setBriefsBusy(false);
     }
   };
 
@@ -509,162 +773,666 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
 
       {/* Structured Sections — strictly follows active UI language */}
       <div className="grid gap-6 lg:grid-cols-2">
-        {activeSections.map((section) => (
-          <section
-            key={section.id}
-            className="rounded-2xl bg-white border border-neutral-200 p-6"
-          >
-            <h2 className="text-lg font-bold text-[#111111]">
-              {lang === 'lo' ? section.titleLo : section.titleEn}
-            </h2>
-            <p className="mt-1 text-xs text-neutral-600">
-              {lang === 'lo' ? section.subtitleLo : section.subtitleEn}
-            </p>
-
-            <div className="mt-4 divide-y divide-neutral-100">
-              {section.items.map((item) => (
-                <div
-                  key={item.id}
-                  className="py-3.5 flex items-start justify-between gap-2"
-                >
-                  <p className="flex-1 text-sm leading-relaxed text-[#111111]">
-                    {lang === 'lo' ? item.lo : item.en}
-                  </p>
-
-                  {editMode && isAdminOrLead && (
+        {activeSections.map((section) => {
+          const isEditingThisSection = editingSectionId === section.id;
+          const showItemControls = isAdminOrLead && (editMode || isEditingThisSection);
+          return (
+            <section
+              key={section.id}
+              className="rounded-2xl bg-white border border-neutral-200 p-6"
+            >
+              {isEditingThisSection && isAdminOrLead ? (
+                <div className="space-y-2.5 rounded-xl border border-[#FB5A0A]/40 bg-[#FCFCFA] p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#FB5A0A]">
+                      {lang === 'lo'
+                        ? 'ແກ້ໄຂຫົວຂໍ້ໝວດຄູ່ມື'
+                        : 'Edit Section Title & Subtitle'}
+                    </span>
                     <button
                       type="button"
-                      disabled={busy}
-                      onClick={() => handleDeleteChecklistItem(section.id, item.id)}
-                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-rose-700 hover:bg-rose-50 shrink-0"
-                      title={lang === 'lo' ? 'ລຶບລາຍການນີ້' : 'Remove guideline item'}
+                      onClick={() => setEditingSectionId(null)}
+                      className="text-xs font-medium text-neutral-600 hover:text-[#111111]"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      {copy.common.cancel}
+                    </button>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <input
+                      type="text"
+                      value={draftSecTitleEn}
+                      onChange={(e) => setDraftSecTitleEn(e.target.value)}
+                      placeholder={lang === 'lo' ? 'ຫົວຂໍ້ (EN)' : 'Title (English)'}
+                      className="w-full min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={draftSecTitleLo}
+                      onChange={(e) => setDraftSecTitleLo(e.target.value)}
+                      placeholder={lang === 'lo' ? 'ຫົວຂໍ້ (ລາວ)' : 'Title (Lao)'}
+                      className="w-full min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={draftSecSubEn}
+                      onChange={(e) => setDraftSecSubEn(e.target.value)}
+                      placeholder={
+                        lang === 'lo' ? 'ຄຳອະທິບາຍຍ່ອຍ (EN)' : 'Subtitle (English)'
+                      }
+                      className="w-full min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={draftSecSubLo}
+                      onChange={(e) => setDraftSecSubLo(e.target.value)}
+                      placeholder={
+                        lang === 'lo' ? 'ຄຳອະທິບາຍຍ່ອຍ (ລາວ)' : 'Subtitle (Lao)'
+                      }
+                      className="w-full min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        busy || (!draftSecTitleEn.trim() && !draftSecTitleLo.trim())
+                      }
+                      onClick={() => void handleSaveSectionMeta(section.id)}
+                      className="min-h-[34px] rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-3 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      {busy
+                        ? lang === 'lo'
+                          ? 'ກຳລັງບັນທຶກ...'
+                          : 'Saving...'
+                        : lang === 'lo'
+                          ? 'ອັບເດດຫົວຂໍ້'
+                          : 'Save Update'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingSectionId(null)}
+                      className="min-h-[34px] rounded-lg border border-neutral-300 bg-white px-3 py-1 text-xs font-medium text-[#111111] hover:bg-[#FCFCFA]"
+                    >
+                      {copy.common.cancel}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-bold text-[#111111]">
+                      {lang === 'lo' ? section.titleLo : section.titleEn}
+                    </h2>
+                    <p className="mt-1 text-xs text-neutral-600">
+                      {lang === 'lo' ? section.subtitleLo : section.subtitleEn}
+                    </p>
+                  </div>
+                  {isAdminOrLead && (
+                    <button
+                      type="button"
+                      onClick={() => startEditSection(section)}
+                      className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#111111] hover:border-[#FB5A0A] hover:text-[#FB5A0A] shrink-0"
+                      title={lang === 'lo' ? 'ແກ້ໄຂ / ອັບເດດໝວດນີ້' : 'Edit / Update section'}
+                    >
+                      <Edit3 className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                      {lang === 'lo' ? 'ແກ້ໄຂ' : 'Edit'}
                     </button>
                   )}
                 </div>
-              ))}
-            </div>
+              )}
 
-            {editMode && isAdminOrLead && (
-              <div className="mt-3 pt-3 border-t border-neutral-200">
-                {newItemSectionId === section.id ? (
-                  <div className="space-y-2">
-                    <input
-                      type="text"
-                      value={newItemEn}
-                      onChange={(e) => setNewItemEn(e.target.value)}
-                      placeholder={
-                        lang === 'lo'
-                          ? 'ຄຳແນະນຳໃໝ່ (ສະບັບພາສາອັງກິດ)'
-                          : 'New guideline rule (English version)'
-                      }
-                      className="w-full min-h-[38px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      value={newItemLo}
-                      onChange={(e) => setNewItemLo(e.target.value)}
-                      placeholder={
-                        lang === 'lo'
-                          ? 'ຄຳແນະນຳໃໝ່ (ສະບັບພາສາລາວ)'
-                          : 'New guideline rule (Lao version)'
-                      }
-                      className="w-full min-h-[38px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-                    />
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={busy || (!newItemEn.trim() && !newItemLo.trim())}
-                        onClick={() => handleAddChecklistItem(section.id)}
-                        className="min-h-[36px] rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-                      >
-                        {lang === 'lo' ? 'ບັນທຶກຄຳແນະນຳ' : 'Save Rule'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setNewItemSectionId(null)}
-                        className="min-h-[36px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs font-medium text-[#111111] hover:bg-[#FCFCFA]"
-                      >
-                        {copy.common.cancel}
-                      </button>
+              {guidelinesError && isEditingThisSection && (
+                <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-800">
+                  {guidelinesError}
+                </p>
+              )}
+
+              <div className="mt-4 divide-y divide-neutral-100">
+                {section.items.map((item) => {
+                  const isEditingThisItem =
+                    editingItemKey?.sectionId === section.id &&
+                    editingItemKey?.itemId === item.id;
+                  return (
+                    <div key={item.id} className="py-3.5">
+                      {isEditingThisItem && isAdminOrLead ? (
+                        <div className="space-y-2 rounded-xl border border-[#FB5A0A]/40 bg-[#FCFCFA] p-3">
+                          <textarea
+                            rows={2}
+                            value={draftItemEn}
+                            onChange={(e) => setDraftItemEn(e.target.value)}
+                            placeholder={
+                              lang === 'lo'
+                                ? 'ຂໍ້ຄວາມພາສາອັງກິດ (EN)'
+                                : 'Guideline rule (English)'
+                            }
+                            className="w-full rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                          />
+                          <textarea
+                            rows={2}
+                            value={draftItemLo}
+                            onChange={(e) => setDraftItemLo(e.target.value)}
+                            placeholder={
+                              lang === 'lo'
+                                ? 'ຂໍ້ຄວາມພາສາລາວ (LO)'
+                                : 'Guideline rule (Lao)'
+                            }
+                            className="w-full rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                          />
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={
+                                busy || (!draftItemEn.trim() && !draftItemLo.trim())
+                              }
+                              onClick={() => void handleSaveEditedItem()}
+                              className="min-h-[34px] rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-3 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                            >
+                              {busy
+                                ? lang === 'lo'
+                                  ? 'ກຳລັງອັບເດດ...'
+                                  : 'Updating...'
+                                : lang === 'lo'
+                                  ? 'ບັນທຶກການອັບເດດ'
+                                  : 'Update'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingItemKey(null)}
+                              className="min-h-[34px] rounded-lg border border-neutral-300 bg-white px-3 py-1 text-xs font-medium text-[#111111] hover:bg-[#FCFCFA]"
+                            >
+                              {copy.common.cancel}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="flex-1 text-sm leading-relaxed text-[#111111]">
+                            {lang === 'lo' ? item.lo : item.en}
+                          </p>
+
+                          {showItemControls && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => startEditItem(section.id, item)}
+                                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-[#111111] hover:bg-orange-50 hover:text-[#FB5A0A]"
+                                title={
+                                  lang === 'lo'
+                                    ? 'ແກ້ໄຂລາຍການນີ້'
+                                    : 'Edit / update item'
+                                }
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  handleDeleteChecklistItem(section.id, item.id)
+                                }
+                                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-rose-700 hover:bg-rose-50"
+                                title={
+                                  lang === 'lo'
+                                    ? 'ລຶບລາຍການນີ້'
+                                    : 'Remove guideline item'
+                                }
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setNewItemSectionId(section.id)}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FB5A0A] hover:text-[#E04D05]"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    {lang === 'lo' ? 'ເພີ່ມລາຍການຄຳແນະນຳ' : 'Add Checklist Item'}
-                  </button>
-                )}
+                  );
+                })}
               </div>
-            )}
-          </section>
-        ))}
+
+              {showItemControls && (
+                <div className="mt-3 pt-3 border-t border-neutral-200">
+                  {newItemSectionId === section.id ? (
+                    <div className="space-y-2">
+                      <input
+                        type="text"
+                        value={newItemEn}
+                        onChange={(e) => setNewItemEn(e.target.value)}
+                        placeholder={
+                          lang === 'lo'
+                            ? 'ຄຳແນະນຳໃໝ່ (ສະບັບພາສາອັງກິດ)'
+                            : 'New guideline rule (English version)'
+                        }
+                        className="w-full min-h-[38px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={newItemLo}
+                        onChange={(e) => setNewItemLo(e.target.value)}
+                        placeholder={
+                          lang === 'lo'
+                            ? 'ຄຳແນະນຳໃໝ່ (ສະບັບພາສາລາວ)'
+                            : 'New guideline rule (Lao version)'
+                        }
+                        className="w-full min-h-[38px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busy || (!newItemEn.trim() && !newItemLo.trim())}
+                          onClick={() => handleAddChecklistItem(section.id)}
+                          className="min-h-[36px] rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                        >
+                          {lang === 'lo' ? 'ບັນທຶກຄຳແນະນຳ' : 'Save Rule'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewItemSectionId(null)}
+                          className="min-h-[36px] rounded-lg border border-neutral-300 px-3 py-1.5 text-xs font-medium text-[#111111] hover:bg-[#FCFCFA]"
+                        >
+                          {copy.common.cancel}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setNewItemSectionId(section.id)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FB5A0A] hover:text-[#E04D05]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {lang === 'lo' ? 'ເພີ່ມລາຍການຄຳແນະນຳ' : 'Add Checklist Item'}
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
+          );
+        })}
       </div>
 
       {/* Registration Day Task Briefs */}
       <section className="rounded-2xl bg-white border border-neutral-200 p-6">
-        <h2 className="text-lg font-bold text-[#111111]">
-          {copy.support.briefsTitle}
-        </h2>
-        <p className="mt-1 text-sm text-neutral-700">
-          {lang === 'lo'
-            ? 'ກົດເບິ່ງລາຍລະອຽດໜ້າວຽກແຕ່ລະໂຕະສຳລັບມື້ລົງທະບຽນ.'
-            : 'Expand each role below to review responsibilities before Registration Day.'}
-        </p>
-
-        <div className="mt-4 divide-y divide-neutral-200 border border-neutral-200 rounded-xl overflow-hidden">
-          {REGISTRATION_TASK_BRIEFS.map((brief) => {
-            const isOpen = openBriefId === brief.id;
-            return (
-              <div key={brief.id} className="bg-white">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-[#111111]">
+              {copy.support.briefsTitle}
+            </h2>
+            <p className="mt-1 text-sm text-neutral-700">
+              {lang === 'lo'
+                ? 'ກົດເບິ່ງລາຍລະອຽດໜ້າວຽກແຕ່ລະໂຕະສຳລັບມື້ລົງທະບຽນ.'
+                : 'Expand each role below to review responsibilities before Registration Day.'}
+            </p>
+          </div>
+          {isAdminOrLead && (
+            <div className="flex flex-wrap items-center gap-2">
+              {editBriefsMode && (
                 <button
                   type="button"
-                  onClick={() => setOpenBriefId(isOpen ? null : brief.id)}
-                  className="w-full min-h-[54px] flex items-center justify-between gap-4 px-5 py-4 text-left hover:bg-[#FCFCFA] transition-colors"
-                  aria-expanded={isOpen}
+                  onClick={startAddBrief}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-[#FB5A0A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#E04D05]"
                 >
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-bold text-[#111111]">
-                        {lang === 'lo' ? brief.roleLo : brief.roleEn}
-                      </span>
-                      <span aria-hidden="true" className="text-neutral-300">
-                        ·
-                      </span>
-                      <span className="text-xs font-medium text-[#FB5A0A]">
-                        {formatBriefLanguageNeed(brief.languageNeed)}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-xs text-neutral-700">
-                      {lang === 'lo' ? brief.summaryLo : brief.summaryEn}
-                    </p>
-                  </div>
-                  {isOpen ? (
-                    <ChevronUp className="h-5 w-5 text-neutral-600 shrink-0" />
-                  ) : (
-                    <ChevronDown className="h-5 w-5 text-neutral-600 shrink-0" />
-                  )}
+                  <Plus className="h-3.5 w-3.5" />
+                  {lang === 'lo' ? 'ເພີ່ມໜ້າວຽກ' : 'Add Brief'}
                 </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setEditBriefsMode((v) => !v);
+                  setEditingBriefId(null);
+                  setAddingBrief(false);
+                  setBriefsError(null);
+                }}
+                className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                  editBriefsMode
+                    ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A]'
+                    : 'border-neutral-300 bg-white text-[#111111] hover:bg-[#FCFCFA]'
+                }`}
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+                {editBriefsMode
+                  ? lang === 'lo'
+                    ? 'ສຳເລັດການແກ້ໄຂ'
+                    : 'Done Editing'
+                  : lang === 'lo'
+                    ? 'ແກ້ໄຂ / ອັບເດດໜ້າວຽກ'
+                    : 'Edit / Update'}
+              </button>
+            </div>
+          )}
+        </div>
 
-                {isOpen && (
-                  <div className="border-t border-neutral-200 bg-[#FCFCFA] px-5 py-4 text-xs text-[#111111]">
-                    <p className="font-semibold text-[#111111] mb-2">
-                      {lang === 'lo' ? 'ໜ້າທີ່ຮັບຜິດຊອບຫຼັກ' : 'Key Responsibilities'}
-                    </p>
-                    <ul className="space-y-1.5 leading-relaxed text-neutral-800">
-                      {(lang === 'lo'
-                        ? brief.responsibilitiesLo
-                        : brief.responsibilitiesEn
-                      ).map((r, i) => (
-                        <li key={i}>• {r}</li>
-                      ))}
-                    </ul>
-                  </div>
+        {briefsError && (
+          <p className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+            {briefsError}
+          </p>
+        )}
+
+        {isAdminOrLead && addingBrief && (
+          <form
+            onSubmit={handleSaveBrief}
+            className="mt-4 rounded-xl border border-[#FB5A0A]/40 bg-[#FCFCFA] p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold text-[#FB5A0A]">
+                {lang === 'lo'
+                  ? 'ເພີ່ມລາຍລະອຽດໜ້າວຽກມື້ລົງທະບຽນໃໝ່'
+                  : 'Add New Registration Day Task Brief'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAddingBrief(false)}
+                className="text-xs font-medium text-neutral-600 hover:text-[#111111]"
+              >
+                {copy.common.cancel}
+              </button>
+            </div>
+            <div className="grid gap-2.5 sm:grid-cols-3">
+              <input
+                type="text"
+                required
+                value={draftBriefRoleEn}
+                onChange={(e) => setDraftBriefRoleEn(e.target.value)}
+                placeholder={lang === 'lo' ? 'ຊື່ໜ້າວຽກ (EN) *' : 'Role Name (English) *'}
+                className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={draftBriefRoleLo}
+                onChange={(e) => setDraftBriefRoleLo(e.target.value)}
+                placeholder={lang === 'lo' ? 'ຊື່ໜ້າວຽກ (ລາວ)' : 'Role Name (Lao)'}
+                className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={draftBriefLangNeed}
+                onChange={(e) => setDraftBriefLangNeed(e.target.value)}
+                placeholder={
+                  lang === 'lo' ? 'ພາສາທີ່ຕ້ອງການ (ເຊັ່ນ LA+EN)' : 'Language Need (e.g. LA+EN)'
+                }
+                className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              />
+            </div>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <input
+                type="text"
+                value={draftBriefSummaryEn}
+                onChange={(e) => setDraftBriefSummaryEn(e.target.value)}
+                placeholder={lang === 'lo' ? 'ຄຳອະທິບາຍຫຍໍ້ (EN)' : 'Summary (English)'}
+                className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={draftBriefSummaryLo}
+                onChange={(e) => setDraftBriefSummaryLo(e.target.value)}
+                placeholder={lang === 'lo' ? 'ຄຳອະທິບາຍຫຍໍ້ (ລາວ)' : 'Summary (Lao)'}
+                className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              />
+            </div>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <textarea
+                rows={4}
+                value={draftBriefRespEn}
+                onChange={(e) => setDraftBriefRespEn(e.target.value)}
+                placeholder={
+                  lang === 'lo'
+                    ? 'ໜ້າທີ່ຮັບຜິດຊອບ (EN — 1 ຂໍ້ຕໍ່ 1 ແຖວ)'
+                    : 'Responsibilities (English — one item per line)'
+                }
+                className="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              />
+              <textarea
+                rows={4}
+                value={draftBriefRespLo}
+                onChange={(e) => setDraftBriefRespLo(e.target.value)}
+                placeholder={
+                  lang === 'lo'
+                    ? 'ໜ້າທີ່ຮັບຜິດຊອບ (ລາວ — 1 ຂໍ້ຕໍ່ 1 ແຖວ)'
+                    : 'Responsibilities (Lao — one item per line)'
+                }
+                className="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={briefsBusy || (!draftBriefRoleEn.trim() && !draftBriefRoleLo.trim())}
+                className="min-h-[36px] rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                {briefsBusy
+                  ? lang === 'lo'
+                    ? 'ກຳລັງບັນທຶກ...'
+                    : 'Saving...'
+                  : lang === 'lo'
+                    ? 'ບັນທຶກໜ້າວຽກ'
+                    : 'Save Task Brief'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddingBrief(false)}
+                className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-[#111111] hover:bg-[#FCFCFA]"
+              >
+                {copy.common.cancel}
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="mt-4 divide-y divide-neutral-200 border border-neutral-200 rounded-xl overflow-hidden">
+          {activeBriefs.map((brief) => {
+            const isOpen = openBriefId === brief.id;
+            const isEditingThisBrief = editingBriefId === brief.id;
+            return (
+              <div key={brief.id} className="bg-white">
+                <div className="flex items-center justify-between gap-2 px-5 py-4 hover:bg-[#FCFCFA] transition-colors">
+                  <button
+                    type="button"
+                    onClick={() => setOpenBriefId(isOpen ? null : brief.id)}
+                    className="flex-1 min-h-[42px] flex items-center justify-between gap-4 text-left"
+                    aria-expanded={isOpen}
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-[#111111]">
+                          {lang === 'lo' ? brief.roleLo : brief.roleEn}
+                        </span>
+                        <span aria-hidden="true" className="text-neutral-300">
+                          ·
+                        </span>
+                        <span className="text-xs font-medium text-[#FB5A0A]">
+                          {formatBriefLanguageNeed(brief.languageNeed)}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-neutral-700">
+                        {lang === 'lo' ? brief.summaryLo : brief.summaryEn}
+                      </p>
+                    </div>
+                    {isOpen ? (
+                      <ChevronUp className="h-5 w-5 text-neutral-600 shrink-0" />
+                    ) : (
+                      <ChevronDown className="h-5 w-5 text-neutral-600 shrink-0" />
+                    )}
+                  </button>
+
+                  {isAdminOrLead && editBriefsMode && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={briefsBusy}
+                        onClick={() => startEditBrief(brief)}
+                        className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#111111] hover:border-[#FB5A0A] hover:text-[#FB5A0A]"
+                        title={lang === 'lo' ? 'ແກ້ໄຂ / ອັບເດດ' : 'Edit / Update'}
+                      >
+                        <Edit3 className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                        {lang === 'lo' ? 'ແກ້ໄຂ' : 'Edit'}
+                      </button>
+                      {activeBriefs.length > 1 && (
+                        <button
+                          type="button"
+                          disabled={briefsBusy}
+                          onClick={() => void handleDeleteBrief(brief.id)}
+                          className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-rose-700 hover:bg-rose-50"
+                          title={lang === 'lo' ? 'ລຶບໜ້າວຽກນີ້' : 'Delete task brief'}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {isEditingThisBrief && isAdminOrLead ? (
+                  <form
+                    onSubmit={handleSaveBrief}
+                    className="border-t border-[#FB5A0A]/30 bg-[#FCFCFA] px-5 py-4 space-y-3"
+                  >
+                    <div className="grid gap-2.5 sm:grid-cols-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#111111] mb-1">
+                          {lang === 'lo' ? 'ຊື່ໜ້າວຽກ (EN)' : 'Role Name (English)'}
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={draftBriefRoleEn}
+                          onChange={(e) => setDraftBriefRoleEn(e.target.value)}
+                          className="w-full min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#111111] mb-1">
+                          {lang === 'lo' ? 'ຊື່ໜ້າວຽກ (ລາວ)' : 'Role Name (Lao)'}
+                        </label>
+                        <input
+                          type="text"
+                          value={draftBriefRoleLo}
+                          onChange={(e) => setDraftBriefRoleLo(e.target.value)}
+                          className="w-full min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#111111] mb-1">
+                          {lang === 'lo' ? 'ພາສາທີ່ຕ້ອງການ' : 'Language Need'}
+                        </label>
+                        <input
+                          type="text"
+                          value={draftBriefLangNeed}
+                          onChange={(e) => setDraftBriefLangNeed(e.target.value)}
+                          className="w-full min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#111111] mb-1">
+                          {lang === 'lo' ? 'ຄຳອະທິບາຍຫຍໍ້ (EN)' : 'Summary (English)'}
+                        </label>
+                        <input
+                          type="text"
+                          value={draftBriefSummaryEn}
+                          onChange={(e) => setDraftBriefSummaryEn(e.target.value)}
+                          className="w-full min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#111111] mb-1">
+                          {lang === 'lo' ? 'ຄຳອະທິບາຍຫຍໍ້ (ລາວ)' : 'Summary (Lao)'}
+                        </label>
+                        <input
+                          type="text"
+                          value={draftBriefSummaryLo}
+                          onChange={(e) => setDraftBriefSummaryLo(e.target.value)}
+                          className="w-full min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#111111] mb-1">
+                          {lang === 'lo'
+                            ? 'ໜ້າທີ່ຮັບຜິດຊອບ (EN — 1 ຂໍ້ຕໍ່ 1 ແຖວ)'
+                            : 'Responsibilities (English — one per line)'}
+                        </label>
+                        <textarea
+                          rows={4}
+                          value={draftBriefRespEn}
+                          onChange={(e) => setDraftBriefRespEn(e.target.value)}
+                          className="w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#111111] mb-1">
+                          {lang === 'lo'
+                            ? 'ໜ້າທີ່ຮັບຜິດຊອບ (ລາວ — 1 ຂໍ້ຕໍ່ 1 ແຖວ)'
+                            : 'Responsibilities (Lao — one per line)'}
+                        </label>
+                        <textarea
+                          rows={4}
+                          value={draftBriefRespLo}
+                          onChange={(e) => setDraftBriefRespLo(e.target.value)}
+                          className="w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={
+                          briefsBusy ||
+                          (!draftBriefRoleEn.trim() && !draftBriefRoleLo.trim())
+                        }
+                        className="min-h-[36px] rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                      >
+                        {briefsBusy
+                          ? lang === 'lo'
+                            ? 'ກຳລັງອັບເດດ...'
+                            : 'Updating...'
+                          : lang === 'lo'
+                            ? 'ບັນທຶກການອັບເດດ'
+                            : 'Save Update'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingBriefId(null)}
+                        className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-[#111111] hover:bg-[#FCFCFA]"
+                      >
+                        {copy.common.cancel}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  isOpen && (
+                    <div className="border-t border-neutral-200 bg-[#FCFCFA] px-5 py-4 text-xs text-[#111111]">
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <p className="font-semibold text-[#111111]">
+                          {lang === 'lo'
+                            ? 'ໜ້າທີ່ຮັບຜິດຊອບຫຼັກ'
+                            : 'Key Responsibilities'}
+                        </p>
+                        {isAdminOrLead && !editBriefsMode && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditBriefsMode(true);
+                              startEditBrief(brief);
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#FB5A0A] hover:text-[#E04D05]"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            {lang === 'lo' ? 'ແກ້ໄຂ / ອັບເດດ' : 'Edit / Update'}
+                          </button>
+                        )}
+                      </div>
+                      <ul className="space-y-1.5 leading-relaxed text-neutral-800">
+                        {(lang === 'lo'
+                          ? brief.responsibilitiesLo
+                          : brief.responsibilitiesEn
+                        ).map((r, i) => (
+                          <li key={i}>• {r}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )
                 )}
               </div>
             );

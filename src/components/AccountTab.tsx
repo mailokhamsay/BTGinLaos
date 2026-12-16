@@ -44,7 +44,6 @@ import { UI_COPY } from '../data/translations.ts';
 import {
   aggregateVolunteerCertificates,
   buildEmergencyLeadWhatsAppLink,
-  buildShiftConfirmationWhatsAppLink,
   buildShiftLeadAndAdminWhatsAppLinks,
   formatCycleLabel,
   formatDateTimeWithYear,
@@ -1497,21 +1496,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <a
-              href={buildShiftConfirmationWhatsAppLink(
-                getDisplayName(currentUser),
-                currentUser.phone,
-                myShifts,
-                lang,
-              )}
-              target="_blank"
-              rel="noreferrer"
-              className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05] whitespace-nowrap shrink-0"
-            >
-              <MessageCircle className="h-4 w-4" />
-              {copy.account.sendWaConfirm}
-            </a>
-
             <button
               type="button"
               onClick={() => {
@@ -1798,7 +1782,185 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             </div>
           </form>
         )}
+
+        {/* Admin-Only Volunteer Password Reset Code Box inside Admin Profile */}
+        {isAdmin && (
+          <div className="mt-5 pt-5 border-t border-slate-100">
+            <div className="rounded-xl border border-slate-200 bg-[#FCFCFA] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div>
+                  <h2 className="text-sm font-bold text-[#111111] flex items-center gap-2">
+                    <KeyRound className="h-4 w-4 text-[#FB5A0A]" />
+                    {isLo
+                      ? 'ລະຫັດທີມສຳລັບຕັ້ງລະຫັດຜ່ານໃໝ່ (ສະເພາະຜູ້ດູແລລະບົບ)'
+                      : 'Volunteer Password Reset Code (Admin Only)'}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {hasEnvResetCode
+                      ? isLo
+                        ? 'ລະຫັດທີມຖືກຕັ້ງຄ່າຜ່ານລະບົບເຊີບເວີແລ້ວ.'
+                        : 'The shared volunteer reset code is configured via server environment Secrets.'
+                      : resetCodeConfigured
+                        ? isLo
+                          ? 'ລະຫັດທີມກຳລັງເປີດໃຊ້ງານ. ອາສາສະໝັກທີ່ລືມລະຫັດຜ່ານສາມາດໃຊ້ລະຫັດນີ້ຕັ້ງລະຫັດຜ່ານໃໝ່ໄດ້.'
+                          : 'Shared team reset code is active. Volunteers who forgot their password can use it to set a new password.'
+                        : isLo
+                          ? 'ຍັງບໍ່ໄດ້ຕັ້ງຄ່າລະຫັດທີມ. ກະລຸນາປ້ອນລະຫັດດ້ານລຸ່ມເພື່ອເປີດໃຊ້ງານ.'
+                          : 'No volunteer reset code is set yet. Enter a shared team code below to enable self-service password resets.'}
+                  </p>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold ${
+                    resetCodeConfigured
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border border-amber-200'
+                  }`}
+                >
+                  {resetCodeConfigured
+                    ? isLo
+                      ? 'ເປີດໃຊ້ງານແລ້ວ'
+                      : 'Active'
+                    : isLo
+                      ? 'ຍັງບໍ່ໄດ້ຕັ້ງຄ່າ'
+                      : 'Not Configured'}
+                </span>
+              </div>
+
+              {!hasEnvResetCode && (
+                <form
+                  onSubmit={handleAdminUpdateResetCode}
+                  className="flex flex-wrap items-center gap-2.5"
+                >
+                  <input
+                    type="text"
+                    required
+                    minLength={4}
+                    value={adminNewResetCode}
+                    onChange={(e) => setAdminNewResetCode(e.target.value)}
+                    placeholder={
+                      isLo
+                        ? 'ຕັ້ງ ຫຼື ປ່ຽນລະຫັດທີມສຳລັບອາສາ (ຢ່າງໜ້ອຍ 4 ຕົວ)'
+                        : 'Set or update shared volunteer reset code (min 4 chars)'
+                    }
+                    className="flex-1 min-w-[240px] min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy || adminNewResetCode.trim().length < 4}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#111111] px-4 py-1.5 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    {resetCodeConfigured
+                      ? isLo
+                        ? 'ປ່ຽນລະຫັດທີມ'
+                        : 'Update Reset Code'
+                      : isLo
+                        ? 'ເປີດໃຊ້ງານລະຫັດທີມ'
+                        : 'Activate Reset Code'}
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        )}
       </section>
+
+      {/* My Project Certificate Eligibility Card */}
+      {myCertificateSummary && (
+        <section className="rounded-2xl bg-white border border-slate-200 p-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Award className="h-6 w-6 text-[#FB5A0A] shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-lg font-bold text-[#111111]">
+                  {copy.certificates.title}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  {isLo ? 'ຊື່ເທິງໃບຢັ້ງຢືນ: ' : 'Certificate Name: '}
+                  <span className="font-semibold text-[#111111]">
+                    {myCertificateSummary.fullName}
+                  </span>{' '}
+                  · {isLo ? 'ປະເພດ: ' : 'Type: '}
+                  <span className="font-semibold text-[#111111]">
+                    {getCertificateTypeLabel(
+                      myCertificateSummary.certificateType,
+                      lang,
+                    )}
+                  </span>{' '}
+                  · {isLo ? 'ສຳເລັດແລ້ວ: ' : 'Completed: '}
+                  <span className="font-mono-tabular font-bold text-[#111111]">
+                    {myCertificateSummary.completedCount}
+                  </span>{' '}
+                  (
+                  {isLo
+                    ? `${myCertificateSummary.onsiteCompletedCount} ລົງພື້ນທີ່, ${myCertificateSummary.onlineCompletedCount} ອອນລາຍ`
+                    : `${myCertificateSummary.onsiteCompletedCount} On-Site, ${myCertificateSummary.onlineCompletedCount} Online`}
+                  )
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {myCertificateSummary.verified
+                    ? projectReleaseStatus.projectEnded
+                      ? `${copy.certificates.unlockedLabel}${
+                          myCertificateSummary.verifiedBy
+                            ? isLo
+                              ? ` ໂດຍ ${myCertificateSummary.verifiedBy}`
+                              : ` by ${myCertificateSummary.verifiedBy}`
+                            : ''
+                        } — ${isLo ? 'ລະຫັດ' : 'ID'}: ${myCertificateSummary.certificateId}`
+                      : isLo
+                        ? `ຢືນຢັນແລ້ວ · ຈະເປີດໃຫ້ດາວໂຫຼດຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel}) — 1 ຄົນຕໍ່ 1 ໃບ`
+                        : `Pre-Verified${
+                            myCertificateSummary.verifiedBy
+                              ? ` by ${myCertificateSummary.verifiedBy}`
+                              : ''
+                          } · Releases at End of Project (${projectReleaseStatus.releaseDateLabel}) — 1 certificate per person`
+                    : `${copy.certificates.pendingVerifyLabel} · ${
+                        isLo
+                          ? `ອອກໃຫ້ຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel}) · 1 ຄົນຕໍ່ 1 ໃບ`
+                          : `Releases at End of Project (${projectReleaseStatus.releaseDateLabel}) · 1 certificate per person`
+                      }`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectedProfile(null);
+                  setEditingProfile(true);
+                  setChangingPassword(false);
+                  scrollToProfileSection();
+                }}
+                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+                {isLo ? 'ກວດສອບຂໍ້ມູນສ່ວນຕົວ' : 'Recheck Profile'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedCertificate(myCertificateSummary)}
+                className={`min-h-[42px] inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap ${
+                  myCertificateSummary.verified &&
+                  projectReleaseStatus.projectEnded
+                    ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                    : 'border border-slate-300 bg-[#FCFCFA] text-[#111111] hover:bg-slate-100'
+                }`}
+              >
+                <Award className="h-4 w-4" />
+                {myCertificateSummary.verified &&
+                projectReleaseStatus.projectEnded
+                  ? copy.certificates.printPdfBtn
+                  : myCertificateSummary.verified
+                    ? isLo
+                      ? `ເບິ່ງສະຖານະ (${projectReleaseStatus.releaseDateLabel})`
+                      : `View Status (Releases ${projectReleaseStatus.releaseDateLabel})`
+                    : copy.certificates.viewDownloadBtn}
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* My Upcoming & Past Shifts with Multi-Year & Cycle Filter */}
       <section className="rounded-2xl bg-white border border-slate-200 p-6">
@@ -2141,85 +2303,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           </div>
         )}
       </section>
-
-      {/* Volunteer Password Reset Code (Admin Only) */}
-      {isAdmin && (
-        <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
-                <KeyRound className="h-4 w-4 text-[#FB5A0A]" />
-                {isLo
-                  ? 'ລະຫັດທີມສຳລັບຕັ້ງລະຫັດຜ່ານໃໝ່ (ສະເພາະຜູ້ດູແລລະບົບ)'
-                  : 'Volunteer Password Reset Code (Admin Only)'}
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                {hasEnvResetCode
-                  ? isLo
-                    ? 'ລະຫັດທີມຖືກຕັ້ງຄ່າຜ່ານລະບົບເຊີບເວີແລ້ວ.'
-                    : 'The shared volunteer reset code is configured via server environment Secrets.'
-                  : resetCodeConfigured
-                    ? isLo
-                      ? 'ລະຫັດທີມກຳລັງເປີດໃຊ້ງານ. ອາສາສະໝັກທີ່ລືມລະຫັດຜ່ານສາມາດໃຊ້ລະຫັດນີ້ຕັ້ງລະຫັດຜ່ານໃໝ່ໄດ້.'
-                      : 'Shared team reset code is active. Volunteers who forgot their password can use it to set a new password.'
-                    : isLo
-                      ? 'ຍັງບໍ່ໄດ້ຕັ້ງຄ່າລະຫັດທີມ. ກະລຸນາປ້ອນລະຫັດດ້ານລຸ່ມເພື່ອເປີດໃຊ້ງານ.'
-                      : 'No volunteer reset code is set yet. Enter a shared team code below to enable self-service password resets.'}
-              </p>
-            </div>
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold ${
-                resetCodeConfigured
-                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                  : 'bg-amber-50 text-amber-800 border border-amber-200'
-              }`}
-            >
-              {resetCodeConfigured
-                ? isLo
-                  ? 'ເປີດໃຊ້ງານແລ້ວ'
-                  : 'Active'
-                : isLo
-                  ? 'ຍັງບໍ່ໄດ້ຕັ້ງຄ່າ'
-                  : 'Not Configured'}
-            </span>
-          </div>
-
-          {!hasEnvResetCode && (
-            <form
-              onSubmit={handleAdminUpdateResetCode}
-              className="flex flex-wrap items-center gap-2.5"
-            >
-              <input
-                type="text"
-                required
-                minLength={4}
-                value={adminNewResetCode}
-                onChange={(e) => setAdminNewResetCode(e.target.value)}
-                placeholder={
-                  isLo
-                    ? 'ຕັ້ງ ຫຼື ປ່ຽນລະຫັດທີມສຳລັບອາສາ (ຢ່າງໜ້ອຍ 4 ຕົວ)'
-                    : 'Set or update shared volunteer reset code (min 4 chars)'
-                }
-                className="flex-1 min-w-[240px] min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
-              />
-              <button
-                type="submit"
-                disabled={busy || adminNewResetCode.trim().length < 4}
-                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#111111] px-4 py-1.5 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                {resetCodeConfigured
-                  ? isLo
-                    ? 'ປ່ຽນລະຫັດທີມ'
-                    : 'Update Reset Code'
-                  : isLo
-                    ? 'ເປີດໃຊ້ງານລະຫັດທີມ'
-                    : 'Activate Reset Code'}
-              </button>
-            </form>
-          )}
-        </section>
-      )}
 
       {/* Multi-Year Participation History Card */}
       {yearlyHistory.length > 0 && (
@@ -2714,221 +2797,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               </table>
             </div>
           )}
-        </section>
-      )}
-
-      {/* Role-Scoped Recorded Registered & Login Accounts */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
-        <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-2">
-                <UserCheck className="h-4 w-4 text-[#FB5A0A]" />
-                <span className="text-xs font-bold text-[#111111]">
-                  {isAdmin
-                    ? isLo
-                      ? `ບັນຊີທີ່ລົງທະບຽນ ແລະ ເຂົ້າລະບົບທັງໝົດ (${visibleRecordedUsers.length})`
-                      : `Recorded Registered & Login Accounts (${visibleRecordedUsers.length})`
-                    : isLead
-                      ? isLo
-                        ? `ບັນຊີຂອງຂ້ອຍ ແລະ ບັນຊີອາສາສະໝັກ (${visibleRecordedUsers.length})`
-                        : `My Account & Volunteer Login Accounts (${visibleRecordedUsers.length})`
-                      : isLo
-                        ? `ບັນທຶກການເຂົ້າລະບົບຂອງຂ້ອຍ (${visibleRecordedUsers.length})`
-                        : `My Account Login Record (${visibleRecordedUsers.length})`}
-                </span>
-              </div>
-              <p className="mt-0.5 text-[11px] text-slate-500">
-                {isAdmin
-                  ? isLo
-                    ? 'ຜູ້ດູແລລະບົບເຫັນບັນຊີທັງໝົດ (ຜູ້ດູແລລະບົບ, ຜູ້ນຳອາສາ ແລະ ອາສາສະໝັກ).'
-                    : 'Admin view: all registered accounts (Admin, Volunteer Leaders, and Volunteers).'
-                  : isLead
-                    ? isLo
-                      ? 'ຜູ້ນຳອາສາເຫັນສະເພາະບັນຊີຂອງຕົນເອງ ແລະ ບັນຊີອາສາສະໝັກເທົ່ານັ້ນ.'
-                      : 'Volunteer Leader view: your own account and Volunteer accounts only.'
-                    : isLo
-                      ? 'ອາສາສະໝັກເຫັນສະເພາະບັນທຶກການເຂົ້າລະບົບຂອງຕົນເອງເທົ່ານັ້ນ.'
-                      : 'Volunteer view: your own login record only.'}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowRecordedUsers((v) => !v)}
-              className="min-h-[32px] rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-[#111111] hover:bg-slate-50"
-            >
-              {showRecordedUsers
-                ? isLo
-                  ? 'ເຊື່ອງລາຍຊື່'
-                  : 'Hide List'
-                : isLo
-                  ? 'ເບິ່ງລາຍຊື່ບັນຊີ'
-                  : 'View Login Records'}
-            </button>
-          </div>
-
-          {showRecordedUsers &&
-            (visibleRecordedUsers.length === 0 ? (
-              <p className="text-xs text-slate-500">
-                {isLo
-                  ? 'ຍັງບໍ່ມີບັນຊີອາສາສະໝັກທີ່ລົງທະບຽນເທື່ອ.'
-                  : 'No registered volunteer accounts recorded yet.'}
-              </p>
-            ) : (
-              <div className="overflow-x-auto rounded-xl border border-slate-200">
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-[#FCFCFA] font-semibold text-slate-600">
-                      <th className="px-3 py-2">
-                        {isLo ? 'ຊື່ຫຼິ້ນ / ຊື່ເຕັມ' : 'Nickname / Full Name'}
-                      </th>
-                      <th className="px-3 py-2">
-                        {isLo ? 'ເບີໂທ / ອີເມວ' : 'Phone / Email'}
-                      </th>
-                      <th className="px-3 py-2">
-                        {isLo ? 'ໜ້າທີ່ ແລະ ຮູບແບບ' : 'Role & Mode'}
-                      </th>
-                      <th className="px-3 py-2">
-                        {isLo ? 'ເຂົ້າລະບົບຫຼ້າສຸດ' : 'Last Login'}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {visibleRecordedUsers.map((u) => (
-                      <tr key={u.id}>
-                        <td className="px-3 py-2 font-semibold text-[#111111]">
-                          <div>
-                            {getDisplayName(u)}
-                            {u.id === currentUser.id && (
-                              <span className="ml-1.5 inline-flex items-center rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#FB5A0A]">
-                                {isLo ? 'ຂ້ອຍ' : 'You'}
-                              </span>
-                            )}
-                          </div>
-                          {u.nickname?.trim() && (
-                            <div className="text-[11px] font-normal text-slate-500">
-                              {u.fullName}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-3 py-2 font-mono-tabular text-slate-600">
-                          {u.phone}
-                          {u.email ? ` · ${u.email}` : ''}
-                        </td>
-                        <td className="px-3 py-2 text-slate-700">
-                          {getRoleLabel(u.preferredRole, lang)} ·{' '}
-                          {getModeLabel(u.participationMode || 'onsite', lang)}{' '}
-                          · {getSpokenLangLabel(u.languages, lang)}
-                        </td>
-                        <td className="px-3 py-2 font-mono-tabular text-slate-500">
-                          {formatDateTimeWithYear(
-                            u.lastLoginAt || u.createdAt,
-                            lang,
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ))}
-        </div>
-      </section>
-
-      {/* My Project Certificate Eligibility Card */}
-      {myCertificateSummary && (
-        <section className="rounded-2xl bg-white border border-slate-200 p-6">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <Award className="h-6 w-6 text-[#FB5A0A] shrink-0 mt-0.5" />
-              <div>
-                <h2 className="text-lg font-bold text-[#111111]">
-                  {copy.certificates.title}
-                </h2>
-                <p className="mt-0.5 text-xs text-slate-600">
-                  {isLo ? 'ຊື່ເທິງໃບຢັ້ງຢືນ: ' : 'Certificate Name: '}
-                  <span className="font-semibold text-[#111111]">
-                    {myCertificateSummary.fullName}
-                  </span>{' '}
-                  · {isLo ? 'ປະເພດ: ' : 'Type: '}
-                  <span className="font-semibold text-[#111111]">
-                    {getCertificateTypeLabel(
-                      myCertificateSummary.certificateType,
-                      lang,
-                    )}
-                  </span>{' '}
-                  · {isLo ? 'ສຳເລັດແລ້ວ: ' : 'Completed: '}
-                  <span className="font-mono-tabular font-bold text-[#111111]">
-                    {myCertificateSummary.completedCount}
-                  </span>{' '}
-                  (
-                  {isLo
-                    ? `${myCertificateSummary.onsiteCompletedCount} ລົງພື້ນທີ່, ${myCertificateSummary.onlineCompletedCount} ອອນລາຍ`
-                    : `${myCertificateSummary.onsiteCompletedCount} On-Site, ${myCertificateSummary.onlineCompletedCount} Online`}
-                  )
-                </p>
-                <p className="mt-1 text-xs text-slate-500">
-                  {myCertificateSummary.verified
-                    ? projectReleaseStatus.projectEnded
-                      ? `${copy.certificates.unlockedLabel}${
-                          myCertificateSummary.verifiedBy
-                            ? isLo
-                              ? ` ໂດຍ ${myCertificateSummary.verifiedBy}`
-                              : ` by ${myCertificateSummary.verifiedBy}`
-                            : ''
-                        } — ${isLo ? 'ລະຫັດ' : 'ID'}: ${myCertificateSummary.certificateId}`
-                      : isLo
-                        ? `ຢືນຢັນແລ້ວ · ຈະເປີດໃຫ້ດາວໂຫຼດຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel}) — 1 ຄົນຕໍ່ 1 ໃບ`
-                        : `Pre-Verified${
-                            myCertificateSummary.verifiedBy
-                              ? ` by ${myCertificateSummary.verifiedBy}`
-                              : ''
-                          } · Releases at End of Project (${projectReleaseStatus.releaseDateLabel}) — 1 certificate per person`
-                    : `${copy.certificates.pendingVerifyLabel} · ${
-                        isLo
-                          ? `ອອກໃຫ້ຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel}) · 1 ຄົນຕໍ່ 1 ໃບ`
-                          : `Releases at End of Project (${projectReleaseStatus.releaseDateLabel}) · 1 certificate per person`
-                      }`}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setInspectedProfile(null);
-                  setEditingProfile(true);
-                  setChangingPassword(false);
-                  scrollToProfileSection();
-                }}
-                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-slate-50 whitespace-nowrap"
-              >
-                <Edit3 className="h-3.5 w-3.5" />
-                {isLo ? 'ກວດສອບຂໍ້ມູນສ່ວນຕົວ' : 'Recheck Profile'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedCertificate(myCertificateSummary)}
-                className={`min-h-[42px] inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap ${
-                  myCertificateSummary.verified &&
-                  projectReleaseStatus.projectEnded
-                    ? 'bg-emerald-700 text-white hover:bg-emerald-800'
-                    : 'border border-slate-300 bg-[#FCFCFA] text-[#111111] hover:bg-slate-100'
-                }`}
-              >
-                <Award className="h-4 w-4" />
-                {myCertificateSummary.verified &&
-                projectReleaseStatus.projectEnded
-                  ? copy.certificates.printPdfBtn
-                  : myCertificateSummary.verified
-                    ? isLo
-                      ? `ເບິ່ງສະຖານະ (${projectReleaseStatus.releaseDateLabel})`
-                      : `View Status (Releases ${projectReleaseStatus.releaseDateLabel})`
-                    : copy.certificates.viewDownloadBtn}
-              </button>
-            </div>
-          </div>
         </section>
       )}
 
@@ -3755,6 +3623,124 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               ))}
             </tbody>
           </table>
+        </div>
+      </section>
+
+      {/* Role-Scoped Recorded Registered & Login Accounts */}
+      <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <UserCheck className="h-4 w-4 text-[#FB5A0A]" />
+                <span className="text-xs font-bold text-[#111111]">
+                  {isAdmin
+                    ? isLo
+                      ? `ບັນຊີທີ່ລົງທະບຽນ ແລະ ເຂົ້າລະບົບທັງໝົດ (${visibleRecordedUsers.length})`
+                      : `Recorded Registered & Login Accounts (${visibleRecordedUsers.length})`
+                    : isLead
+                      ? isLo
+                        ? `ບັນຊີຂອງຂ້ອຍ ແລະ ບັນຊີອາສາສະໝັກ (${visibleRecordedUsers.length})`
+                        : `My Account & Volunteer Login Accounts (${visibleRecordedUsers.length})`
+                      : isLo
+                        ? `ບັນທຶກການເຂົ້າລະບົບຂອງຂ້ອຍ (${visibleRecordedUsers.length})`
+                        : `My Account Login Record (${visibleRecordedUsers.length})`}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                {isAdmin
+                  ? isLo
+                    ? 'ຜູ້ດູແລລະບົບເຫັນບັນຊີທັງໝົດ (ຜູ້ດູແລລະບົບ, ຜູ້ນຳອາສາ ແລະ ອາສາສະໝັກ).'
+                    : 'Admin view: all registered accounts (Admin, Volunteer Leaders, and Volunteers).'
+                  : isLead
+                    ? isLo
+                      ? 'ຜູ້ນຳອາສາເຫັນສະເພາະບັນຊີຂອງຕົນເອງ ແລະ ບັນຊີອາສາສະໝັກເທົ່ານັ້ນ.'
+                      : 'Volunteer Leader view: your own account and Volunteer accounts only.'
+                    : isLo
+                      ? 'ອາສາສະໝັກເຫັນສະເພາະບັນທຶກການເຂົ້າລະບົບຂອງຕົນເອງເທົ່ານັ້ນ.'
+                      : 'Volunteer view: your own login record only.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowRecordedUsers((v) => !v)}
+              className="min-h-[32px] rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-[#111111] hover:bg-slate-50"
+            >
+              {showRecordedUsers
+                ? isLo
+                  ? 'ເຊື່ອງລາຍຊື່'
+                  : 'Hide List'
+                : isLo
+                  ? 'ເບິ່ງລາຍຊື່ບັນຊີ'
+                  : 'View Login Records'}
+            </button>
+          </div>
+
+          {showRecordedUsers &&
+            (visibleRecordedUsers.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                {isLo
+                  ? 'ຍັງບໍ່ມີບັນຊີອາສາສະໝັກທີ່ລົງທະບຽນເທື່ອ.'
+                  : 'No registered volunteer accounts recorded yet.'}
+              </p>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-[#FCFCFA] font-semibold text-slate-600">
+                      <th className="px-3 py-2">
+                        {isLo ? 'ຊື່ຫຼິ້ນ / ຊື່ເຕັມ' : 'Nickname / Full Name'}
+                      </th>
+                      <th className="px-3 py-2">
+                        {isLo ? 'ເບີໂທ / ອີເມວ' : 'Phone / Email'}
+                      </th>
+                      <th className="px-3 py-2">
+                        {isLo ? 'ໜ້າທີ່ ແລະ ຮູບແບບ' : 'Role & Mode'}
+                      </th>
+                      <th className="px-3 py-2">
+                        {isLo ? 'ເຂົ້າລະບົບຫຼ້າສຸດ' : 'Last Login'}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {visibleRecordedUsers.map((u) => (
+                      <tr key={u.id}>
+                        <td className="px-3 py-2 font-semibold text-[#111111]">
+                          <div>
+                            {getDisplayName(u)}
+                            {u.id === currentUser.id && (
+                              <span className="ml-1.5 inline-flex items-center rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#FB5A0A]">
+                                {isLo ? 'ຂ້ອຍ' : 'You'}
+                              </span>
+                            )}
+                          </div>
+                          {u.nickname?.trim() && (
+                            <div className="text-[11px] font-normal text-slate-500">
+                              {u.fullName}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 font-mono-tabular text-slate-600">
+                          {u.phone}
+                          {u.email ? ` · ${u.email}` : ''}
+                        </td>
+                        <td className="px-3 py-2 text-slate-700">
+                          {getRoleLabel(u.preferredRole, lang)} ·{' '}
+                          {getModeLabel(u.participationMode || 'onsite', lang)}{' '}
+                          · {getSpokenLangLabel(u.languages, lang)}
+                        </td>
+                        <td className="px-3 py-2 font-mono-tabular text-slate-500">
+                          {formatDateTimeWithYear(
+                            u.lastLoginAt || u.createdAt,
+                            lang,
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
         </div>
       </section>
 

@@ -16,6 +16,7 @@ import {
   GUIDELINE_SECTIONS,
   REGISTRATION_TASK_BRIEFS,
   type GuidelineSection,
+  type TaskBrief,
 } from './src/data/guidelinesData.ts';
 import type {
   CertificateType,
@@ -93,6 +94,7 @@ interface SupportDirectoryState {
   hospitalMapUrl?: string;
   googleMapsUrl?: string;
   driveDocsUrl?: string;
+  registrationBriefs?: TaskBrief[];
 }
 
 interface StoredVolunteerLeadGrant {
@@ -3381,6 +3383,7 @@ async function createServer() {
         hospitalMapUrl,
         googleMapsUrl,
         driveDocsUrl,
+        registrationBriefs,
       } = req.body as Partial<SupportDirectoryState>;
 
       const sanitizeOptionalHttpUrl = (val: unknown): string | undefined => {
@@ -3431,6 +3434,53 @@ async function createServer() {
       if (cleanDriveDocsUrl !== undefined) {
         directoryStore.driveDocsUrl = cleanDriveDocsUrl || undefined;
       }
+      if (Array.isArray(registrationBriefs)) {
+        const sanitizedBriefs: TaskBrief[] = registrationBriefs
+          .slice(0, 30)
+          .map((b, idx) => {
+            const roleEn = String(b?.roleEn || '').trim().slice(0, 120);
+            const roleLo = String(b?.roleLo || '').trim().slice(0, 120);
+            const summaryEn = String(b?.summaryEn || '').trim().slice(0, 500);
+            const summaryLo = String(b?.summaryLo || '').trim().slice(0, 500);
+            const languageNeed = String(b?.languageNeed || 'LA / LA+EN')
+              .trim()
+              .slice(0, 60);
+            const responsibilitiesEn = Array.isArray(b?.responsibilitiesEn)
+              ? b.responsibilitiesEn
+                  .map((r) => String(r || '').trim().slice(0, 400))
+                  .filter(Boolean)
+                  .slice(0, 20)
+              : [];
+            const responsibilitiesLo = Array.isArray(b?.responsibilitiesLo)
+              ? b.responsibilitiesLo
+                  .map((r) => String(r || '').trim().slice(0, 400))
+                  .filter(Boolean)
+                  .slice(0, 20)
+              : [];
+            return {
+              id:
+                typeof b?.id === 'string' && b.id.trim()
+                  ? b.id.trim().slice(0, 80)
+                  : `brief-${Date.now()}-${idx}`,
+              roleEn: roleEn || roleLo || 'Task Role',
+              roleLo: roleLo || roleEn || 'ໜ້າວຽກ',
+              summaryEn: summaryEn || summaryLo,
+              summaryLo: summaryLo || summaryEn,
+              languageNeed: languageNeed || 'LA / LA+EN',
+              responsibilitiesEn:
+                responsibilitiesEn.length > 0
+                  ? responsibilitiesEn
+                  : responsibilitiesLo,
+              responsibilitiesLo:
+                responsibilitiesLo.length > 0
+                  ? responsibilitiesLo
+                  : responsibilitiesEn,
+            };
+          })
+          .filter((b) => b.roleEn.length > 0);
+        directoryStore.registrationBriefs =
+          sanitizedBriefs.length > 0 ? sanitizedBriefs : undefined;
+      }
       saveStoreToDisk();
 
       res.json({ directory: directoryStore });
@@ -3447,7 +3497,40 @@ async function createServer() {
         res.status(400).json({ error: 'Invalid guidelines payload.' });
         return;
       }
-      guidelinesStore = guidelines;
+      guidelinesStore = guidelines.slice(0, 30).map((sec, sIdx) => {
+        const titleEn = String(sec?.titleEn || '').trim().slice(0, 140);
+        const titleLo = String(sec?.titleLo || '').trim().slice(0, 140);
+        const subtitleEn = String(sec?.subtitleEn || '').trim().slice(0, 300);
+        const subtitleLo = String(sec?.subtitleLo || '').trim().slice(0, 300);
+        const items = Array.isArray(sec?.items)
+          ? sec.items
+              .slice(0, 50)
+              .map((it, iIdx) => {
+                const en = String(it?.en || '').trim().slice(0, 600);
+                const lo = String(it?.lo || '').trim().slice(0, 600);
+                return {
+                  id:
+                    typeof it?.id === 'string' && it.id.trim()
+                      ? it.id.trim().slice(0, 80)
+                      : `item-${Date.now()}-${sIdx}-${iIdx}`,
+                  en: en || lo,
+                  lo: lo || en,
+                };
+              })
+              .filter((it) => it.en.length > 0 || it.lo.length > 0)
+          : [];
+        return {
+          id:
+            typeof sec?.id === 'string' && sec.id.trim()
+              ? sec.id.trim().slice(0, 80)
+              : `section-${Date.now()}-${sIdx}`,
+          titleEn: titleEn || titleLo || 'Guideline Section',
+          titleLo: titleLo || titleEn || 'ໝວດຄູ່ມື',
+          subtitleEn: subtitleEn || subtitleLo,
+          subtitleLo: subtitleLo || subtitleEn,
+          items,
+        };
+      });
       saveStoreToDisk();
       res.json({ guidelines: guidelinesStore });
     },
@@ -4563,7 +4646,12 @@ async function createServer() {
       )
       .join('\n\n');
 
-    const briefsText = REGISTRATION_TASK_BRIEFS.map(
+    const activeBriefs =
+      directoryStore.registrationBriefs &&
+      directoryStore.registrationBriefs.length > 0
+        ? directoryStore.registrationBriefs
+        : REGISTRATION_TASK_BRIEFS;
+    const briefsText = activeBriefs.map(
       (b) =>
         `- **${b.roleEn} (${b.roleLo})** [${b.languageNeed}]: ${b.summaryEn} (${b.summaryLo})\n  Responsibilities: ${b.responsibilitiesEn.join('; ')}`,
     ).join('\n');
