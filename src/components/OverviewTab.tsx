@@ -1228,7 +1228,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 }}
                 className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   calendarScope === 'week'
-                    ? 'bg-white text-[#111111] shadow-xs'
+                    ? 'bg-[#FB5A0A] text-white shadow-xs'
                     : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
@@ -1242,7 +1242,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 }}
                 className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   calendarScope === 'prep'
-                    ? 'bg-white text-[#111111] shadow-xs'
+                    ? 'bg-[#FB5A0A] text-white shadow-xs'
                     : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
@@ -1256,7 +1256,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 }}
                 className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   calendarScope === 'project'
-                    ? 'bg-white text-[#111111] shadow-xs'
+                    ? 'bg-[#FB5A0A] text-white shadow-xs'
                     : 'text-neutral-600 hover:text-[#111111]'
                 }`}
               >
