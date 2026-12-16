@@ -895,6 +895,12 @@ export const staticBackend = {
     const isAdminEmail =
       Boolean(googleUser.emailVerified) && cleanEmail === ADMIN_EMAIL;
 
+    if (!isAdminEmail) {
+      throw new Error(
+        `Google Sign-In is reserved for the Main Admin account (${ADMIN_EMAIL}) only. Volunteers should register or log in with phone and password.`,
+      );
+    }
+
     let existing = store.users.find(
       (u) =>
         u.id === googleUser.uid ||
@@ -905,15 +911,13 @@ export const staticBackend = {
     if (!existing) {
       existing = {
         id: googleUser.uid,
-        fullName:
-          (googleUser.displayName || '').trim() ||
-          (cleanEmail ? cleanEmail.split('@')[0] : 'Volunteer'),
-        phone: isAdminEmail ? '020 5555 0000' : '',
-        email: cleanEmail || undefined,
+        fullName: (googleUser.displayName || '').trim() || 'Mailo (Admin)',
+        phone: '020 5555 0000',
+        email: cleanEmail,
         languages: 'LA+EN',
-        preferredRole: isAdminEmail ? 'Admin' : 'Volunteer',
+        preferredRole: 'Admin',
         participationMode: 'onsite',
-        isMainAdmin: isAdminEmail || undefined,
+        isMainAdmin: true,
         createdAt: nowIso,
         lastLoginAt: nowIso,
         passwordHash: '',
@@ -922,10 +926,8 @@ export const staticBackend = {
     } else {
       existing.lastLoginAt = nowIso;
       if (cleanEmail && !existing.email) existing.email = cleanEmail;
-      if (isAdminEmail) {
-        existing.preferredRole = 'Admin';
-        existing.isMainAdmin = true;
-      }
+      existing.preferredRole = 'Admin';
+      existing.isMainAdmin = true;
     }
 
     saveStore(store);

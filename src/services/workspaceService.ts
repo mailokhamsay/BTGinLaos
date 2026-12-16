@@ -4,7 +4,12 @@ import {
   signInWithPopup,
   User,
 } from 'firebase/auth';
-import { auth } from '../firebase.ts';
+import {
+  auth,
+  createAdminOnlyAuthError,
+  isMainAdminEmail,
+  MAIN_ADMIN_EMAIL,
+} from '../firebase.ts';
 import { DriveFileItem, ShiftSlot } from '../types/volunteer.ts';
 
 export const SCOPES = [
@@ -18,6 +23,10 @@ export function isWorkspaceAuthEnabled(): boolean {
 
 const provider = new GoogleAuthProvider();
 SCOPES.forEach((scope) => provider.addScope(scope));
+provider.setCustomParameters({
+  prompt: 'select_account',
+  login_hint: MAIN_ADMIN_EMAIL,
+});
 
 let isSigningIn = false;
 // Access token strictly cached in memory only (never localStorage/sessionStorage)
@@ -32,7 +41,7 @@ export const initWorkspaceAuth = (
     return () => {};
   }
   return onAuthStateChanged(auth, async (user: User | null) => {
-    if (user) {
+    if (user && user.emailVerified && isMainAdminEmail(user.email)) {
       if (cachedAccessToken) {
         onAuthSuccess?.(user, cachedAccessToken);
       } else if (!isSigningIn) {
@@ -56,6 +65,11 @@ export const googleWorkspaceSignIn = async (): Promise<{
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, provider);
+    if (!result.user.emailVerified || !isMainAdminEmail(result.user.email)) {
+      cachedAccessToken = null;
+      await auth.signOut().catch(() => undefined);
+      throw createAdminOnlyAuthError();
+    }
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error('Failed to obtain Google Workspace access token.');

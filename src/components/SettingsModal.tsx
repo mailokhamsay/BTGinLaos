@@ -30,6 +30,7 @@ import {
   listDriveFiles,
   syncScheduleToGoogleSheet,
 } from '../services/workspaceService.ts';
+import { formatFirebaseAuthError } from '../firebase.ts';
 import { UI_COPY } from '../data/translations.ts';
 import { getDisplayName, getRoleLabel } from '../utils/shiftHelpers.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
@@ -178,13 +179,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         );
       }
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : lang === 'lo'
-            ? 'ການເຂົ້າສູ່ລະບົບດ້ວຍ Google ບໍ່ສຳເລັດ.'
-            : 'Google sign-in failed.',
-      );
+      setErrorMsg(formatFirebaseAuthError(err, lang).message);
     } finally {
       setBusy(false);
     }

@@ -20,7 +20,11 @@ import {
   VolunteerUser,
 } from '../types/volunteer.ts';
 import { apiService, isStaticHostMode } from '../services/apiService.ts';
-import { firebaseGoogleSignIn } from '../firebase.ts';
+import {
+  firebaseGoogleSignIn,
+  formatFirebaseAuthError,
+  MAIN_ADMIN_EMAIL,
+} from '../firebase.ts';
 import {
   googleWorkspaceSignIn,
   isWorkspaceAuthEnabled,
@@ -100,6 +104,11 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
 
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [authDomainHint, setAuthDomainHint] = useState<{
+    hostname: string;
+    consoleUrl: string;
+  } | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const registerSignature = useMemo(
@@ -225,6 +234,7 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
   const handleGoogleSignIn = async () => {
     setBusy(true);
     setErrorMsg(null);
+    setAuthDomainHint(null);
     setSuccessMsg(null);
     try {
       if (isStaticHostMode()) {
@@ -238,19 +248,34 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
       try {
         const ws = await googleWorkspaceSignIn();
         accessToken = ws?.accessToken;
-      } catch {
+      } catch (wsErr) {
+        const wsFormatted = formatFirebaseAuthError(wsErr, lang);
+        if (
+          wsFormatted.isUnauthorizedDomain ||
+          wsFormatted.isAdminOnly ||
+          String(wsErr).toLowerCase().includes('popup-closed-by-user') ||
+          String(wsErr).toLowerCase().includes('cancelled-popup-request') ||
+          String(wsErr).toLowerCase().includes('popup-blocked')
+        ) {
+          throw wsErr;
+        }
         await firebaseGoogleSignIn();
       }
       const session = await apiService.exchangeGoogleSession(accessToken);
       onAuthSuccess(session.user);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : isLo
-            ? 'ເຂົ້າລະບົບດ້ວຍ Google ບໍ່ສຳເລັດ.'
-            : 'Google sign-in failed.',
-      );
+      const formatted = formatFirebaseAuthError(err, lang);
+      setErrorMsg(formatted.message);
+      if (
+        formatted.isUnauthorizedDomain &&
+        formatted.hostname &&
+        formatted.consoleUrl
+      ) {
+        setAuthDomainHint({
+          hostname: formatted.hostname,
+          consoleUrl: formatted.consoleUrl,
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -481,6 +506,7 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
               onClick={() => {
                 setAuthMode('register');
                 setErrorMsg(null);
+                setAuthDomainHint(null);
               }}
               className={`min-h-[38px] rounded-md px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
                 authMode === 'register'
@@ -495,6 +521,7 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
               onClick={() => {
                 setAuthMode('login');
                 setErrorMsg(null);
+                setAuthDomainHint(null);
               }}
               className={`min-h-[38px] rounded-md px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
                 authMode === 'login'
@@ -507,79 +534,54 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
           </div>
         </div>
 
-        {/* Admin / Coordinator Google Sign-In Box */}
-        {isWorkspaceAuthEnabled() && (
-          <div className="mt-5 rounded-xl bg-orange-50/70 border border-orange-200 p-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-xs font-bold text-[#111111]">
-                {isLo
-                  ? 'ເຂົ້າລະບົບດ້ວຍ Google (ອັບເດດສົດຂ້າມອຸປະກອນ)'
-                  : 'Sign In with Google (Live Real-Time Sync)'}
-              </p>
-              <p className="text-xs text-slate-600">
-                {isLo ? (
-                  <>
-                    ອາສາສະໝັກ ແລະ ຜູ້ດູແລລະບົບ (
-                    <span className="font-semibold">
-                      mailokhamsay@gmail.com
-                    </span>
-                    ) ສາມາດເຂົ້າລະບົບດ້ວຍ Google ເພື່ອບັນທຶກ ແລະ ອັບເດດຕາຕະລາງສົດທັນທີ.
-                  </>
-                ) : (
-                  <>
-                    Volunteers and Admin (
-                    <span className="font-semibold">
-                      mailokhamsay@gmail.com
-                    </span>
-                    ) can sign in with Google so every new shift and booking syncs live across all devices.
-                  </>
-                )}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={busy}
-              className="gsi-material-button shrink-0"
-            >
-              <div className="gsi-material-button-state" />
-              <div className="gsi-material-button-content-wrapper">
-                <div className="gsi-material-button-icon">
-                  <svg
-                    version="1.1"
-                    xmlns="http://www.w3.org/2000/svg"
-                    viewBox="0 0 48 48"
-                    style={{ display: 'block' }}
-                  >
-                    <path
-                      fill="#EA4335"
-                      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                    />
-                    <path
-                      fill="#4285F4"
-                      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                    />
-                  </svg>
-                </div>
-                <span className="gsi-material-button-contents">
-                  {isLo ? 'ເຂົ້າລະບົບດ້ວຍ Google' : 'Sign in with Google'}
-                </span>
-              </div>
-            </button>
-          </div>
-        )}
-
         {errorMsg && (
-          <div className="mt-4 rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-800 space-y-2">
+          <div className="mt-4 rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-800 space-y-2.5">
             <p>{errorMsg}</p>
+            {authDomainHint && (
+              <div className="rounded-lg border border-rose-200 bg-white/90 p-3 text-xs text-slate-700 space-y-2">
+                <p className="font-semibold text-[#111111]">
+                  {isLo
+                    ? 'ວິທີແກ້ໄຂ (1 ຄັ້ງເທົ່ານັ້ນ):'
+                    : 'Quick one-time fix for Main Admin:'}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="rounded bg-slate-100 px-2 py-1 font-mono text-[11px] text-[#111111]">
+                    {authDomainHint.hostname}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard
+                        ?.writeText(authDomainHint.hostname)
+                        .then(() => {
+                          setCopiedDomain(true);
+                          window.setTimeout(() => setCopiedDomain(false), 2000);
+                        })
+                        .catch(() => undefined);
+                    }}
+                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111111] hover:bg-slate-50"
+                  >
+                    {copiedDomain
+                      ? isLo
+                        ? 'ສຳເນົາແລ້ວ'
+                        : 'Copied'
+                      : isLo
+                        ? 'ສຳເນົາໂດເມນ'
+                        : 'Copy Domain'}
+                  </button>
+                  <a
+                    href={authDomainHint.consoleUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center rounded-md bg-[#FB5A0A] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#E04D05]"
+                  >
+                    {isLo
+                      ? 'ເປີດ Firebase Authorized Domains'
+                      : 'Open Firebase Authorized Domains'}
+                  </a>
+                </div>
+              </div>
+            )}
             {authMode === 'login' && (
               <div className="flex flex-wrap items-center gap-4">
                 <button
@@ -587,6 +589,7 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
                   onClick={() => {
                     setAuthMode('reset');
                     setErrorMsg(null);
+                    setAuthDomainHint(null);
                     setSuccessMsg(null);
                   }}
                   className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FB5A0A] underline hover:text-[#E04D05]"
@@ -599,6 +602,7 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
                   onClick={() => {
                     setAuthMode('register');
                     setErrorMsg(null);
+                    setAuthDomainHint(null);
                     setSuccessMsg(null);
                   }}
                   className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#111111] underline hover:text-[#FB5A0A]"
@@ -913,73 +917,151 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
             )}
           </div>
         ) : authMode === 'login' ? (
-          <form onSubmit={handleLoginSubmit} className="mt-5 space-y-4">
-            <div>
-              <label
-                htmlFor="login-phone"
-                className="block text-xs font-semibold text-[#111111] mb-1.5"
-              >
-                {isLo
-                  ? `${copy.account.phoneLabel} ຫຼື ອີເມວ`
-                  : `${copy.account.phoneLabel} / Email`}
-              </label>
-              <input
-                id="login-phone"
-                type="text"
-                required
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder={
-                  isLo
-                    ? '020 xxxx xxxx ຫຼື email@example.org'
-                    : '020 xxxx xxxx or email@example.org'
-                }
-                className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-1.5">
+          <div className="mt-5 space-y-5">
+            <form onSubmit={handleLoginSubmit} className="space-y-4">
+              <div>
                 <label
-                  htmlFor="login-password"
-                  className="block text-xs font-semibold text-[#111111]"
+                  htmlFor="login-phone"
+                  className="block text-xs font-semibold text-[#111111] mb-1.5"
                 >
-                  {copy.account.passwordLabel}
+                  {isLo
+                    ? `${copy.account.phoneLabel} ຫຼື ອີເມວ`
+                    : `${copy.account.phoneLabel} / Email`}
                 </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('reset');
-                    setErrorMsg(null);
-                    setSuccessMsg(null);
-                  }}
-                  className="text-xs font-semibold text-[#FB5A0A] hover:text-[#E04D05] underline"
-                >
-                  {copy.account.forgotPasswordLink}
-                </button>
+                <input
+                  id="login-phone"
+                  type="text"
+                  required
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder={
+                    isLo
+                      ? '020 xxxx xxxx ຫຼື email@example.org'
+                      : '020 xxxx xxxx or email@example.org'
+                  }
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                />
               </div>
-              <input
-                id="login-password"
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-              />
-            </div>
 
-            <button
-              type="submit"
-              disabled={busy}
-              className="min-h-[46px] w-full rounded-xl bg-[#FB5A0A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#E04D05] disabled:opacity-60"
-            >
-              {busy
-                ? isLo
-                  ? 'ກຳລັງເຂົ້າລະບົບ...'
-                  : 'Signing in...'
-                : copy.account.loginBtn}
-            </button>
-          </form>
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="login-password"
+                    className="block text-xs font-semibold text-[#111111]"
+                  >
+                    {copy.account.passwordLabel}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('reset');
+                      setErrorMsg(null);
+                      setAuthDomainHint(null);
+                      setSuccessMsg(null);
+                    }}
+                    className="text-xs font-semibold text-[#FB5A0A] hover:text-[#E04D05] underline"
+                  >
+                    {copy.account.forgotPasswordLink}
+                  </button>
+                </div>
+                <input
+                  id="login-password"
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="min-h-[46px] w-full rounded-xl bg-[#FB5A0A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#E04D05] disabled:opacity-60"
+              >
+                {busy
+                  ? isLo
+                    ? 'ກຳລັງເຂົ້າລະບົບ...'
+                    : 'Signing in...'
+                  : copy.account.loginBtn}
+              </button>
+            </form>
+
+            {/* Main Admin Only Google Sign-In */}
+            {isWorkspaceAuthEnabled() && (
+              <div className="pt-4 border-t border-slate-200">
+                <div className="rounded-xl bg-orange-50/70 border border-orange-200 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-[#111111] flex items-center gap-1.5">
+                      <ShieldCheck className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
+                      {isLo
+                        ? 'ເຂົ້າລະບົບຜູ້ດູແລຫຼັກ (Google)'
+                        : 'Main Admin Login (Google Only)'}
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-600 leading-relaxed">
+                      {isLo ? (
+                        <>
+                          ສະຫງວນໄວ້ສະເພາະຜູ້ດູແລຫຼັກ (
+                          <span className="font-semibold">
+                            {MAIN_ADMIN_EMAIL}
+                          </span>
+                          ) ເພື່ອຈັດການຕາຕະລາງ ແລະ ອັບເດດສົດ. ອາສາສະໝັກທົ່ວໄປກະລຸນາເຂົ້າລະບົບດ້ານເທິງ.
+                        </>
+                      ) : (
+                        <>
+                          Reserved exclusively for the Main Admin (
+                          <span className="font-semibold">
+                            {MAIN_ADMIN_EMAIL}
+                          </span>
+                          ) to manage schedules and publish live updates. Volunteers please sign in above with phone and password.
+                        </>
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    disabled={busy}
+                    className="gsi-material-button shrink-0"
+                  >
+                    <div className="gsi-material-button-state" />
+                    <div className="gsi-material-button-content-wrapper">
+                      <div className="gsi-material-button-icon">
+                        <svg
+                          version="1.1"
+                          xmlns="http://www.w3.org/2000/svg"
+                          viewBox="0 0 48 48"
+                          style={{ display: 'block' }}
+                        >
+                          <path
+                            fill="#EA4335"
+                            d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                          />
+                          <path
+                            fill="#4285F4"
+                            d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                          />
+                        </svg>
+                      </div>
+                      <span className="gsi-material-button-contents">
+                        {isLo
+                          ? 'ເຂົ້າລະບົບ Admin ດ້ວຍ Google'
+                          : 'Main Admin Google Sign-In'}
+                      </span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         ) : (
           <form onSubmit={handleRegisterSubmit} className="mt-5 space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">

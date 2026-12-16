@@ -43,7 +43,13 @@ import {
   type SupportDirectoryState,
 } from './services/apiService.ts';
 import { staticBackend } from './services/staticBackend.ts';
-import { auth, firebaseGoogleSignIn, isFirebaseReady } from './firebase.ts';
+import {
+  auth,
+  firebaseGoogleSignIn,
+  formatFirebaseAuthError,
+  isFirebaseReady,
+  isMainAdminEmail,
+} from './firebase.ts';
 import { subscribeLiveCloudState } from './services/firestoreSyncService.ts';
 import { initWorkspaceAuth } from './services/workspaceService.ts';
 import { GUIDELINE_SECTIONS, type GuidelineSection } from './data/guidelinesData.ts';
@@ -280,6 +286,11 @@ export default function App() {
   useEffect(() => {
     if (!auth) return;
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser && (!fbUser.emailVerified || !isMainAdminEmail(fbUser.email))) {
+        auth?.signOut().catch(() => undefined);
+        setFirebaseUser(null);
+        return;
+      }
       setFirebaseUser(fbUser);
     });
     return unsubscribe;
@@ -761,13 +772,7 @@ export default function App() {
           : 'Live schedule published — all devices now update in real time.',
       );
     } catch (err) {
-      showBriefFeedback(
-        err instanceof Error
-          ? err.message
-          : lang === 'lo'
-            ? 'ບໍ່ສາມາດເຊື່ອມຕໍ່ການອັບເດດສົດໄດ້.'
-            : 'Could not connect live cloud sync.',
-      );
+      showBriefFeedback(formatFirebaseAuthError(err, lang).message);
     } finally {
       setPublishingCloud(false);
     }

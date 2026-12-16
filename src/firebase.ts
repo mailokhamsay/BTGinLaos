@@ -3,6 +3,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signOut,
   type Auth,
   type User,
 } from 'firebase/auth';
@@ -13,6 +14,101 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+
+export const MAIN_ADMIN_EMAIL = 'mailokhamsay@gmail.com';
+
+export function isMainAdminEmail(email?: string | null): boolean {
+  return Boolean(email && email.trim().toLowerCase() === MAIN_ADMIN_EMAIL);
+}
+
+export function getFirebaseAuthSettingsUrl(): string {
+  const projectId = firebaseConfig?.projectId || 'gen-lang-client-0752720402';
+  return `https://console.firebase.google.com/project/${encodeURIComponent(projectId)}/authentication/settings`;
+}
+
+export function createAdminOnlyAuthError(): Error & { code: string } {
+  const err = new Error(
+    `Google Sign-In is reserved for the Main Admin account (${MAIN_ADMIN_EMAIL}) only. Volunteers should register or log in using phone and password.`,
+  ) as Error & { code: string };
+  err.code = 'auth/admin-only';
+  return err;
+}
+
+export interface FormattedAuthError {
+  message: string;
+  isUnauthorizedDomain?: boolean;
+  isAdminOnly?: boolean;
+  hostname?: string;
+  consoleUrl?: string;
+}
+
+export function formatFirebaseAuthError(
+  error: unknown,
+  lang: 'en' | 'lo' = 'en',
+): FormattedAuthError {
+  const rawCode =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const rawMsg = error instanceof Error ? error.message : String(error || '');
+  const combined = `${rawCode} ${rawMsg}`.toLowerCase();
+
+  if (combined.includes('auth/unauthorized-domain')) {
+    const hostname =
+      typeof window !== 'undefined' && window.location?.hostname
+        ? window.location.hostname
+        : 'mailokhamsay.github.io';
+    const consoleUrl = getFirebaseAuthSettingsUrl();
+    return {
+      isUnauthorizedDomain: true,
+      hostname,
+      consoleUrl,
+      message:
+        lang === 'lo'
+          ? `ໂດເມນ "${hostname}" ຍັງບໍ່ໄດ້ຮັບອະນຸຍາດໃນ Firebase Authentication. ກະລຸນາເພີ່ມ "${hostname}" ໃນ Firebase Console → Authentication → Settings → Authorized domains ແລ້ວລອງໃໝ່.`
+          : `The domain "${hostname}" is not yet authorized in Firebase Authentication. Add "${hostname}" under Firebase Console → Authentication → Settings → Authorized domains, then try again.`,
+    };
+  }
+
+  if (combined.includes('auth/admin-only')) {
+    return {
+      isAdminOnly: true,
+      message:
+        lang === 'lo'
+          ? `ການເຂົ້າລະບົບດ້ວຍ Google ສະຫງວນໄວ້ສະເພາະບັນຊີຜູ້ດູແລຫຼັກ (${MAIN_ADMIN_EMAIL}) ເທົ່ານັ້ນ. ອາສາສະໝັກກະລຸນາລົງທະບຽນ ຫຼື ເຂົ້າລະບົບດ້ວຍເບີໂທ ແລະ ລະຫັດຜ່ານ.`
+          : `Google Sign-In is reserved for the Main Admin account (${MAIN_ADMIN_EMAIL}) only. Volunteers should register or log in with phone and password.`,
+    };
+  }
+
+  if (
+    combined.includes('auth/popup-closed-by-user') ||
+    combined.includes('auth/cancelled-popup-request')
+  ) {
+    return {
+      message:
+        lang === 'lo'
+          ? 'ໜ້າຕ່າງເຂົ້າລະບົບ Google ຖືກປິດກ່ອນສຳເລັດ. ກະລຸນາລອງໃໝ່.'
+          : 'Google sign-in popup was closed before completing. Please try again.',
+    };
+  }
+
+  if (combined.includes('auth/popup-blocked')) {
+    return {
+      message:
+        lang === 'lo'
+          ? 'ບຣາວເຊີໄດ້ບລັອກໜ້າຕ່າງປັອບອັບ Google. ກະລຸນາອະນຸຍາດປັອບອັບແລ້ວລອງໃໝ່.'
+          : 'Your browser blocked the Google sign-in popup. Please allow popups for this site and try again.',
+    };
+  }
+
+  return {
+    message:
+      rawMsg ||
+      (lang === 'lo'
+        ? 'ເຂົ້າລະບົບດ້ວຍ Google ບໍ່ສຳເລັດ.'
+        : 'Google sign-in failed.'),
+  };
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -105,12 +201,19 @@ async function testConnection(): Promise<void> {
 void testConnection();
 
 const basicGoogleProvider = new GoogleAuthProvider();
-basicGoogleProvider.setCustomParameters({ prompt: 'select_account' });
+basicGoogleProvider.setCustomParameters({
+  prompt: 'select_account',
+  login_hint: MAIN_ADMIN_EMAIL,
+});
 
 export async function firebaseGoogleSignIn(): Promise<User> {
   if (!auth) {
     throw new Error('Firebase Auth is not configured on this host.');
   }
   const result = await signInWithPopup(auth, basicGoogleProvider);
+  if (!result.user.emailVerified || !isMainAdminEmail(result.user.email)) {
+    await signOut(auth).catch(() => undefined);
+    throw createAdminOnlyAuthError();
+  }
   return result.user;
 }

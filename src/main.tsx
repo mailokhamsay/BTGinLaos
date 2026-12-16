@@ -26,25 +26,42 @@ class RootErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
+      const fbUrl = 'https://www.facebook.com/bridgethegapinlaos';
       return (
         <div className="min-h-screen flex items-center justify-center bg-[#FCFCFA] p-6 text-[#111111]">
-          <div className="max-w-md w-full rounded-2xl border border-slate-200 bg-white p-6 shadow-sm text-center space-y-3">
+          <div className="max-w-lg w-full rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
             <h1 className="text-lg font-bold">
               Bridge the Gap (BtG) Laos — Mahosot Hospital
             </h1>
-            <p className="text-sm text-slate-600">
-              Something went wrong while loading the page. Please refresh to try again.
+            <p className="text-sm leading-relaxed text-slate-600">
+              That page is on vacation — check our{' '}
+              <a
+                href={fbUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-[#FB5A0A] underline break-words hover:text-[#E04D05]"
+              >
+                Facebook ({fbUrl})
+              </a>{' '}
+              to catch up.
             </p>
-            <p className="text-xs text-rose-700 font-mono break-words">
-              {this.state.message}
-            </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="min-h-[40px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
-            >
-              Reload Page
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <a
+                href={fbUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[40px] items-center justify-center rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
+              >
+                Visit Facebook
+              </a>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Reload Page
+              </button>
+            </div>
           </div>
         </div>
       );

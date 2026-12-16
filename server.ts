@@ -1079,7 +1079,13 @@ async function createServer() {
       }
 
       const isAdminEmail = verifiedEmail === ADMIN_EMAIL;
-      const defaultPhone = isAdminEmail ? '02098007890' : `google-${info.sub || crypto.randomUUID().slice(0, 8)}`;
+      if (!isAdminEmail) {
+        res.status(403).json({
+          error: `Google Sign-In is reserved for the Main Admin account (${ADMIN_EMAIL}) only. Volunteers should register or log in with phone and password.`,
+        });
+        return;
+      }
+      const defaultPhone = '02098007890';
       const lookupKey = phoneLookupKey(defaultPhone) || verifiedEmail;
 
       let existing = Array.from(usersById.values()).find(
