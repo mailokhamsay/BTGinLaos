@@ -118,6 +118,17 @@ interface AccountTabProps {
     decision: 'approve' | 'decline',
     note?: string,
   ) => Promise<void>;
+  onConfirmMyCompletion?: (
+    shift: ShiftSlot,
+    completed: boolean,
+    note?: string,
+  ) => Promise<void>;
+  onVerifyCompletion?: (
+    shift: ShiftSlot,
+    participantId: string,
+    decision: 'verify' | 'decline' | 'mark_no_show',
+    note?: string,
+  ) => Promise<void>;
   onEditShift?: (shift: ShiftSlot) => void;
   onShiftSaved: (updated: ShiftSlot) => void;
   onVerifyCertificate: (payload: {
@@ -151,6 +162,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   onCancelShift,
   onDecideApproval,
   onDecideCancelRequest,
+  onConfirmMyCompletion,
+  onVerifyCompletion,
   onEditShift,
   onShiftSaved,
   onVerifyCertificate,
@@ -480,6 +493,26 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     return list;
   }, [shifts]);
 
+  const pendingCompletionVerifications = useMemo(() => {
+    const list: Array<{ shift: ShiftSlot; participant: ShiftParticipant }> = [];
+    for (const s of shifts) {
+      for (const p of s.participants) {
+        if (
+          getParticipantApprovalStatus(p) === 'approved' &&
+          p.status !== 'Complete' &&
+          p.completionConfirm?.status === 'volunteer_confirmed'
+        ) {
+          list.push({ shift: s, participant: p });
+        }
+      }
+    }
+    return list.sort((a, b) =>
+      (b.participant.completionConfirm?.confirmedAt || '').localeCompare(
+        a.participant.completionConfirm?.confirmedAt || '',
+      ),
+    );
+  }, [shifts]);
+
   const allCertificates = useMemo(
     () =>
       aggregateVolunteerCertificates(
@@ -490,9 +523,19 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     [shifts, certificateRecords, certYearFilter],
   );
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const tick = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 60 * 1000);
+    return () => window.clearInterval(tick);
+  }, []);
+
   const projectReleaseStatus = useMemo(
-    () => getProjectCertificateReleaseStatus(shifts, Date.now(), lang),
-    [shifts, lang],
+    () =>
+      getProjectCertificateReleaseStatus(shifts, nowMs, lang, certYearFilter),
+    [shifts, nowMs, lang, certYearFilter],
   );
 
   const onlineDuplicateMatches = useMemo(
@@ -1064,6 +1107,78 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     }
   };
 
+  const handleConfirmMyShiftCompletion = async (
+    shift: ShiftSlot,
+    completed: boolean,
+  ) => {
+    if (!onConfirmMyCompletion) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setLastShiftAlert(null);
+    try {
+      await onConfirmMyCompletion(shift, completed);
+      const formattedDate = formatDateWithYear(shift.date, lang);
+      setSuccessMsg(
+        completed
+          ? isLo
+            ? `ຢືນຢັນວ່າສຳເລັດຮອບ ${formattedDate} (${shift.timeRange}) ແລ້ວ — ສົ່ງຫາຜູ້ນຳອາສາເພື່ອກວດສອບກ່ອນຜູ້ດູແລລະບົບອະນຸມັດໃບຢັ້ງຢືນ.`
+            : `Confirmed "${formattedDate} (${shift.timeRange})" as Completed — sent to Volunteer Leader to verify before Admin approves your End-of-Project Certificate.`
+          : isLo
+            ? `ຍົກເລີກການຢືນຢັນສຳເລັດຮອບ ${formattedDate} ແລ້ວ.`
+            : `Reverted completion confirmation for ${formattedDate}.`,
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ອັບເດດສະຖານະສຳເລັດຮອບບໍ່ສຳເລັດ.'
+            : 'Failed to update shift completion status.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAccountVerifyCompletion = async (
+    shift: ShiftSlot,
+    participant: ShiftParticipant,
+    decision: 'verify' | 'decline' | 'mark_no_show',
+  ) => {
+    if (!onVerifyCompletion) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await onVerifyCompletion(shift, participant.id, decision);
+      const displayName = getDisplayName(participant);
+      setSuccessMsg(
+        decision === 'verify'
+          ? isLo
+            ? `ຢືນຢັນວ່າ ${displayName} ສຳເລັດຮອບແລ້ວ — ພ້ອມໃຫ້ຜູ້ດູແລລະບົບອະນຸມັດໃບຢັ້ງຢືນຫຼັງຈົບໂຄງການ.`
+            : `Verified ${displayName}'s shift as Completed — ready for Admin End-of-Project Certificate approval.`
+          : decision === 'mark_no_show'
+            ? isLo
+              ? `ບັນທຶກ ${displayName} ເປັນ "ບໍ່ໄດ້ມາ" ແລ້ວ.`
+              : `Marked ${displayName} as Not Show Up.`
+            : isLo
+              ? `ສົ່ງຄຳຢືນຢັນຂອງ ${displayName} ກັບເປັນ "ລໍຖ້າ" ແລ້ວ.`
+              : `Returned ${displayName}'s completion confirmation to Pending.`,
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ກວດສອບການສຳເລັດຮອບບໍ່ສຳເລັດ.'
+            : 'Failed to verify shift completion.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const openEditShiftModal = (shift: ShiftSlot) => {
     if (!currentUser) return;
     if (isLeadOrAdminRole(currentUser.preferredRole) && onEditShift) {
@@ -1288,6 +1403,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
   // Logged-In Volunteer / Admin Profile Dashboard
   const isLead = isLeadOrAdminRole(currentUser.preferredRole);
+  const isAdmin = currentUser.preferredRole === 'Admin';
 
   return (
     <div className="space-y-6">
@@ -2444,6 +2560,113 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         </section>
       )}
 
+      {/* Volunteer Leader Shift Completion Verification Queue */}
+      {isLead && pendingCompletionVerifications.length > 0 && (
+        <section className="rounded-2xl bg-sky-50/70 border-2 border-sky-300 p-6 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
+                <CheckCircle2 className="h-5 w-5 text-emerald-700" />
+                {isLo
+                  ? `ລໍຖ້າຜູ້ນຳອາສາກວດສອບ: ຢືນຢັນສຳເລັດຮອບ (${pendingCompletionVerifications.length})`
+                  : `Shift Completion Verification Queue (${pendingCompletionVerifications.length})`}
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-600">
+                {isLo
+                  ? 'ອາສາສະໝັກໄດ້ຢືນຢັນວ່າສຳເລັດຮອບແລ້ວ. ຜູ້ນຳອາສາກວດສອບເພື່ອສົ່ງຕໍ່ໃຫ້ຜູ້ດູແລລະບົບອະນຸມັດໃບຢັ້ງຢືນຫຼັງຈົບໂຄງການ.'
+                  : 'Volunteers confirmed finishing their shift. Volunteer Leaders verify attendance so Admin can approve End-of-Project Certificates.'}
+              </p>
+            </div>
+          </div>
+          <div className="divide-y divide-sky-200/70 rounded-xl border border-sky-200 bg-white">
+            {pendingCompletionVerifications.map(({ shift, participant }) => (
+              <div
+                key={`acct-complete-${shift.id}-${participant.id}`}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+              >
+                <div className="space-y-0.5 max-w-2xl">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-bold text-[#111111]">
+                      {getDisplayName(participant)}
+                    </span>
+                    <span className="text-slate-600">
+                      ({getRoleLabel(participant.role, lang)} ·{' '}
+                      {getSpokenLangLabel(participant.languages, lang)} ·{' '}
+                      {participant.phone})
+                    </span>
+                    <span className="inline-flex items-center rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-900">
+                      {isLo ? 'ອາສາຢືນຢັນສຳເລັດ' : 'Volunteer Confirmed Completed'}
+                    </span>
+                  </div>
+                  <div className="text-slate-600">
+                    {isLo ? 'ຮອບອາສາ: ' : 'Shift: '}
+                    <span className="font-semibold text-[#111111]">
+                      {formatDateWithYear(shift.date, lang)} ({shift.timeRange})
+                    </span>{' '}
+                    — {getShiftActivitiesText(shift, lang)}
+                  </div>
+                  {participant.completionConfirm?.confirmedAt && (
+                    <div className="text-[11px] text-slate-500">
+                      {isLo ? 'ຢືນຢັນເມື່ອ: ' : 'Confirmed at: '}
+                      {formatDateTimeWithYear(
+                        participant.completionConfirm.confirmedAt,
+                        lang,
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void handleAccountVerifyCompletion(
+                        shift,
+                        participant,
+                        'verify',
+                      )
+                    }
+                    className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {isLo ? 'ຢືນຢັນສຳເລັດຮອບ' : 'Verify Completed'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void handleAccountVerifyCompletion(
+                        shift,
+                        participant,
+                        'decline',
+                      )
+                    }
+                    className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    {isLo ? 'ສົ່ງກັບລໍຖ້າ' : 'Return Pending'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void handleAccountVerifyCompletion(
+                        shift,
+                        participant,
+                        'mark_no_show',
+                      )
+                    }
+                    className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    {isLo ? 'ບໍ່ໄດ້ມາ' : 'Not Show Up'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Pending Cancellation Verification Queue (< 1 Week) */}
       {isLead && pendingCancelRequests.length > 0 && (
         <section className="rounded-2xl bg-rose-50/60 border-2 border-rose-300 p-6 space-y-3">
@@ -2887,12 +3110,39 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                             : 'Cancel Pending Lead/Admin Approval'}
                         </span>
                       )}
-                      {locked && (
+                      {locked && mySlot?.status !== 'Complete' && (
                         <span className="inline-flex items-center gap-1 font-semibold text-amber-800">
                           <Lock className="h-3.5 w-3.5" />
                           {copy.schedule.lockedBadge}
                         </span>
                       )}
+                      {mySlot?.status === 'Complete' && (
+                        <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900">
+                          <CheckCircle2 className="h-3 w-3" />
+                          {isLo
+                            ? 'ສຳເລັດຮອບ (ຜູ້ນຳຢືນຢັນແລ້ວ)'
+                            : 'Completed (Leader Verified)'}
+                        </span>
+                      )}
+                      {mySlot?.status !== 'Complete' &&
+                        mySlot?.completionConfirm?.status ===
+                          'volunteer_confirmed' && (
+                          <span className="inline-flex items-center gap-1 rounded bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-900">
+                            <CheckCircle2 className="h-3 w-3" />
+                            {isLo
+                              ? 'ຢືນຢັນສຳເລັດແລ້ວ · ລໍຖ້າຜູ້ນຳກວດສອບ'
+                              : 'Confirmed Completed · Awaiting Leader Verify'}
+                          </span>
+                        )}
+                      {mySlot?.status !== 'Complete' &&
+                        mySlot?.completionConfirm?.status ===
+                          'leader_declined' && (
+                          <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                            {isLo
+                              ? 'ຜູ້ນຳສົ່ງກັບ — ກະລຸນາກວດສອບຄືນ'
+                              : 'Returned by Leader — Please re-confirm'}
+                          </span>
+                        )}
                     </div>
                     <p className="mt-1 text-sm font-bold text-[#111111]">
                       {getShiftActivitiesText(shift, lang)}
@@ -2916,7 +3166,43 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {isPendingCancel ? (
+                    {!isPendingAdmin &&
+                      !isPendingCancel &&
+                      mySlot &&
+                      onConfirmMyCompletion &&
+                      (mySlot.status === 'Complete' ? (
+                        <span className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 whitespace-nowrap">
+                          <CheckCircle2 className="h-4 w-4" />
+                          {isLo ? 'ຢືນຢັນສຳເລັດແລ້ວ' : 'Verified Completed'}
+                        </span>
+                      ) : mySlot.completionConfirm?.status ===
+                        'volunteer_confirmed' ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void handleConfirmMyShiftCompletion(shift, false)
+                          }
+                          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-900 hover:bg-sky-100 whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5 text-sky-700" />
+                          {isLo ? 'ຍົກເລີກການຢືນຢັນສຳເລັດ' : 'Undo Completed'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void handleConfirmMyShiftCompletion(shift, true)
+                          }
+                          className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          {isLo ? 'ຢືນຢັນວ່າສຳເລັດຮອບແລ້ວ' : 'Confirm Completed'}
+                        </button>
+                      ))}
+
+                    {mySlot?.status === 'Complete' ? null : isPendingCancel ? (
                       <>
                         <button
                           type="button"
@@ -3018,9 +3304,18 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             </p>
             <p className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50/70 px-3 py-1 text-[11px] font-semibold text-[#111111]">
               <Award className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
+              {projectReleaseStatus.projectEnded
+                ? isLo
+                  ? `ນະໂຍບາຍ: 1 ຄົນໄດ້ຮັບພຽງ 1 ໃບຕໍ່ຮອບໂຄງການ · ເປີດໃຫ້ດາວໂຫຼດ ແລະ ພິມ PDF ແລ້ວ (ວັນສຸດທ້າຍຂອງໂຄງການ: ${projectReleaseStatus.releaseDateLabel})`
+                  : `Policy: Strictly 1 certificate per person per cohort · Download & PDF printing unlocked (Last day of project: ${projectReleaseStatus.releaseDateLabel})`
+                : isLo
+                  ? `ນະໂຍບາຍ: 1 ຄົນໄດ້ຮັບພຽງ 1 ໃບຕໍ່ຮອບໂຄງການ · ໃບຢັ້ງຢືນຈະອອກໃຫ້ຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel})`
+                  : `Policy: Strictly 1 certificate per person per cohort · Download & PDF printing unlock at the end of the project (${projectReleaseStatus.releaseDateLabel})`}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-600">
               {isLo
-                ? `ນະໂຍບາຍ: 1 ຄົນໄດ້ຮັບພຽງ 1 ໃບຕໍ່ຮອບໂຄງການ · ໃບຢັ້ງຢືນຈະອອກໃຫ້ຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel})`
-                : `Policy: Strictly 1 certificate per person per cohort · Download & PDF printing unlock at the end of the project (${projectReleaseStatus.releaseDateLabel})`}
+                ? 'ຂັ້ນຕອນ: 1. ອາສາສະໝັກຢືນຢັນ "ສຳເລັດ" ຫຼັງຈົບຮອບ → 2. ຜູ້ນຳອາສາກວດສອບ → 3. ຜູ້ດູແລລະບົບອະນຸມັດໃບຢັ້ງຢືນຫຼັງຈົບໂຄງການ'
+                : 'Workflow: 1. Volunteer confirms "Completed" after each shift → 2. Volunteer Leader verifies → 3. Admin approves End-of-Project Certificates'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -3059,7 +3354,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           </div>
         </div>
 
-        {isLead && (
+        {isAdmin && (
           <form
             onSubmit={handleRecordOnlineVolunteer}
             className="rounded-xl border border-orange-200 bg-orange-50/50 p-4 space-y-3"
@@ -3192,7 +3487,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           </form>
         )}
 
-        {isLead && (
+        {isAdmin && (
           <form
             onSubmit={handleAddAndVerifyCustomCertificate}
             className="rounded-xl border border-slate-200 bg-[#FCFCFA] p-4 space-y-3"
@@ -3280,11 +3575,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 <ShieldCheck className="h-3.5 w-3.5" />
                 {projectReleaseStatus.projectEnded
                   ? isLo
-                    ? 'ຢືນຢັນ ແລະ ເພີ່ມ'
-                    : 'Verify & Add'
+                    ? 'ອະນຸມັດ ແລະ ເພີ່ມ'
+                    : 'Approve & Add'
                   : isLo
-                    ? 'ຢືນຢັນລ່ວງໜ້າ'
-                    : 'Pre-Verify & Queue'}
+                    ? 'ອະນຸມັດລ່ວງໜ້າ'
+                    : 'Pre-Approve & Queue'}
               </button>
             </div>
             {existingCustomCertMatch && (
@@ -3397,6 +3692,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                           : `${c.onsiteCompletedCount} on-site · ${c.onlineCompletedCount} online`}
                       </div>
                     )}
+                    {c.source !== 'manual' &&
+                      (c.pendingLeaderVerifyCount || 0) > 0 && (
+                        <div className="mt-0.5 text-[11px] font-semibold text-sky-800">
+                          {isLo
+                            ? `+${c.pendingLeaderVerifyCount} ລໍຖ້າຜູ້ນຳກວດສອບ`
+                            : `+${c.pendingLeaderVerifyCount} awaiting Leader verify`}
+                        </div>
+                      )}
                   </td>
                   <td className="px-4 py-3">
                     {c.verified ? (
@@ -3405,11 +3708,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                           <CheckCircle2 className="h-3.5 w-3.5" />
                           {projectReleaseStatus.projectEnded
                             ? isLo
-                              ? 'ຢືນຢັນ ແລະ ອອກໃບແລ້ວ'
-                              : 'Verified & Issued'
+                              ? 'ຜູ້ດູແລລະບົບອະນຸມັດແລ້ວ'
+                              : 'Admin Approved & Issued'
                             : isLo
-                              ? 'ຢືນຢັນລ່ວງໜ້າແລ້ວ'
-                              : 'Pre-Verified'}
+                              ? 'ຜູ້ດູແລລະບົບອະນຸມັດລ່ວງໜ້າແລ້ວ'
+                              : 'Admin Pre-Approved'}
                         </span>
                         <div className="text-[11px] text-slate-500">
                           {projectReleaseStatus.projectEnded
@@ -3433,23 +3736,37 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       <div className="space-y-0.5">
                         <span className="inline-flex items-center gap-1 font-semibold text-amber-800">
                           <Lock className="h-3.5 w-3.5" />
-                          {isLo ? 'ລໍຖ້າການຢືນຢັນ' : 'Pending Verification'}
+                          {c.completedCount >= 1
+                            ? isLo
+                              ? 'ຜູ້ນຳຢືນຢັນແລ້ວ · ລໍຖ້າ Admin ອະນຸມັດ'
+                              : 'Leader Verified · Pending Admin Approval'
+                            : (c.pendingLeaderVerifyCount || 0) > 0
+                              ? isLo
+                                ? 'ອາສາຢືນຢັນແລ້ວ · ລໍຖ້າຜູ້ນຳກວດ'
+                                : 'Awaiting Volunteer Leader Verify'
+                              : isLo
+                                ? 'ລໍຖ້າການຢືນຢັນ'
+                                : 'Pending Completion'}
                         </span>
                         <div className="text-[11px] text-slate-500">
                           {c.completedCount >= 1
                             ? isLo
-                              ? `ລໍຖ້າຜູ້ດູແລລະບົບກວດສອບ · ອອກວັນທີ ${projectReleaseStatus.releaseDateLabel}`
-                              : `Needs Admin check · Releases ${projectReleaseStatus.releaseDateLabel}`
-                            : isLo
-                              ? `ຍັງບໍ່ມີຮອບທີ່ສຳເລັດ · ອອກວັນທີ ${projectReleaseStatus.releaseDateLabel}`
-                              : `No completed shift yet · Releases ${projectReleaseStatus.releaseDateLabel}`}
+                              ? `ພ້ອມໃຫ້ຜູ້ດູແລລະບົບອະນຸມັດ · ອອກວັນທີ ${projectReleaseStatus.releaseDateLabel}`
+                              : `Ready for Admin approval · Releases ${projectReleaseStatus.releaseDateLabel}`
+                            : (c.pendingLeaderVerifyCount || 0) > 0
+                              ? isLo
+                                ? `ຜູ້ນຳອາສາຕ້ອງກວດສອບກ່ອນ · ອອກວັນທີ ${projectReleaseStatus.releaseDateLabel}`
+                                : `Volunteer Leader must verify shift first · Releases ${projectReleaseStatus.releaseDateLabel}`
+                              : isLo
+                                ? `ຍັງບໍ່ມີຮອບທີ່ສຳເລັດ · ອອກວັນທີ ${projectReleaseStatus.releaseDateLabel}`
+                                : `No completed shift yet · Releases ${projectReleaseStatus.releaseDateLabel}`}
                         </div>
                       </div>
                     )}
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex items-center justify-end gap-1.5">
-                      {isLead && (
+                      {isAdmin && (
                         <button
                           type="button"
                           disabled={busy}
@@ -3469,11 +3786,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                               : 'Revoke'
                             : projectReleaseStatus.projectEnded
                               ? isLo
-                                ? 'ຢືນຢັນ'
-                                : 'Verify'
+                                ? 'ອະນຸມັດ'
+                                : 'Approve'
                               : isLo
-                                ? 'ຢືນຢັນລ່ວງໜ້າ'
-                                : 'Pre-Verify'}
+                                ? 'ອະນຸມັດລ່ວງໜ້າ'
+                                : 'Pre-Approve'}
                         </button>
                       )}
                       <button
@@ -3486,7 +3803,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         }`}
                       >
                         <Award className="h-3.5 w-3.5" />
-                        {isLead
+                        {isAdmin
                           ? isLo
                             ? 'ປະເພດ / ເບິ່ງ'
                             : 'Type / View'
@@ -3742,7 +4059,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         lang={lang}
         summary={activeSelectedCertificate}
         currentUser={currentUser}
-        canVerify={isLead}
+        canVerify={isAdmin}
         projectReleaseStatus={projectReleaseStatus}
         onVerifyChange={onVerifyCertificate}
         onGoToProfile={handleGoToProfileFromCertificate}

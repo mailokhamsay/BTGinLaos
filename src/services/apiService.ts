@@ -771,6 +771,54 @@ export const apiService = {
     );
   },
 
+  async confirmMyShiftCompletion(
+    shiftId: string,
+    completed: boolean,
+    note?: string,
+  ): Promise<ShiftSlot> {
+    const res = await tryBackendJson<{ shift: ShiftSlot }>(
+      `/api/shifts/${encodeURIComponent(shiftId)}/participants/self-complete`,
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ completed, note }),
+      },
+      'Cannot confirm shift completion',
+    );
+    if (res.kind === 'ok') return res.data.shift;
+    return staticBackend.confirmMyShiftCompletion(
+      shiftId,
+      completed,
+      note,
+      memorySessionToken,
+    );
+  },
+
+  async verifyParticipantCompletion(
+    shiftId: string,
+    participantId: string,
+    decision: 'verify' | 'decline' | 'mark_no_show',
+    note?: string,
+  ): Promise<ShiftSlot> {
+    const res = await tryBackendJson<{ shift: ShiftSlot }>(
+      `/api/admin/shifts/${encodeURIComponent(shiftId)}/participants/${encodeURIComponent(participantId)}/verify-completion`,
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ decision, note }),
+      },
+      'Cannot verify shift completion',
+    );
+    if (res.kind === 'ok') return res.data.shift;
+    return staticBackend.verifyParticipantCompletion(
+      shiftId,
+      participantId,
+      decision,
+      note,
+      memorySessionToken,
+    );
+  },
+
   async updateShiftStatus(
     shift: ShiftSlot,
     status: ShiftStatus,

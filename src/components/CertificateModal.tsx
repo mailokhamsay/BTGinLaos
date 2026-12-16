@@ -547,16 +547,16 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                 <ShieldCheck className="h-4 w-4 text-[#FB5A0A]" />
                 <span>
                   {lang === 'lo'
-                    ? 'ການຢືນຢັນໂດຍຜູ້ດູແລລະບົບ / ຜູ້ນຳອາສາ ແລະ ປະເພດໃບຢັ້ງຢືນ'
-                    : 'Admin / Volunteer Lead Verification & Certificate Type'}
+                    ? 'ການອະນຸມັດໂດຍຜູ້ດູແລລະບົບ (Admin) ແລະ ປະເພດໃບຢັ້ງຢືນ'
+                    : 'Admin End-of-Project Certificate Approval & Type'}
                 </span>
               </div>
               {isVerified && summary.verifiedBy && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800">
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   {lang === 'lo'
-                    ? `ຢືນຢັນໂດຍ ${summary.verifiedBy}`
-                    : `Verified by ${summary.verifiedBy}`}
+                    ? `ອະນຸມັດໂດຍ Admin: ${summary.verifiedBy}`
+                    : `Approved by Admin: ${summary.verifiedBy}`}
                 </span>
               )}
             </div>
@@ -781,11 +781,11 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                         : 'Saving...'
                       : isProjectEnded
                         ? lang === 'lo'
-                          ? 'ຢືນຢັນ ແລະ ເປີດໃຊ້'
-                          : 'Verify & Unlock'
+                          ? 'ອະນຸມັດ ແລະ ເປີດໃຊ້'
+                          : 'Approve & Unlock'
                         : lang === 'lo'
-                          ? 'ຢືນຢັນລ່ວງໜ້າ'
-                          : 'Pre-Verify'}
+                          ? 'ອະນຸມັດລ່ວງໜ້າ'
+                          : 'Pre-Approve'}
                   </button>
                 ) : (
                   <>
@@ -930,8 +930,8 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
               </p>
               <p className="text-xs text-neutral-600 max-w-md mx-auto">
                 {lang === 'lo'
-                  ? `ນະໂຍບາຍໃບຢັ້ງຢືນ: 1 ຄົນຈະໄດ້ຮັບພຽງ 1 ໃບເທົ່ານັ້ນ ແລະ ຈະເປີດໃຫ້ດາວໂຫຼດ PNG / ພິມ PDF ຫຼັງຈາກຈົບໂຄງການ (${effectiveReleaseStatus.releaseDateLabel}) ເມື່ອຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳອາສາຢືນຢັນແລ້ວ.`
-                  : `Certificate Policy: Strictly 1 official certificate per person, awarded at the end of the project. Official PNG download and PDF printing unlock after ${effectiveReleaseStatus.releaseDateLabel} once verified by Admin or Volunteer Lead.`}
+                  ? `ນະໂຍບາຍໃບຢັ້ງຢືນ: 1 ຄົນຈະໄດ້ຮັບພຽງ 1 ໃບເທົ່ານັ້ນ. ອາສາສະໝັກຢືນຢັນສຳເລັດຮອບ → ຜູ້ນຳອາສາກວດສອບ → ຜູ້ດູແລລະບົບ (Admin) ອະນຸມັດ ແລະ ເປີດໃຫ້ດາວໂຫຼດ PNG / ພິມ PDF ຫຼັງຈົບໂຄງການ (${effectiveReleaseStatus.releaseDateLabel}).`
+                  : `Certificate Policy: Strictly 1 official certificate per person. Volunteer confirms Completed → Volunteer Leader verifies shift → Admin approves End-of-Project Certificate. Official PNG download and PDF printing unlock on ${effectiveReleaseStatus.releaseDateLabel}.`}
               </p>
               {onGoToProfile && isSelfSummary && (
                 <div className="pt-2">

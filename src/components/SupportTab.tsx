@@ -261,7 +261,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
               : 'Bridge the Gap in Laos Volunteer'}
           </p>
           {currentUser && (
-            <h1 className="mt-1 text-2xl font-bold text-[#111111]">
+            <h1 className="mt-1 text-2xl font-bold text-[#FB5A0A]">
               {copy.support.whatsappTitle}
             </h1>
           )}
@@ -545,7 +545,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
       {/* 2. Direct Contact to Volunteer Leaders */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-bold text-[#111111]">
+          <h2 className="text-lg font-bold text-[#FB5A0A]">
             {copy.support.leadersTitle}
           </h2>
           <button

@@ -546,30 +546,70 @@ export interface ProjectCertificateReleaseStatus {
 }
 
 export function getProjectCertificateReleaseStatus(
-  shifts: Array<Pick<ShiftSlot, 'date' | 'timeRange' | 'isPrepWindow'>> = [],
+  shifts: Array<
+    Pick<ShiftSlot, 'date' | 'timeRange' | 'isPrepWindow'> &
+      Partial<Pick<ShiftSlot, 'startTime' | 'category' | 'cohortYear'>>
+  > = [],
   nowMs = Date.now(),
   lang: UILanguage = 'en',
+  yearFilter?: number | 'all',
 ): ProjectCertificateReleaseStatus {
-  const missionShifts = shifts.filter(
-    (s) => !s.isPrepWindow && /^\d{4}-\d{2}-\d{2}$/.test(s.date),
-  );
-  let releaseDate = '2027-01-29';
-  let latestEndTime = '15:30';
+  const validIso = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
+  const scopedShifts =
+    typeof yearFilter === 'number'
+      ? shifts.filter((s) => {
+          const yr =
+            typeof s.cohortYear === 'number' && s.cohortYear >= 2020
+              ? s.cohortYear
+              : validIso(s.date)
+                ? Number(s.date.slice(0, 4))
+                : NaN;
+          return yr === yearFilter;
+        })
+      : shifts;
 
-  if (missionShifts.length > 0) {
+  // Match the official project window: prioritize on-site non-prep project shifts,
+  // falling back to any non-prep shift, then any dated shift.
+  const onSiteMissionShifts = scopedShifts.filter(
+    (s) => !s.isPrepWindow && s.category !== 'online' && validIso(s.date),
+  );
+  const nonPrepShifts = scopedShifts.filter(
+    (s) => !s.isPrepWindow && validIso(s.date),
+  );
+  const anyDatedShifts = scopedShifts.filter((s) => validIso(s.date));
+
+  const targetShifts =
+    onSiteMissionShifts.length > 0
+      ? onSiteMissionShifts
+      : nonPrepShifts.length > 0
+        ? nonPrepShifts
+        : anyDatedShifts;
+
+  const fallbackTodayLaos = new Date(nowMs + 7 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+
+  let releaseDate = fallbackTodayLaos;
+  let latestEndTime = '17:00';
+
+  if (targetShifts.length > 0) {
     let maxDate = '';
-    for (const s of missionShifts) {
+    for (const s of targetShifts) {
       if (s.date > maxDate) {
         maxDate = s.date;
       }
     }
     if (maxDate) {
       releaseDate = maxDate;
-      const lastDayShifts = missionShifts.filter((s) => s.date === maxDate);
-      let maxMinutes = 15 * 60 + 30;
-      let maxTimeStr = '15:30';
+      const lastDayShifts = targetShifts.filter((s) => s.date === maxDate);
+      let maxMinutes = -1;
+      let maxTimeStr = '';
       for (const s of lastDayShifts) {
-        const match = (s.timeRange || '').match(/(\d{1,2}):(\d{2})\s*$/);
+        const endMatch = (s.timeRange || '').match(/(\d{1,2}):(\d{2})\s*$/);
+        const startMatch = !endMatch
+          ? (s.startTime || '').match(/^(\d{1,2}):(\d{2})/)
+          : null;
+        const match = endMatch || startMatch;
         if (match) {
           const h = Math.min(23, Math.max(0, Number(match[1])));
           const m = Math.min(59, Math.max(0, Number(match[2])));
@@ -580,7 +620,9 @@ export function getProjectCertificateReleaseStatus(
           }
         }
       }
-      latestEndTime = maxTimeStr;
+      if (maxTimeStr) {
+        latestEndTime = maxTimeStr;
+      }
     }
   }
 
@@ -742,6 +784,7 @@ export function aggregateVolunteerCertificates(
     {
       fullName: string;
       completedCount: number;
+      pendingLeaderVerifyCount: number;
       onsiteCompletedCount: number;
       onlineCompletedCount: number;
       totalJoinedCount: number;
@@ -788,6 +831,7 @@ export function aggregateVolunteerCertificates(
         entry = {
           fullName: cleanName,
           completedCount: 0,
+          pendingLeaderVerifyCount: 0,
           onsiteCompletedCount: 0,
           onlineCompletedCount: 0,
           totalJoinedCount: 0,
@@ -844,6 +888,8 @@ export function aggregateVolunteerCertificates(
         }
         entry.completedDates.add(shift.date);
         shift.activities.forEach((act) => entry.completedActivities.add(act));
+      } else if (p.completionConfirm?.status === 'volunteer_confirmed') {
+        entry.pendingLeaderVerifyCount += 1;
       }
     }
   }
@@ -860,6 +906,7 @@ export function aggregateVolunteerCertificates(
       map.set(key, {
         fullName: cleanRecName || rec.fullName,
         completedCount: rec.verified ? 1 : 0,
+        pendingLeaderVerifyCount: 0,
         onsiteCompletedCount: 0,
         onlineCompletedCount: 0,
         totalJoinedCount: 0,
@@ -921,6 +968,7 @@ export function aggregateVolunteerCertificates(
         key,
         fullName: rec?.fullName || entry.fullName,
         completedCount: entry.completedCount,
+        pendingLeaderVerifyCount: entry.pendingLeaderVerifyCount,
         onsiteCompletedCount: entry.onsiteCompletedCount,
         onlineCompletedCount: entry.onlineCompletedCount,
         totalJoinedCount: entry.totalJoinedCount,
@@ -1381,12 +1429,27 @@ export function getNotificationBadgeMeta(
         };
       case 'certificate_verified':
         return {
-          label: 'ຢືນຢັນໃບຢັ້ງຢືນ',
+          label: 'ອະນຸມັດໃບຢັ້ງຢືນ',
           badgeClass: 'bg-emerald-100 text-emerald-800',
         };
       case 'certificate_revoked':
         return {
-          label: 'ຍົກເລີກການຢືນຢັນ',
+          label: 'ຍົກເລີກການອະນຸມັດ',
+          badgeClass: 'bg-amber-100 text-amber-900',
+        };
+      case 'completion_confirmed':
+        return {
+          label: 'ອາສາຢືນຢັນສຳເລັດຮອບ',
+          badgeClass: 'bg-sky-100 text-sky-900',
+        };
+      case 'completion_verified':
+        return {
+          label: 'ຜູ້ນຳຢືນຢັນສຳເລັດແລ້ວ',
+          badgeClass: 'bg-emerald-100 text-emerald-800',
+        };
+      case 'completion_declined':
+        return {
+          label: 'ສົ່ງກັບສະຖານະຮອບ',
           badgeClass: 'bg-amber-100 text-amber-900',
         };
       case 'idea_added':
@@ -1465,12 +1528,27 @@ export function getNotificationBadgeMeta(
       };
     case 'certificate_verified':
       return {
-        label: 'Certificate Verified',
+        label: 'Certificate Approved',
         badgeClass: 'bg-emerald-100 text-emerald-800',
       };
     case 'certificate_revoked':
       return {
         label: 'Certificate Reset',
+        badgeClass: 'bg-amber-100 text-amber-900',
+      };
+    case 'completion_confirmed':
+      return {
+        label: 'Confirmed Completed',
+        badgeClass: 'bg-sky-100 text-sky-900',
+      };
+    case 'completion_verified':
+      return {
+        label: 'Lead Verified Completed',
+        badgeClass: 'bg-emerald-100 text-emerald-800',
+      };
+    case 'completion_declined':
+      return {
+        label: 'Completion Returned',
         badgeClass: 'bg-amber-100 text-amber-900',
       };
     case 'idea_added':

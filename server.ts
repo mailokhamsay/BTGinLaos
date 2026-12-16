@@ -2884,6 +2884,205 @@ async function createServer() {
     },
   );
 
+  // Volunteer self-confirmation: mark own finished shift as "Completed" for Volunteer Leader verification
+  app.post(
+    '/api/shifts/:shiftId/participants/self-complete',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const { shiftId } = req.params;
+      const user = req.authUser!;
+      const { completed, note } = (req.body || {}) as {
+        completed?: boolean;
+        note?: string;
+      };
+      const isCompleted = typeof completed === 'boolean' ? completed : true;
+      const cleanNote = typeof note === 'string' ? note.trim().slice(0, 160) : '';
+
+      const idx = scheduleStore.findIndex((s) => s.id === shiftId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Shift not found.' });
+        return;
+      }
+
+      const shift = scheduleStore[idx];
+      const userPhoneKey = phoneLookupKey(user.phone);
+      const target = shift.participants.find(
+        (p) =>
+          p.volunteerId === user.id ||
+          (userPhoneKey.length >= 7 &&
+            phoneLookupKey(p.phone) === userPhoneKey),
+      );
+      if (!target) {
+        res.status(403).json({
+          error: 'You can only confirm completion for shifts you are registered on.',
+        });
+        return;
+      }
+      if ((target.approvalStatus || 'approved') !== 'approved') {
+        res.status(409).json({
+          error: 'Your shift registration is still pending approval.',
+        });
+        return;
+      }
+      if (
+        target.status === 'Complete' ||
+        target.completionConfirm?.status === 'leader_verified'
+      ) {
+        res.status(409).json({
+          error: 'This shift has already been verified as Completed by a Volunteer Leader.',
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      let updatedParticipant: ShiftParticipant = target;
+      scheduleStore[idx] = {
+        ...shift,
+        participants: shift.participants.map((p) => {
+          if (p.id !== target.id) return p;
+          if (isCompleted) {
+            updatedParticipant = {
+              ...p,
+              completionConfirm: {
+                status: 'volunteer_confirmed',
+                confirmedAt: nowIso,
+                ...(cleanNote ? { note: cleanNote } : {}),
+              },
+            };
+          } else {
+            const { completionConfirm: _cleared, ...rest } = p;
+            updatedParticipant = rest;
+          }
+          return updatedParticipant;
+        }),
+      };
+
+      const actorName = user.nickname?.trim() || user.fullName;
+      recordShiftNotification(
+        'completion_confirmed',
+        scheduleStore[idx],
+        updatedParticipant,
+        false,
+        {
+          summary: isCompleted
+            ? `${actorName} confirmed shift "Completed" — waiting for Volunteer Leader verification${cleanNote ? ` (${cleanNote})` : ''}`
+            : `${actorName} reverted their shift completion confirmation back to Pending`,
+          actor: user,
+          targetTab: 'account',
+          markReadForActor: true,
+        },
+      );
+
+      saveStoreToDisk();
+      res.json({
+        shift: sanitizeScheduleForViewer([scheduleStore[idx]], user)[0],
+      });
+    },
+  );
+
+  // Volunteer Leader (or Admin) verifies or declines a volunteer's shift completion
+  app.post(
+    '/api/admin/shifts/:shiftId/participants/:participantId/verify-completion',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const { shiftId, participantId } = req.params;
+      const { decision, note } = (req.body || {}) as {
+        decision?: 'verify' | 'decline' | 'mark_no_show';
+        note?: string;
+      };
+      if (
+        decision !== 'verify' &&
+        decision !== 'decline' &&
+        decision !== 'mark_no_show'
+      ) {
+        res.status(400).json({
+          error: 'Decision must be "verify", "decline", or "mark_no_show".',
+        });
+        return;
+      }
+
+      const idx = scheduleStore.findIndex((s) => s.id === shiftId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Shift not found.' });
+        return;
+      }
+
+      const shift = scheduleStore[idx];
+      const target = shift.participants.find((p) => p.id === participantId);
+      if (!target) {
+        res.status(404).json({ error: 'Participant not found.' });
+        return;
+      }
+
+      const cleanNote = typeof note === 'string' ? note.trim().slice(0, 160) : '';
+      const actor = req.authUser!;
+      const actorDisplay = actor.nickname?.trim() || actor.fullName;
+      const actorLabel =
+        actor.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Leader';
+      const nowIso = new Date().toISOString();
+
+      let updatedParticipant: ShiftParticipant = target;
+      scheduleStore[idx] = {
+        ...shift,
+        participants: shift.participants.map((p) => {
+          if (p.id !== participantId) return p;
+          if (decision === 'verify') {
+            updatedParticipant = {
+              ...p,
+              status: 'Complete',
+              completionConfirm: {
+                status: 'leader_verified',
+                confirmedAt: p.completionConfirm?.confirmedAt || nowIso,
+                verifiedBy: actor.fullName,
+                verifiedAt: nowIso,
+                ...(cleanNote ? { note: cleanNote } : {}),
+              },
+            };
+          } else {
+            updatedParticipant = {
+              ...p,
+              status: decision === 'mark_no_show' ? 'Not show up' : 'Pending',
+              completionConfirm: {
+                status: 'leader_declined',
+                confirmedAt: p.completionConfirm?.confirmedAt,
+                verifiedBy: actor.fullName,
+                verifiedAt: nowIso,
+                ...(cleanNote ? { note: cleanNote } : {}),
+              },
+            };
+          }
+          return updatedParticipant;
+        }),
+      };
+
+      const targetDisplay = target.nickname?.trim() || target.name;
+      recordShiftNotification(
+        decision === 'verify' ? 'completion_verified' : 'completion_declined',
+        scheduleStore[idx],
+        updatedParticipant,
+        false,
+        {
+          summary:
+            decision === 'verify'
+              ? `${actorLabel} (${actorDisplay}) verified ${targetDisplay}'s shift as Completed — ready for Admin End-of-Project Certificate approval${cleanNote ? ` (${cleanNote})` : ''}`
+              : decision === 'mark_no_show'
+                ? `${actorLabel} (${actorDisplay}) marked ${targetDisplay} as Not Show Up${cleanNote ? ` (${cleanNote})` : ''}`
+                : `${actorLabel} (${actorDisplay}) returned ${targetDisplay}'s completion confirmation to Pending${cleanNote ? ` (${cleanNote})` : ''}`,
+          actor,
+          targetParticipants: [updatedParticipant],
+          targetTab: 'account',
+          markReadForActor: true,
+        },
+      );
+
+      saveStoreToDisk();
+      res.json({
+        decision,
+        shift: sanitizeScheduleForViewer([scheduleStore[idx]], actor)[0],
+      });
+    },
+  );
+
   // Update a specific participant on a shift (Admin / Lead)
   app.patch(
     '/api/admin/shifts/:shiftId/participants/:participantId',
@@ -3005,10 +3204,10 @@ async function createServer() {
     },
   );
 
-  // Quick-record an Online Volunteer & mark Complete/Pending (Admin / Lead)
+  // Quick-record an Online Volunteer & mark Complete/Pending (Admin ONLY)
   app.post(
     '/api/admin/online-volunteer',
-    requireLeadOrAdmin,
+    requireAdmin,
     (req: AuthedRequest, res: Response) => {
       const { name, taskTitle, date, phone, email, languages, status } =
         req.body as {
@@ -3422,27 +3621,61 @@ async function createServer() {
   const normalizeCertKey = (name: string): string =>
     name.trim().replace(/\s+/g, ' ').toLowerCase();
 
-  const getServerProjectReleaseDate = (): {
+  const getServerProjectReleaseDate = (
+    yearFilter?: number,
+  ): {
     projectEnded: boolean;
     releaseDate: string;
+    releaseDateLabel: string;
   } => {
-    const missionShifts = scheduleStore.filter(
-      (s) => !s.isPrepWindow && /^\d{4}-\d{2}-\d{2}$/.test(s.date),
+    const validIso = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
+    const scopedShifts =
+      typeof yearFilter === 'number'
+        ? scheduleStore.filter((s) => {
+            const yr =
+              typeof s.cohortYear === 'number' && s.cohortYear >= 2020
+                ? s.cohortYear
+                : validIso(s.date)
+                  ? Number(s.date.slice(0, 4))
+                  : NaN;
+            return yr === yearFilter;
+          })
+        : scheduleStore;
+
+    const onSiteMissionShifts = scopedShifts.filter(
+      (s) => !s.isPrepWindow && s.category !== 'online' && validIso(s.date),
     );
-    let releaseDate = '2027-01-29';
-    let latestEndTime = '15:30';
-    if (missionShifts.length > 0) {
+    const nonPrepShifts = scopedShifts.filter(
+      (s) => !s.isPrepWindow && validIso(s.date),
+    );
+    const anyDatedShifts = scopedShifts.filter((s) => validIso(s.date));
+    const targetShifts =
+      onSiteMissionShifts.length > 0
+        ? onSiteMissionShifts
+        : nonPrepShifts.length > 0
+          ? nonPrepShifts
+          : anyDatedShifts;
+
+    let releaseDate = new Date(Date.now() + 7 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    let latestEndTime = '17:00';
+    if (targetShifts.length > 0) {
       let maxDate = '';
-      for (const s of missionShifts) {
+      for (const s of targetShifts) {
         if (s.date > maxDate) maxDate = s.date;
       }
       if (maxDate) {
         releaseDate = maxDate;
-        const lastDayShifts = missionShifts.filter((s) => s.date === maxDate);
-        let maxMinutes = 15 * 60 + 30;
-        let maxTimeStr = '15:30';
+        const lastDayShifts = targetShifts.filter((s) => s.date === maxDate);
+        let maxMinutes = -1;
+        let maxTimeStr = '';
         for (const s of lastDayShifts) {
-          const match = (s.timeRange || '').match(/(\d{1,2}):(\d{2})\s*$/);
+          const endMatch = (s.timeRange || '').match(/(\d{1,2}):(\d{2})\s*$/);
+          const startMatch = !endMatch
+            ? (s.startTime || '').match(/^(\d{1,2}):(\d{2})/)
+            : null;
+          const match = endMatch || startMatch;
           if (match) {
             const h = Math.min(23, Math.max(0, Number(match[1])));
             const m = Math.min(59, Math.max(0, Number(match[2])));
@@ -3453,22 +3686,33 @@ async function createServer() {
             }
           }
         }
-        latestEndTime = maxTimeStr;
+        if (maxTimeStr) latestEndTime = maxTimeStr;
       }
     }
     const releaseTs = new Date(
       `${releaseDate}T${latestEndTime}:00+07:00`,
     ).getTime();
+    const releaseDateObj = new Date(`${releaseDate}T00:00:00+07:00`);
+    const releaseDateLabel = Number.isNaN(releaseDateObj.getTime())
+      ? releaseDate
+      : new Intl.DateTimeFormat('en-US', {
+          weekday: 'short',
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+          timeZone: 'Asia/Vientiane',
+        }).format(releaseDateObj);
     return {
       projectEnded: Date.now() >= releaseTs,
       releaseDate,
+      releaseDateLabel,
     };
   };
 
-  // Verify or update Certificate Type & Attendance Approval (Admin / Lead ONLY)
+  // Approve or update End-of-Project Certificate Type & Approval (Admin ONLY)
   app.post(
     '/api/admin/certificates/verify',
-    requireLeadOrAdmin,
+    requireAdmin,
     (req: AuthedRequest, res: Response) => {
       const {
         fullName,
@@ -3571,17 +3815,21 @@ async function createServer() {
       };
 
       certificateApprovalsStore.set(key, record);
-      const actorLabel =
-        req.authUser!.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
-      const { projectEnded, releaseDate } = getServerProjectReleaseDate();
+      const actorLabel = 'Admin';
+      const periodYearMatch = cleanPeriod.match(/\b(20\d{2})\b/);
+      const periodYear = periodYearMatch
+        ? Number(periodYearMatch[1])
+        : undefined;
+      const { projectEnded, releaseDateLabel } =
+        getServerProjectReleaseDate(periodYear);
       recordCustomNotification({
         action: 'certificate_verified',
         volunteerName: record.fullName,
         summary: isVerified
           ? projectEnded
-            ? `${actorLabel} (${req.authUser!.fullName}) verified ${record.fullName}'s certificate (${cleanPeriod}) — Print / PDF unlocked`
-            : `${actorLabel} (${req.authUser!.fullName}) pre-verified ${record.fullName}'s certificate (${cleanPeriod}) — releases at end of project (${releaseDate})`
-          : `${actorLabel} (${req.authUser!.fullName}) updated ${record.fullName}'s certificate status`,
+            ? `${actorLabel} (${req.authUser!.fullName}) approved ${record.fullName}'s End-of-Project Certificate (${cleanPeriod}) — Print / PDF unlocked`
+            : `${actorLabel} (${req.authUser!.fullName}) pre-approved ${record.fullName}'s End-of-Project Certificate (${cleanPeriod}) — releases at end of project (${releaseDateLabel})`
+          : `${actorLabel} (${req.authUser!.fullName}) updated ${record.fullName}'s certificate approval status`,
         actor: req.authUser,
         targetTab: 'account',
         markReadForActor: true,
@@ -3594,10 +3842,10 @@ async function createServer() {
     },
   );
 
-  // Remove manual certificate record or reset verification (Admin / Lead ONLY)
+  // Remove manual certificate record or reset approval (Admin ONLY)
   app.delete(
     '/api/admin/certificates/:key',
-    requireLeadOrAdmin,
+    requireAdmin,
     (req: AuthedRequest, res: Response) => {
       const targetKey = normalizeCertKey(
         decodeURIComponent(req.params.key || ''),

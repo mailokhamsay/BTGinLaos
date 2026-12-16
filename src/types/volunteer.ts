@@ -82,6 +82,19 @@ export interface CancelRequestInfo {
   requestedAt: string;
 }
 
+export type CompletionConfirmStatus =
+  | 'volunteer_confirmed'
+  | 'leader_verified'
+  | 'leader_declined';
+
+export interface ShiftCompletionConfirmation {
+  status: CompletionConfirmStatus;
+  confirmedAt?: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  note?: string;
+}
+
 export interface ShiftParticipant {
   id: string;
   volunteerId?: string;
@@ -99,6 +112,7 @@ export interface ShiftParticipant {
   approvedBy?: string;
   approvedAt?: string;
   cancelRequest?: CancelRequestInfo;
+  completionConfirm?: ShiftCompletionConfirmation;
 }
 
 export interface ActivityIdea {
@@ -155,6 +169,7 @@ export interface VolunteerCertificateSummary {
   key: string;
   fullName: string;
   completedCount: number;
+  pendingLeaderVerifyCount?: number;
   onsiteCompletedCount: number;
   onlineCompletedCount: number;
   totalJoinedCount: number;
@@ -215,6 +230,9 @@ export type ShiftNotificationAction =
   | 'participant_removed'
   | 'certificate_verified'
   | 'certificate_revoked'
+  | 'completion_confirmed'
+  | 'completion_verified'
+  | 'completion_declined'
   | 'idea_added'
   | 'admin_security_alert';
 

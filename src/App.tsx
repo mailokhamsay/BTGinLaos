@@ -563,6 +563,52 @@ export default function App() {
     );
   };
 
+  const handleConfirmShiftCompletion = async (
+    shift: ShiftSlot,
+    completed: boolean,
+    note?: string,
+  ) => {
+    const updated = await apiService.confirmMyShiftCompletion(
+      shift.id,
+      completed,
+      note,
+    );
+    replaceShiftInState(updated);
+    refreshNotifications();
+  };
+
+  const handleVerifyParticipantCompletion = async (
+    shift: ShiftSlot,
+    participantId: string,
+    decision: 'verify' | 'decline' | 'mark_no_show',
+    note?: string,
+  ) => {
+    const prevSnapshot = structuredClone(shift);
+    const updated = await apiService.verifyParticipantCompletion(
+      shift.id,
+      participantId,
+      decision,
+      note,
+    );
+    replaceShiftInState(updated);
+    refreshNotifications();
+    const formattedShiftDate = formatDateWithYear(shift.date, lang);
+    pushUndoAction(
+      lang === 'lo'
+        ? decision === 'verify'
+          ? `ຢືນຢັນການສຳເລັດຮອບ ${formattedShiftDate} ແລ້ວ`
+          : `ອັບເດດສະຖານະການສຳເລັດຮອບ ${formattedShiftDate} ແລ້ວ`
+        : decision === 'verify'
+          ? `Verified Completed shift on ${formattedShiftDate}`
+          : `Updated shift completion on ${formattedShiftDate}`,
+      async () => {
+        const restored = await apiService.adminRestoreShifts([prevSnapshot]);
+        setShifts(restored);
+        refreshNotifications();
+      },
+    );
+  };
+
   const handleUpdateStatus = async (shift: ShiftSlot, status: ShiftStatus) => {
     const prevStatus = shift.status;
     const updated = await apiService.updateShiftStatus(
@@ -1149,6 +1195,8 @@ export default function App() {
                 onAddIdea={handleAddIdea}
                 onDecideApproval={handleDecideShiftApproval}
                 onDecideCancelRequest={handleDecideCancelRequest}
+                onConfirmMyCompletion={handleConfirmShiftCompletion}
+                onVerifyCompletion={handleVerifyParticipantCompletion}
                 onOpenCreateShift={() => {
                   setEditingShift(null);
                   setDefaultShiftDate(undefined);
@@ -1205,6 +1253,8 @@ export default function App() {
                 onCancelShift={handleLeaveShift}
                 onDecideApproval={handleDecideShiftApproval}
                 onDecideCancelRequest={handleDecideCancelRequest}
+                onConfirmMyCompletion={handleConfirmShiftCompletion}
+                onVerifyCompletion={handleVerifyParticipantCompletion}
                 onEditShift={(shift) => {
                   setEditingShift(shift);
                   setDefaultShiftDate(undefined);

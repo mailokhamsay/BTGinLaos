@@ -109,6 +109,17 @@ interface ScheduleTabProps {
     decision: 'approve' | 'decline',
     note?: string,
   ) => Promise<void>;
+  onConfirmMyCompletion?: (
+    shift: ShiftSlot,
+    completed: boolean,
+    note?: string,
+  ) => Promise<void>;
+  onVerifyCompletion?: (
+    shift: ShiftSlot,
+    participantId: string,
+    decision: 'verify' | 'decline' | 'mark_no_show',
+    note?: string,
+  ) => Promise<void>;
   onOpenCreateShift: () => void;
   onOpenEditShift: (shift: ShiftSlot) => void;
   onPromptLogin: () => void;
@@ -132,6 +143,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   onAddIdea,
   onDecideApproval,
   onDecideCancelRequest,
+  onConfirmMyCompletion,
+  onVerifyCompletion,
   onOpenCreateShift,
   onOpenEditShift,
   onPromptLogin,
@@ -552,6 +565,82 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     }
   };
 
+  const handleConfirmMyCompletion = async (
+    shift: ShiftSlot,
+    completed: boolean,
+  ) => {
+    if (!onConfirmMyCompletion) return;
+    setBusyShiftId(shift.id);
+    setFeedback(null);
+    try {
+      await onConfirmMyCompletion(shift, completed);
+      const formattedDate = formatDateWithYear(shift.date, lang);
+      setFeedback({
+        type: 'ok',
+        text: completed
+          ? lang === 'lo'
+            ? `ຢືນຢັນວ່າສຳເລັດຮອບ ${formattedDate} (${shift.timeRange}) ແລ້ວ — ລໍຖ້າຜູ້ນຳອາສາກວດສອບເພື່ອໃຫ້ຜູ້ດູແລລະບົບອະນຸມັດໃບຢັ້ງຢືນ.`
+            : `Confirmed "${formattedDate} (${shift.timeRange})" as Completed — sent to Volunteer Leader for verification so Admin can approve your End-of-Project Certificate.`
+          : lang === 'lo'
+            ? `ຍົກເລີກການຢືນຢັນສຳເລັດຮອບ ${formattedDate} ແລ້ວ.`
+            : `Reverted your completion confirmation for ${formattedDate}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : lang === 'lo'
+              ? 'ບໍ່ສາມາດອັບເດດສະຖານະສຳເລັດໄດ້.'
+              : 'Could not update completion status.',
+      });
+    } finally {
+      setBusyShiftId(null);
+    }
+  };
+
+  const handleVerifyCompletion = async (
+    shift: ShiftSlot,
+    participant: ShiftSlot['participants'][number],
+    decision: 'verify' | 'decline' | 'mark_no_show',
+  ) => {
+    if (!onVerifyCompletion) return;
+    setBusyShiftId(shift.id);
+    setFeedback(null);
+    try {
+      await onVerifyCompletion(shift, participant.id, decision);
+      const displayName = getDisplayName(participant);
+      setFeedback({
+        type: 'ok',
+        text:
+          decision === 'verify'
+            ? lang === 'lo'
+              ? `ຢືນຢັນວ່າ ${displayName} ສຳເລັດຮອບແລ້ວ — ພ້ອມໃຫ້ຜູ້ດູແລລະບົບອະນຸມັດໃບຢັ້ງຢືນຫຼັງຈົບໂຄງການ.`
+              : `Verified ${displayName} as Completed — ready for Admin End-of-Project Certificate approval.`
+            : decision === 'mark_no_show'
+              ? lang === 'lo'
+                ? `ບັນທຶກ ${displayName} ເປັນ "ບໍ່ໄດ້ມາ" ແລ້ວ.`
+                : `Marked ${displayName} as Not Show Up.`
+              : lang === 'lo'
+                ? `ສົ່ງສະຖານະຂອງ ${displayName} ກັບເປັນ "ລໍຖ້າ" ແລ້ວ.`
+                : `Returned ${displayName}'s completion confirmation to Pending.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : lang === 'lo'
+              ? 'ບໍ່ສາມາດກວດສອບການສຳເລັດຮອບໄດ້.'
+              : 'Could not verify shift completion.',
+      });
+    } finally {
+      setBusyShiftId(null);
+    }
+  };
+
   const handleSubmitIdea = async (shift: ShiftSlot) => {
     const text = (ideaDrafts[shift.id] || '').trim();
     if (text.length < 2) return;
@@ -735,24 +824,61 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             </div>
           ) : withinOneWeek && !isLead ? (
             <div className="space-y-1.5 text-right">
-              {locked && (
+              {locked && mySlot?.status !== 'Complete' && (
                 <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#FB5A0A]">
                   <Lock className="h-3.5 w-3.5 shrink-0" />
                   <span>{copy.schedule.lockedBadge}</span>
                 </div>
               )}
               <div className="flex flex-wrap justify-end gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setPendingCancelShift(shift)}
-                  disabled={isBusy}
-                  className="min-h-[36px] rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  {lang === 'lo'
-                    ? 'ຂໍຍົກເລີກ (< 7 ວັນ)'
-                    : 'Request Cancel (< 7d)'}
-                </button>
-                {locked && (
+                {onConfirmMyCompletion &&
+                  mySlot &&
+                  (mySlot.status === 'Complete' ? (
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 whitespace-nowrap">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {lang === 'lo' ? 'ສຳເລັດ (ຢືນຢັນແລ້ວ)' : 'Completed (Verified)'}
+                    </span>
+                  ) : mySlot.completionConfirm?.status === 'volunteer_confirmed' ? (
+                    <>
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-900 whitespace-nowrap">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {lang === 'lo'
+                          ? 'ຢືນຢັນແລ້ວ · ລໍຖ້າຜູ້ນຳກວດ'
+                          : 'Confirmed · Awaiting Lead Verify'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleConfirmMyCompletion(shift, false)}
+                        disabled={isBusy}
+                        className="min-h-[30px] rounded-lg border border-neutral-300 bg-white px-2 py-1 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
+                      >
+                        {lang === 'lo' ? 'ຍົກເລີກ' : 'Undo'}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleConfirmMyCompletion(shift, true)}
+                      disabled={isBusy}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {lang === 'lo' ? 'ຢືນຢັນສຳເລັດຮອບ' : 'Confirm Completed'}
+                    </button>
+                  ))}
+                {mySlot?.status !== 'Complete' && (
+                  <button
+                    type="button"
+                    onClick={() => setPendingCancelShift(shift)}
+                    disabled={isBusy}
+                    className="min-h-[36px] rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {lang === 'lo'
+                      ? 'ຂໍຍົກເລີກ (< 7 ວັນ)'
+                      : 'Request Cancel (< 7d)'}
+                  </button>
+                )}
+                {locked && mySlot?.status !== 'Complete' && (
                   <a
                     href={buildEmergencyLeadWhatsAppLink(
                       shift,
@@ -770,14 +896,53 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               </div>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => void handleLeave(shift)}
-              disabled={isBusy}
-              className="min-h-[36px] rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              {copy.schedule.leaveShift}
-            </button>
+            <div className="flex flex-col items-end gap-1.5">
+              {onConfirmMyCompletion &&
+                mySlot &&
+                (mySlot.status === 'Complete' ? (
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 whitespace-nowrap">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {lang === 'lo' ? 'ສຳເລັດ (ຢືນຢັນແລ້ວ)' : 'Completed (Verified)'}
+                  </span>
+                ) : mySlot.completionConfirm?.status === 'volunteer_confirmed' ? (
+                  <div className="flex items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-900 whitespace-nowrap">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {lang === 'lo'
+                        ? 'ຢືນຢັນແລ້ວ · ລໍຖ້າຜູ້ນຳກວດ'
+                        : 'Confirmed · Awaiting Lead Verify'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleConfirmMyCompletion(shift, false)}
+                      disabled={isBusy}
+                      className="min-h-[30px] rounded-lg border border-neutral-300 bg-white px-2 py-1 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
+                    >
+                      {lang === 'lo' ? 'ຍົກເລີກ' : 'Undo'}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmMyCompletion(shift, true)}
+                    disabled={isBusy}
+                    className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {lang === 'lo' ? 'ຢືນຢັນສຳເລັດຮອບ' : 'Confirm Completed'}
+                  </button>
+                ))}
+              {mySlot?.status !== 'Complete' && (
+                <button
+                  type="button"
+                  onClick={() => void handleLeave(shift)}
+                  disabled={isBusy}
+                  className="min-h-[34px] rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {copy.schedule.leaveShift}
+                </button>
+              )}
+            </div>
           )
         ) : locked && !isLead ? (
           <div className="space-y-1 text-right">
@@ -955,42 +1120,120 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               </a>
             </div>
           ) : withinOneWeek && !isLead ? (
-            <div className={locked ? 'grid grid-cols-2 gap-2' : ''}>
-              <button
-                type="button"
-                onClick={() => setPendingCancelShift(shift)}
-                disabled={isBusy}
-                className="min-h-[42px] w-full inline-flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
-              >
-                {lang === 'lo'
-                  ? 'ຂໍຍົກເລີກ (< 7 ວັນ)'
-                  : 'Request Cancel (< 7d)'}
-              </button>
-              {locked && (
-                <a
-                  href={buildEmergencyLeadWhatsAppLink(
-                    shift,
-                    currentUser?.fullName,
-                    lang,
+            <div className="space-y-2">
+              {onConfirmMyCompletion &&
+                mySlot &&
+                (mySlot.status === 'Complete' ? (
+                  <div className="flex items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    {lang === 'lo' ? 'ສຳເລັດຮອບ (ຜູ້ນຳຢືນຢັນແລ້ວ)' : 'Completed (Lead Verified)'}
+                  </div>
+                ) : mySlot.completionConfirm?.status === 'volunteer_confirmed' ? (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-900">
+                    <span className="inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-sky-700" />
+                      {lang === 'lo'
+                        ? 'ຢືນຢັນສຳເລັດແລ້ວ · ລໍຖ້າຜູ້ນຳກວດສອບ'
+                        : 'Confirmed Completed · Awaiting Lead Verify'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleConfirmMyCompletion(shift, false)}
+                      disabled={isBusy}
+                      className="rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-sky-900 hover:bg-sky-100 shrink-0"
+                    >
+                      {lang === 'lo' ? 'ຍົກເລີກ' : 'Undo'}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmMyCompletion(shift, true)}
+                    disabled={isBusy}
+                    className="min-h-[42px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    {lang === 'lo' ? 'ຢືນຢັນວ່າສຳເລັດຮອບແລ້ວ' : 'Confirm Completed'}
+                  </button>
+                ))}
+              {mySlot?.status !== 'Complete' && (
+                <div className={locked ? 'grid grid-cols-2 gap-2' : ''}>
+                  <button
+                    type="button"
+                    onClick={() => setPendingCancelShift(shift)}
+                    disabled={isBusy}
+                    className="min-h-[42px] w-full inline-flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                  >
+                    {lang === 'lo'
+                      ? 'ຂໍຍົກເລີກ (< 7 ວັນ)'
+                      : 'Request Cancel (< 7d)'}
+                  </button>
+                  {locked && (
+                    <a
+                      href={buildEmergencyLeadWhatsAppLink(
+                        shift,
+                        currentUser?.fullName,
+                        lang,
+                      )}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="min-h-[42px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#FB5A0A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
+                    >
+                      <MessageCircle className="h-4 w-4 shrink-0" />
+                      {lang === 'lo' ? 'ສົ່ງຂໍ້ຄວາມຫາຜູ້ນຳ' : 'WhatsApp Lead'}
+                    </a>
                   )}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="min-h-[42px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#FB5A0A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
-                >
-                  <MessageCircle className="h-4 w-4 shrink-0" />
-                  {lang === 'lo' ? 'ສົ່ງຂໍ້ຄວາມຫາຜູ້ນຳ' : 'WhatsApp Lead'}
-                </a>
+                </div>
               )}
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => void handleLeave(shift)}
-              disabled={isBusy}
-              className="min-h-[42px] w-full inline-flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
-            >
-              {copy.schedule.leaveShift}
-            </button>
+            <div className="space-y-2">
+              {onConfirmMyCompletion &&
+                mySlot &&
+                (mySlot.status === 'Complete' ? (
+                  <div className="flex items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    {lang === 'lo' ? 'ສຳເລັດຮອບ (ຜູ້ນຳຢືນຢັນແລ້ວ)' : 'Completed (Lead Verified)'}
+                  </div>
+                ) : mySlot.completionConfirm?.status === 'volunteer_confirmed' ? (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-900">
+                    <span className="inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-sky-700" />
+                      {lang === 'lo'
+                        ? 'ຢືນຢັນສຳເລັດແລ້ວ · ລໍຖ້າຜູ້ນຳກວດສອບ'
+                        : 'Confirmed Completed · Awaiting Lead Verify'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleConfirmMyCompletion(shift, false)}
+                      disabled={isBusy}
+                      className="rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-sky-900 hover:bg-sky-100 shrink-0"
+                    >
+                      {lang === 'lo' ? 'ຍົກເລີກ' : 'Undo'}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmMyCompletion(shift, true)}
+                    disabled={isBusy}
+                    className="min-h-[42px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    {lang === 'lo' ? 'ຢືນຢັນວ່າສຳເລັດຮອບແລ້ວ' : 'Confirm Completed'}
+                  </button>
+                ))}
+              {mySlot?.status !== 'Complete' && (
+                <button
+                  type="button"
+                  onClick={() => void handleLeave(shift)}
+                  disabled={isBusy}
+                  className="min-h-[42px] w-full inline-flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                >
+                  {copy.schedule.leaveShift}
+                </button>
+              )}
+            </div>
           )
         ) : (
           <button
@@ -1816,6 +2059,24 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                       : 'Cancel Pending Approval'}
                                   </span>
                                 )}
+                                {p.status === 'Complete' && (
+                                  <span className="ml-1.5 inline-flex items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-900">
+                                    {lang === 'lo' ? 'ສຳເລັດ (ຢືນຢັນແລ້ວ)' : 'Completed ✓'}
+                                  </span>
+                                )}
+                                {p.status !== 'Complete' &&
+                                  p.completionConfirm?.status === 'volunteer_confirmed' && (
+                                    <span className="ml-1.5 inline-flex items-center rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-900">
+                                      {lang === 'lo'
+                                        ? 'ອາສາຢືນຢັນສຳເລັດ · ລໍຖ້າຜູ້ນຳກວດ'
+                                        : 'Volunteer Confirmed · Verify'}
+                                    </span>
+                                  )}
+                                {p.status === 'Not show up' && (
+                                  <span className="ml-1.5 inline-flex items-center rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-900">
+                                    {lang === 'lo' ? 'ບໍ່ໄດ້ມາ' : 'Not Show Up'}
+                                  </span>
+                                )}
                                 <div className="font-mono-tabular text-[11px] text-neutral-600">
                                   {p.phone}
                                   {p.email ? ` · ${p.email}` : ''}
@@ -1853,6 +2114,36 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                         className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-800 hover:bg-rose-100"
                                       >
                                         {copy.common.decline}
+                                      </button>
+                                    </div>
+                                  )}
+                                {!isPending &&
+                                  p.status !== 'Complete' &&
+                                  p.completionConfirm?.status === 'volunteer_confirmed' &&
+                                  isLead &&
+                                  onVerifyCompletion && (
+                                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={busyShiftId === shift.id}
+                                        onClick={() =>
+                                          void handleVerifyCompletion(shift, p, 'verify')
+                                        }
+                                        className="rounded bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-800"
+                                      >
+                                        {lang === 'lo'
+                                          ? 'ຜູ້ນຳຢືນຢັນສຳເລັດ'
+                                          : 'Verify Completed'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busyShiftId === shift.id}
+                                        onClick={() =>
+                                          void handleVerifyCompletion(shift, p, 'decline')
+                                        }
+                                        className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                                      >
+                                        {lang === 'lo' ? 'ສົ່ງກັບ' : 'Return'}
                                       </button>
                                     </div>
                                   )}
@@ -2120,6 +2411,20 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                           : 'Cancel Pending'}
                                       </span>
                                     )}
+                                    {p.status === 'Complete' && (
+                                      <span className="inline-flex items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-900">
+                                        {lang === 'lo' ? 'ສຳເລັດ ✓' : 'Completed ✓'}
+                                      </span>
+                                    )}
+                                    {p.status !== 'Complete' &&
+                                      p.completionConfirm?.status ===
+                                        'volunteer_confirmed' && (
+                                        <span className="inline-flex items-center rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-900">
+                                          {lang === 'lo'
+                                            ? 'ອາສາຢືນຢັນສຳເລັດ'
+                                            : 'Confirmed · Verify'}
+                                        </span>
+                                      )}
                                   </div>
                                   <p className="mt-0.5 text-[11px] text-neutral-600">
                                     {getRoleLabel(p.role, lang)} · {modeLabel} ·{' '}
@@ -2178,6 +2483,46 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                       className="min-h-[30px] rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-800"
                                     >
                                       {copy.common.decline}
+                                    </button>
+                                  </div>
+                                )}
+
+                              {!isPending &&
+                                p.status !== 'Complete' &&
+                                p.completionConfirm?.status ===
+                                  'volunteer_confirmed' &&
+                                isLead &&
+                                onVerifyCompletion && (
+                                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                    <button
+                                      type="button"
+                                      disabled={busyShiftId === shift.id}
+                                      onClick={() =>
+                                        void handleVerifyCompletion(
+                                          shift,
+                                          p,
+                                          'verify',
+                                        )
+                                      }
+                                      className="min-h-[30px] rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white"
+                                    >
+                                      {lang === 'lo'
+                                        ? 'ຜູ້ນຳຢືນຢັນສຳເລັດ'
+                                        : 'Verify Completed'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyShiftId === shift.id}
+                                      onClick={() =>
+                                        void handleVerifyCompletion(
+                                          shift,
+                                          p,
+                                          'decline',
+                                        )
+                                      }
+                                      className="min-h-[30px] rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900"
+                                    >
+                                      {lang === 'lo' ? 'ສົ່ງກັບ' : 'Return'}
                                     </button>
                                   </div>
                                 )}

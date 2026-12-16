@@ -3024,6 +3024,165 @@ export const staticBackend = {
     return sanitizeScheduleForViewer([store.schedule[idx]], user)[0];
   },
 
+  confirmMyShiftCompletion(
+    shiftId: string,
+    completed: boolean,
+    note?: string,
+    tokenOverride?: string | null,
+  ): ShiftSlot {
+    const store = loadStore();
+    const user = requireAuthUser(store, tokenOverride);
+    const idx = store.schedule.findIndex((s) => s.id === shiftId);
+    if (idx === -1) throw new StaticApiError('Shift not found.');
+    const shift = store.schedule[idx];
+    const userPhoneKey = phoneLookupKey(user.phone);
+    const target = shift.participants.find(
+      (p) =>
+        p.volunteerId === user.id ||
+        (userPhoneKey.length >= 7 && phoneLookupKey(p.phone) === userPhoneKey),
+    );
+    if (!target) {
+      throw new StaticApiError(
+        'You can only confirm completion for shifts you are registered on.',
+      );
+    }
+    if ((target.approvalStatus || 'approved') !== 'approved') {
+      throw new StaticApiError(
+        'Your shift registration is still pending approval.',
+      );
+    }
+    if (
+      target.status === 'Complete' ||
+      target.completionConfirm?.status === 'leader_verified'
+    ) {
+      throw new StaticApiError(
+        'This shift has already been verified as Completed by a Volunteer Leader.',
+      );
+    }
+
+    const cleanNote = typeof note === 'string' ? note.trim().slice(0, 160) : '';
+    const nowIso = new Date().toISOString();
+    let updatedParticipant: ShiftParticipant = target;
+    store.schedule[idx] = {
+      ...shift,
+      participants: shift.participants.map((p) => {
+        if (p.id !== target.id) return p;
+        if (completed) {
+          updatedParticipant = {
+            ...p,
+            completionConfirm: {
+              status: 'volunteer_confirmed',
+              confirmedAt: nowIso,
+              ...(cleanNote ? { note: cleanNote } : {}),
+            },
+          };
+        } else {
+          const { completionConfirm: _cleared, ...rest } = p;
+          updatedParticipant = rest;
+        }
+        return updatedParticipant;
+      }),
+    };
+
+    const actorName = user.nickname?.trim() || user.fullName;
+    recordShiftNotification(
+      store,
+      'completion_confirmed',
+      store.schedule[idx],
+      updatedParticipant,
+      false,
+      {
+        summary: completed
+          ? `${actorName} confirmed shift "Completed" — waiting for Volunteer Leader verification${cleanNote ? ` (${cleanNote})` : ''}`
+          : `${actorName} reverted their shift completion confirmation back to Pending`,
+        actor: user,
+        targetTab: 'account',
+        markReadForActor: true,
+      },
+    );
+    saveStore(store);
+    return sanitizeScheduleForViewer([store.schedule[idx]], user)[0];
+  },
+
+  verifyParticipantCompletion(
+    shiftId: string,
+    participantId: string,
+    decision: 'verify' | 'decline' | 'mark_no_show',
+    note?: string,
+    tokenOverride?: string | null,
+  ): ShiftSlot {
+    const store = loadStore();
+    const user = requireLeadOrAdminUser(store, tokenOverride);
+    const idx = store.schedule.findIndex((s) => s.id === shiftId);
+    if (idx === -1) throw new StaticApiError('Shift not found.');
+    const shift = store.schedule[idx];
+    const target = shift.participants.find((p) => p.id === participantId);
+    if (!target) throw new StaticApiError('Participant not found.');
+
+    const cleanNote = typeof note === 'string' ? note.trim().slice(0, 160) : '';
+    const actorDisplay = user.nickname?.trim() || user.fullName;
+    const actorLabel =
+      user.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Leader';
+    const nowIso = new Date().toISOString();
+
+    let updatedParticipant: ShiftParticipant = target;
+    store.schedule[idx] = {
+      ...shift,
+      participants: shift.participants.map((p) => {
+        if (p.id !== participantId) return p;
+        if (decision === 'verify') {
+          updatedParticipant = {
+            ...p,
+            status: 'Complete',
+            completionConfirm: {
+              status: 'leader_verified',
+              confirmedAt: p.completionConfirm?.confirmedAt || nowIso,
+              verifiedBy: user.fullName,
+              verifiedAt: nowIso,
+              ...(cleanNote ? { note: cleanNote } : {}),
+            },
+          };
+        } else {
+          updatedParticipant = {
+            ...p,
+            status: decision === 'mark_no_show' ? 'Not show up' : 'Pending',
+            completionConfirm: {
+              status: 'leader_declined',
+              confirmedAt: p.completionConfirm?.confirmedAt,
+              verifiedBy: user.fullName,
+              verifiedAt: nowIso,
+              ...(cleanNote ? { note: cleanNote } : {}),
+            },
+          };
+        }
+        return updatedParticipant;
+      }),
+    };
+
+    const targetDisplay = target.nickname?.trim() || target.name;
+    recordShiftNotification(
+      store,
+      decision === 'verify' ? 'completion_verified' : 'completion_declined',
+      store.schedule[idx],
+      updatedParticipant,
+      false,
+      {
+        summary:
+          decision === 'verify'
+            ? `${actorLabel} (${actorDisplay}) verified ${targetDisplay}'s shift as Completed — ready for Admin End-of-Project Certificate approval${cleanNote ? ` (${cleanNote})` : ''}`
+            : decision === 'mark_no_show'
+              ? `${actorLabel} (${actorDisplay}) marked ${targetDisplay} as Not Show Up${cleanNote ? ` (${cleanNote})` : ''}`
+              : `${actorLabel} (${actorDisplay}) returned ${targetDisplay}'s completion confirmation to Pending${cleanNote ? ` (${cleanNote})` : ''}`,
+        actor: user,
+        targetParticipants: [updatedParticipant],
+        targetTab: 'account',
+        markReadForActor: true,
+      },
+    );
+    saveStore(store);
+    return sanitizeScheduleForViewer([store.schedule[idx]], user)[0];
+  },
+
   adminRecordOnlineVolunteer(
     payload: {
       name: string;
@@ -3037,7 +3196,7 @@ export const staticBackend = {
     tokenOverride?: string | null,
   ): ShiftSlot {
     const store = loadStore();
-    const user = requireLeadOrAdminUser(store, tokenOverride);
+    const user = requireAdminUser(store, tokenOverride);
     if (!payload.name || payload.name.trim().length < 2) {
       throw new StaticApiError('Volunteer full name is required.');
     }
@@ -3257,7 +3416,7 @@ export const staticBackend = {
     certificateRecords: CertificateVerificationRecord[];
   } {
     const store = loadStore();
-    const user = requireLeadOrAdminUser(store, tokenOverride);
+    const user = requireAdminUser(store, tokenOverride);
     if (!payload.fullName || payload.fullName.trim().length < 2) {
       throw new StaticApiError('Recipient full name is required.');
     }
@@ -3321,19 +3480,24 @@ export const staticBackend = {
       record,
     ];
 
-    const actorLabel =
-      user.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Lead';
-    const { projectEnded, releaseDate } = getProjectCertificateReleaseStatus(
-      store.schedule,
-    );
+    const actorLabel = 'Admin';
+    const periodYearMatch = cleanPeriod.match(/\b(20\d{2})\b/);
+    const periodYear = periodYearMatch ? Number(periodYearMatch[1]) : undefined;
+    const { projectEnded, releaseDateLabel } =
+      getProjectCertificateReleaseStatus(
+        store.schedule,
+        Date.now(),
+        'en',
+        periodYear,
+      );
     recordCustomNotification(store, {
       action: 'certificate_verified',
       volunteerName: record.fullName,
       summary: record.verified
         ? projectEnded
-          ? `${actorLabel} (${user.fullName}) verified ${record.fullName}'s certificate (${cleanPeriod}) — Print / PDF unlocked`
-          : `${actorLabel} (${user.fullName}) pre-verified ${record.fullName}'s certificate (${cleanPeriod}) — releases at end of project (${releaseDate})`
-        : `${actorLabel} (${user.fullName}) updated ${record.fullName}'s certificate status`,
+          ? `${actorLabel} (${user.fullName}) approved ${record.fullName}'s End-of-Project Certificate (${cleanPeriod}) — Print / PDF unlocked`
+          : `${actorLabel} (${user.fullName}) pre-approved ${record.fullName}'s End-of-Project Certificate (${cleanPeriod}) — releases at end of project (${releaseDateLabel})`
+        : `${actorLabel} (${user.fullName}) updated ${record.fullName}'s certificate approval status`,
       actor: user,
       targetTab: 'account',
       markReadForActor: true,
