@@ -57,6 +57,67 @@
           })(methods[m]);
         }
         var startupError = '';
+        var fallbackShown = false;
+        function renderFallback() {
+          if (fallbackShown || window.__BTG_APP_MOUNTED__) return;
+          var root = document.getElementById('root');
+          if (!root || root.children.length > 0) return;
+          fallbackShown = true;
+          var box = document.createElement('div');
+          box.style.cssText = 'max-width:540px;margin:48px auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;background:#ffffff;color:#111111;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 4px 16px rgba(17,17,17,0.06);';
+          var h = document.createElement('h1');
+          h.style.cssText = 'margin:0 0 8px;font-size:18px;font-weight:700;';
+          h.textContent = 'Bridge the Gap (BtG) Laos — Mahosot Hospital';
+          var p = document.createElement('p');
+          p.style.cssText = 'margin:0 0 12px;font-size:14px;line-height:1.5;color:#475569;';
+          p.textContent = 'The application bundle did not start. If you deployed this repository to GitHub Pages, make sure Settings → Pages → Build and deployment → Source is set to "GitHub Actions" (so the built dist/ bundle is deployed instead of raw source files), then hard-refresh the page.';
+          box.appendChild(h);
+          box.appendChild(p);
+          if (startupError) {
+            var pre = document.createElement('pre');
+            pre.style.cssText = 'margin:0 0 14px;padding:10px 12px;border-radius:8px;background:#fff1f2;color:#9f1239;font-size:12px;white-space:pre-wrap;word-break:break-word;';
+            pre.textContent = startupError;
+            box.appendChild(pre);
+          }
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = 'Reload Page';
+          btn.style.cssText = 'padding:10px 16px;border:none;border-radius:8px;background:#FB5A0A;color:#ffffff;font-size:13px;font-weight:600;cursor:pointer;';
+          btn.onclick = function () {
+            window.location.reload();
+          };
+          box.appendChild(btn);
+          root.appendChild(box);
+        }
+        function tryRedirectToBuiltDist() {
+          var path = window.location.pathname || '/';
+          if (/\/dist(?:\/|$)/i.test(path)) {
+            renderFallback();
+            return;
+          }
+          var baseDir = path.replace(/\/index\.html$/i, '/');
+          if (baseDir.charAt(baseDir.length - 1) !== '/') {
+            baseDir += '/';
+          }
+          var distUrl = baseDir + 'dist/';
+          if (typeof fetch !== 'function') {
+            renderFallback();
+            return;
+          }
+          fetch(distUrl + 'index.html', { method: 'HEAD', cache: 'no-store' })
+            .then(function (res) {
+              if (res && res.ok) {
+                window.location.replace(
+                  distUrl + (window.location.search || '') + (window.location.hash || '')
+                );
+              } else {
+                renderFallback();
+              }
+            })
+            .catch(function () {
+              renderFallback();
+            });
+        }
         window.addEventListener(
           'error',
           function (e) {
@@ -68,6 +129,9 @@
                   startupError = failedSrc
                     ? 'Failed to load script: ' + failedSrc
                     : 'Script failed to load.';
+                }
+                if (failedSrc.indexOf('/src/main.tsx') !== -1) {
+                  tryRedirectToBuiltDist();
                 }
               }
               return;
@@ -102,36 +166,7 @@
           true
         );
         window.addEventListener('DOMContentLoaded', function () {
-          setTimeout(function () {
-            if (window.__BTG_APP_MOUNTED__) return;
-            var root = document.getElementById('root');
-            if (!root || root.children.length > 0) return;
-            var box = document.createElement('div');
-            box.style.cssText = 'max-width:540px;margin:48px auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;background:#ffffff;color:#111111;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 4px 16px rgba(17,17,17,0.06);';
-            var h = document.createElement('h1');
-            h.style.cssText = 'margin:0 0 8px;font-size:18px;font-weight:700;';
-            h.textContent = 'Bridge the Gap (BtG) Laos — Mahosot Hospital';
-            var p = document.createElement('p');
-            p.style.cssText = 'margin:0 0 12px;font-size:14px;line-height:1.5;color:#475569;';
-            p.textContent = 'The application bundle did not start. If you deployed this repository to GitHub Pages, make sure Settings → Pages → Build and deployment → Source is set to "GitHub Actions" (so the built dist/ bundle is deployed instead of raw source files), then hard-refresh the page.';
-            box.appendChild(h);
-            box.appendChild(p);
-            if (startupError) {
-              var pre = document.createElement('pre');
-              pre.style.cssText = 'margin:0 0 14px;padding:10px 12px;border-radius:8px;background:#fff1f2;color:#9f1239;font-size:12px;white-space:pre-wrap;word-break:break-word;';
-              pre.textContent = startupError;
-              box.appendChild(pre);
-            }
-            var btn = document.createElement('button');
-            btn.type = 'button';
-            btn.textContent = 'Reload Page';
-            btn.style.cssText = 'padding:10px 16px;border:none;border-radius:8px;background:#FB5A0A;color:#ffffff;font-size:13px;font-weight:600;cursor:pointer;';
-            btn.onclick = function () {
-              window.location.reload();
-            };
-            box.appendChild(btn);
-            root.appendChild(box);
-          }, 12000);
+          setTimeout(renderFallback, 12000);
         });
       })();
     </script>
