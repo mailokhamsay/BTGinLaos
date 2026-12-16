@@ -110,6 +110,8 @@ window.addEventListener(
   true,
 );
 
+(window as Window & { __BTG_APP_MOUNTED__?: boolean }).__BTG_APP_MOUNTED__ = true;
+
 createRoot(document.getElementById('root')!).render(
   <RootErrorBoundary>
     <App />

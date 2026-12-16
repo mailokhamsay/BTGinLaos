@@ -60,14 +60,26 @@
         window.addEventListener(
           'error',
           function (e) {
+            var target = e.target;
+            if (target && target !== window) {
+              if (target.tagName === 'SCRIPT') {
+                var failedSrc = target.getAttribute('src') || target.src || '';
+                if (!startupError) {
+                  startupError = failedSrc
+                    ? 'Failed to load script: ' + failedSrc
+                    : 'Script failed to load.';
+                }
+              }
+              return;
+            }
             var stack = e.error && e.error.stack ? e.error.stack : '';
             if (isNoise(e.filename, stack, e.message)) {
               e.preventDefault();
               e.stopImmediatePropagation();
               return;
             }
-            if (!startupError) {
-              startupError = e.message || e.filename || 'Script failed to load.';
+            if (!startupError && (e.message || e.filename)) {
+              startupError = e.message || e.filename;
             }
           },
           true
@@ -91,6 +103,7 @@
         );
         window.addEventListener('DOMContentLoaded', function () {
           setTimeout(function () {
+            if (window.__BTG_APP_MOUNTED__) return;
             var root = document.getElementById('root');
             if (!root || root.children.length > 0) return;
             var box = document.createElement('div');
@@ -105,12 +118,20 @@
             box.appendChild(p);
             if (startupError) {
               var pre = document.createElement('pre');
-              pre.style.cssText = 'margin:0;padding:10px 12px;border-radius:8px;background:#fff1f2;color:#9f1239;font-size:12px;white-space:pre-wrap;word-break:break-word;';
+              pre.style.cssText = 'margin:0 0 14px;padding:10px 12px;border-radius:8px;background:#fff1f2;color:#9f1239;font-size:12px;white-space:pre-wrap;word-break:break-word;';
               pre.textContent = startupError;
               box.appendChild(pre);
             }
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = 'Reload Page';
+            btn.style.cssText = 'padding:10px 16px;border:none;border-radius:8px;background:#FB5A0A;color:#ffffff;font-size:13px;font-weight:600;cursor:pointer;';
+            btn.onclick = function () {
+              window.location.reload();
+            };
+            box.appendChild(btn);
             root.appendChild(box);
-          }, 4000);
+          }, 12000);
         });
       })();
     </script>

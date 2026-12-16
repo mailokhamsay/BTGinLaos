@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { jsPDF } from 'jspdf';
 import {
   Award,
   CheckCircle2,
@@ -590,19 +589,18 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
     }
   };
 
-  const buildCertificatePdfDocument = (
-    page1: HTMLCanvasElement,
-    page2: HTMLCanvasElement,
+  const buildCertificatePdfDocument = async (
+    page1Data: string,
+    page2Data: string,
     autoPrint = false,
   ) => {
+    const { jsPDF } = await import('jspdf');
     const pdf = new jsPDF({
       orientation: 'portrait',
       unit: 'mm',
       format: 'a4',
       compress: true,
     });
-    const page1Data = page1.toDataURL('image/jpeg', 0.95);
-    const page2Data = page2.toDataURL('image/jpeg', 0.96);
 
     pdf.addImage(page1Data, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
     pdf.addPage('a4', 'portrait');
@@ -610,7 +608,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
     if (autoPrint) {
       pdf.autoPrint();
     }
-    return { pdf, page1Data, page2Data };
+    return pdf;
   };
 
   const handlePrintCertificate = async () => {
@@ -625,11 +623,8 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
         activeType,
         activePeriod,
       );
-      const { pdf, page1Data, page2Data } = buildCertificatePdfDocument(
-        page1,
-        page2,
-        true,
-      );
+      const page1Data = page1.toDataURL('image/jpeg', 0.95);
+      const page2Data = page2.toDataURL('image/jpeg', 0.96);
 
       // 1. Primary path: clean 2-page A4 hidden print iframe (avoids modal/scroll clipping)
       const iframePrinted = await triggerHiddenIframePrint(
@@ -662,6 +657,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
       }
 
       // 3. Sandboxed iframe fallback: download a print-ready 2-page A4 PDF with autoPrint
+      const pdf = await buildCertificatePdfDocument(page1Data, page2Data, true);
       const printFileName = `BtG-Certificate-${safeFileName}.pdf`;
       pdf.save(printFileName);
       setPrintNotice(
