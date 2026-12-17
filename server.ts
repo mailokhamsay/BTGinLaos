@@ -51,6 +51,10 @@ import {
   maskPhoneNumber,
   MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
 } from './src/utils/shiftHelpers.ts';
+import {
+  evaluateAutomatedNotifications,
+  TEAMMATE_BROADCAST_ACTIONS,
+} from './src/utils/autoNotifications.ts';
 
 dotenv.config();
 
@@ -629,11 +633,16 @@ function recordShiftNotification(
     targetParticipants?: ShiftParticipant[];
     targetTab?: 'schedule' | 'account';
     markReadForActor?: boolean;
+    notifyShiftTeammates?: boolean;
   },
 ): ShiftNotification {
-  const targets = collectParticipantTargets(
-    options?.targetParticipants ?? [participant],
-  );
+  const baseTargets = options?.targetParticipants ?? [participant];
+  const combinedTargets =
+    TEAMMATE_BROADCAST_ACTIONS.has(action) &&
+    options?.notifyShiftTeammates !== false
+      ? [...baseTargets, ...shift.participants]
+      : baseTargets;
+  const targets = collectParticipantTargets(combinedTargets);
   const readByUserIds =
     options?.markReadForActor && options.actor ? [options.actor.id] : [];
 
@@ -682,8 +691,13 @@ function recordCustomNotification(params: {
   targetTab?: 'schedule' | 'account';
   markReadForActor?: boolean;
 }): ShiftNotification {
-  const targets = params.targetParticipants
-    ? collectParticipantTargets(params.targetParticipants)
+  const effectiveParticipants =
+    params.targetParticipants ??
+    (params.shift && TEAMMATE_BROADCAST_ACTIONS.has(params.action)
+      ? params.shift.participants
+      : undefined);
+  const targets = effectiveParticipants
+    ? collectParticipantTargets(effectiveParticipants)
     : collectTargetsByNameOrPhone(
         params.volunteerName,
         params.volunteerPhone,
@@ -772,12 +786,37 @@ function isDirectUserTarget(user: StoredUser, notif: ShiftNotification): boolean
   return false;
 }
 
+function syncAutomatedNotifications(): void {
+  const generated = evaluateAutomatedNotifications({
+    shifts: scheduleStore,
+    existingNotifications: notificationsStore,
+    certificateRecords: Array.from(certificateApprovalsStore.values()),
+    resolveTargets: (participants) => collectParticipantTargets(participants),
+    normalizeLeader: normalizeLeaderName,
+  });
+  if (generated.length > 0) {
+    notificationsStore = [...generated, ...notificationsStore].slice(0, 300);
+    saveStoreToDisk();
+  }
+}
+
 function isUserTargetedByNotification(
   user: StoredUser,
   notif: ShiftNotification,
 ): boolean {
   if (notif.action === 'admin_security_alert') {
     return isMainAdminUser(user);
+  }
+  if (notif.action === 'admin_post_project_approve_reminder') {
+    return user.preferredRole === 'Admin';
+  }
+  if (notif.action === 'daily_completion_reminder') {
+    return isDirectUserTarget(user, notif);
+  }
+  if (notif.action === 'lead_post_project_verify_reminder') {
+    return (
+      user.preferredRole === 'Admin' || isLeadAssignedToNotification(user, notif)
+    );
   }
   if (user.preferredRole === 'Admin') return true;
   if (user.preferredRole === 'Volunteer Lead') {
@@ -792,6 +831,7 @@ function getNotificationsForViewer(user: StoredUser): {
   notifications: ShiftNotification[];
   unreadCount: number;
 } {
+  syncAutomatedNotifications();
   const visible = notificationsStore.filter((n) =>
     isUserTargetedByNotification(user, n),
   );
@@ -800,6 +840,15 @@ function getNotificationsForViewer(user: StoredUser): {
   ).length;
   return { notifications: visible, unreadCount };
 }
+
+// Periodically evaluate 22:00 shift-day & 3–5 day post-project reminders
+setInterval(() => {
+  try {
+    syncAutomatedNotifications();
+  } catch {
+    // Keep server timer resilient
+  }
+}, 5 * 60 * 1000).unref?.();
 
 function normalizeNameKey(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -3022,6 +3071,19 @@ async function createServer() {
         return;
       }
 
+      // If a shift has 2+ Volunteer Leads, a single Lead's verification is final — no second Lead confirmation needed
+      if (
+        decision === 'verify' &&
+        target.status === 'Complete' &&
+        target.completionConfirm?.status === 'leader_verified'
+      ) {
+        res.json({
+          shift: sanitizeScheduleForViewer([shift], req.authUser)[0],
+          alreadyVerifiedBy: target.completionConfirm.verifiedBy,
+        });
+        return;
+      }
+
       const cleanNote = typeof note === 'string' ? note.trim().slice(0, 160) : '';
       const actor = req.authUser!;
       const actorDisplay = actor.nickname?.trim() || actor.fullName;
@@ -3064,6 +3126,7 @@ async function createServer() {
       };
 
       const targetDisplay = target.nickname?.trim() || target.name;
+      const hasCoLeads = shift.leaders.length > 1;
       recordShiftNotification(
         decision === 'verify' ? 'completion_verified' : 'completion_declined',
         scheduleStore[idx],
@@ -3072,7 +3135,7 @@ async function createServer() {
         {
           summary:
             decision === 'verify'
-              ? `${actorLabel} (${actorDisplay}) verified ${targetDisplay}'s shift as Completed — ready for Admin End-of-Project Certificate approval${cleanNote ? ` (${cleanNote})` : ''}`
+              ? `${actorLabel} (${actorDisplay}) verified ${targetDisplay}'s shift as Completed${hasCoLeads ? ' (no other Lead confirmation needed)' : ''} — ready for Admin End-of-Project Certificate approval${cleanNote ? ` (${cleanNote})` : ''}`
               : decision === 'mark_no_show'
                 ? `${actorLabel} (${actorDisplay}) marked ${targetDisplay} as Not Show Up${cleanNote ? ` (${cleanNote})` : ''}`
                 : `${actorLabel} (${actorDisplay}) returned ${targetDisplay}'s completion confirmation to Pending${cleanNote ? ` (${cleanNote})` : ''}`,

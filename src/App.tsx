@@ -51,6 +51,7 @@ import {
   isMainAdminEmail,
 } from './firebase.ts';
 import { subscribeLiveCloudState } from './services/firestoreSyncService.ts';
+import { getLatestProjectScheduleWindow } from './utils/autoNotifications.ts';
 import { initWorkspaceAuth } from './services/workspaceService.ts';
 import { GUIDELINE_SECTIONS, type GuidelineSection } from './data/guidelinesData.ts';
 import { UI_COPY } from './data/translations.ts';
@@ -840,24 +841,79 @@ export default function App() {
     },
   ];
 
+  const projectNotifWindow = useMemo(
+    () => getLatestProjectScheduleWindow(shifts),
+    [shifts],
+  );
+
   const renderNotifSubtitle = () => {
     if (!currentUser) return '';
     if (lang === 'lo') {
       if (currentUser.preferredRole === 'Admin') {
-        return 'ການອັບເດດຈາກຜູ້ດູແລລະບົບ, ການເຂົ້າຮ່ວມ, ການຍົກເລີກ ແລະ ການອະນຸມັດ';
+        return 'ທຸກການເຄື່ອນໄຫວ, ການຍົກເລີກ/ແກ້ໄຂ, ການຢືນຢັນຜູ້ນຳ ແລະ ອະນຸມັດໃບຢັ້ງຢືນ';
       }
       if (currentUser.preferredRole === 'Volunteer Lead') {
-        return 'ແຈ້ງເຕືອນຜູ້ນຳຮອບອາສາ, ການອັບເດດຈາກຜູ້ດູແລລະບົບ ແລະ ຮອບຂອງທ່ານ';
+        return 'ແຈ້ງເຕືອນຜູ້ນຳຮອບ, ການຍົກເລີກ/ແກ້ໄຂໃນຮອບ ແລະ ກວດສອບຫຼັງຈົບໂຄງການ (3-5 ມື້)';
       }
-      return 'ການອັບເດດຈາກຜູ້ດູແລລະບົບ, ຜູ້ນຳອາສາ ແລະ ຮອບຂອງທ່ານ';
+      return 'ເຕືອນ 22:00 ມື້ອາສາ, ການຍົກເລີກ/ອັບເດດຈາກໝູ່ຮ່ວມຮອບ ແລະ ການຢືນຢັນ';
     }
     if (currentUser.preferredRole === 'Admin') {
-      return 'Admin updates, shift joins, cancellations & approvals';
+      return 'All shift movements, teammate cancels/updates, Lead verifications & approvals';
     }
     if (currentUser.preferredRole === 'Volunteer Lead') {
-      return 'Shift lead alerts, Admin updates & your shift changes';
+      return 'Led shift changes, teammate cancels/updates & 3–5d post-project checks';
     }
-    return 'Updates from Admin, Volunteer Leader & your shifts';
+    return '22:00 shift reminders, same-shift teammate cancels/updates & approvals';
+  };
+
+  const renderAutoScheduleStrip = () => {
+    const windowText =
+      projectNotifWindow.lastScheduleDate &&
+      projectNotifWindow.verifyStartDate &&
+      projectNotifWindow.verifyEndDate
+        ? lang === 'lo'
+          ? `ຫຼັງມື້ສຸດທ້າຍ (${formatDateWithYear(projectNotifWindow.lastScheduleDate, lang)}): ${formatDateWithYear(projectNotifWindow.verifyStartDate, lang)} – ${formatDateWithYear(projectNotifWindow.verifyEndDate, lang)}`
+          : `After last day (${formatDateWithYear(projectNotifWindow.lastScheduleDate, lang)}): ${formatDateWithYear(projectNotifWindow.verifyStartDate, lang)} – ${formatDateWithYear(projectNotifWindow.verifyEndDate, lang)}`
+        : lang === 'lo'
+          ? '3–5 ມື້ຫຼັງມື້ສຸດທ້າຍຂອງຕາຕະລາງ'
+          : '3–5 days after last scheduled day';
+
+    return (
+      <div className="border-b border-orange-100 bg-orange-50/70 px-4 py-2.5 text-[11px] text-slate-700 space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-bold text-[#111111]">
+            {lang === 'lo'
+              ? 'ແຈ້ງເຕືອນອັດຕະໂນມັດ (ເວລາລາວ)'
+              : 'Auto-Notifications Active (Laos Time)'}
+          </span>
+          <span className="rounded bg-[#FB5A0A]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#FB5A0A]">
+            22:00 · 3–5d
+          </span>
+        </div>
+        <p className="leading-snug">
+          <span className="font-semibold text-[#111111]">22:00:</span>{' '}
+          {lang === 'lo'
+            ? 'ເຕືອນອາສາທີ່ເຂົ້າຮອບໃນມື້ນັ້ນໃຫ້ກົດ "ສຳເລັດ"'
+            : 'Remind joined volunteers on shift day to click Completed'}
+        </p>
+        <p className="leading-snug">
+          <span className="font-semibold text-[#111111]">
+            {lang === 'lo' ? '3–5 ມື້ຫຼັງຈົບ:' : '3–5d Post-Project:'}
+          </span>{' '}
+          {lang === 'lo'
+            ? 'ເຕືອນຜູ້ນຳອາສາກວດສອບ (ສຳເລັດ/ບໍ່ມາ) → Admin ອະນຸມັດ'
+            : 'Lead verifies Completed / Not Show Up → Admin approves'}
+          <span className="block text-[10px] text-slate-500 font-mono-tabular">
+            {windowText}
+          </span>
+        </p>
+        <p className="leading-snug text-[10px] text-slate-600">
+          {lang === 'lo'
+            ? '• ແຈ້ງເຕືອນທັນທີທຸກການປ່ຽນແປງ ລວມທັງເມື່ອໝູ່ຮ່ວມຮອບຍົກເລີກ ຫຼື ແກ້ໄຂ.'
+            : '• Live alerts for every movement, including same-shift teammate cancels or updates.'}
+        </p>
+      </div>
+    );
   };
 
   return (
@@ -956,6 +1012,7 @@ export default function App() {
                             </button>
                           )}
                         </div>
+                        {renderAutoScheduleStrip()}
 
                         <div className="max-h-80 overflow-y-auto divide-y divide-neutral-100">
                           {notifications.length === 0 ? (
@@ -1153,6 +1210,7 @@ export default function App() {
                         </button>
                       )}
                     </div>
+                    {renderAutoScheduleStrip()}
                     <div className="max-h-72 overflow-y-auto divide-y divide-neutral-100">
                       {notifications.length === 0 ? (
                         <p className="px-4 py-5 text-center text-xs text-neutral-600">

@@ -1452,6 +1452,21 @@ export function getNotificationBadgeMeta(
           label: 'ສົ່ງກັບສະຖານະຮອບ',
           badgeClass: 'bg-amber-100 text-amber-900',
         };
+      case 'daily_completion_reminder':
+        return {
+          label: 'ເຕືອນ 22:00 ຢືນຢັນສຳເລັດ',
+          badgeClass: 'bg-orange-100 text-[#C2410C]',
+        };
+      case 'lead_post_project_verify_reminder':
+        return {
+          label: 'ຜູ້ນຳກວດສອບ (3-5 ມື້)',
+          badgeClass: 'bg-sky-100 text-sky-900',
+        };
+      case 'admin_post_project_approve_reminder':
+        return {
+          label: 'Admin ອະນຸມັດໃບຢັ້ງຢືນ',
+          badgeClass: 'bg-emerald-100 text-emerald-800',
+        };
       case 'idea_added':
         return {
           label: 'ແນວຄວາມຄິດໃໝ່',
@@ -1550,6 +1565,21 @@ export function getNotificationBadgeMeta(
       return {
         label: 'Completion Returned',
         badgeClass: 'bg-amber-100 text-amber-900',
+      };
+    case 'daily_completion_reminder':
+      return {
+        label: '22:00 Shift Reminder',
+        badgeClass: 'bg-orange-100 text-[#C2410C]',
+      };
+    case 'lead_post_project_verify_reminder':
+      return {
+        label: 'Lead Verify (3–5d)',
+        badgeClass: 'bg-sky-100 text-sky-900',
+      };
+    case 'admin_post_project_approve_reminder':
+      return {
+        label: 'Admin Approval',
+        badgeClass: 'bg-emerald-100 text-emerald-800',
       };
     case 'idea_added':
       return {

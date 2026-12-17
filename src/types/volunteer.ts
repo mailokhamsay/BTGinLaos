@@ -233,6 +233,9 @@ export type ShiftNotificationAction =
   | 'completion_confirmed'
   | 'completion_verified'
   | 'completion_declined'
+  | 'daily_completion_reminder'
+  | 'lead_post_project_verify_reminder'
+  | 'admin_post_project_approve_reminder'
   | 'idea_added'
   | 'admin_security_alert';
 
