@@ -3,7 +3,7 @@ import { Check } from 'lucide-react';
 import { UILanguage } from '../types/volunteer.ts';
 
 export const ANIMAL_AVATAR_SHEET_URL =
-  '/assets/aistudio/animal-work-ambulance-hospital-vector-set-funny-mammal-physician-healthcare-specialist-328782196_a8d52702.webp';
+  './assets/aistudio/animal-work-ambulance-hospital-vector-set-funny-mammal-physician-healthcare-specialist-328782196_a8d52702.webp';
 
 export interface AnimalAvatarOption {
   id: string;
