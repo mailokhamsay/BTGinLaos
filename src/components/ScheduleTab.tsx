@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Bell,
   Bookmark,
-  CheckCheck,
   CheckCircle2,
   Clock,
   Download,
@@ -25,7 +24,6 @@ import {
   LeaderContact,
   ParticipationMode,
   ShiftCategory,
-  ShiftNotification,
   ShiftParticipant,
   ShiftSlot,
   ShiftStatus,
@@ -39,13 +37,11 @@ import {
   buildShiftLeadAndAdminWhatsAppLinks,
   exportVolunteerScheduleCsv,
   formatCycleLabel,
-  formatDateTimeWithYear,
   formatDateWithYear,
   getAvailableCycles,
   getAvailableYears,
   getDisplayName,
   getModeLabel,
-  getNotificationBadgeMeta,
   getParticipantApprovalStatus,
   getParticipantMode,
   getPeriodLabel,
@@ -81,9 +77,6 @@ interface ScheduleTabProps {
     category: ShiftCategory;
   } | null;
   onClearFocusedShift?: () => void;
-  notifications?: ShiftNotification[];
-  unreadNotificationCount?: number;
-  onMarkNotificationsRead?: (notificationId?: string) => void;
   onJoinShift: (shift: ShiftSlot) => Promise<boolean>;
   onLeaveShift: (
     shift: ShiftSlot,
@@ -134,9 +127,6 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   onToggleFollowShift,
   focusedShift,
   onClearFocusedShift,
-  notifications = [],
-  unreadNotificationCount = 0,
-  onMarkNotificationsRead,
   onJoinShift,
   onLeaveShift,
   onUpdateStatus,
@@ -1580,100 +1570,6 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         )}
       </div>
 
-      {/* Notifications Feed */}
-      {currentUser && notifications.length > 0 && (
-        <div className="rounded-2xl border border-[#FB5A0A]/30 bg-white p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Bell className="h-4 w-4 text-[#FB5A0A]" />
-              <div>
-                <h2 className="text-sm font-bold text-[#111111]">
-                  {copy.common.notificationsTitle} ({unreadNotificationCount}{' '}
-                  {copy.common.unreadSuffix})
-                </h2>
-                <p className="text-xs text-neutral-600">
-                  {lang === 'lo'
-                    ? isAdmin
-                      ? 'ລາຍການແຈ້ງເຕືອນຜູ້ດູແລລະບົບ: ທຸກການເຂົ້າຮ່ວມ, ການຍົກເລີກ ແລະ ການອັບເດດຮອບ.'
-                      : isLead
-                        ? 'ລາຍການແຈ້ງເຕືອນຜູ້ນຳອາສາ: ການເຂົ້າຮ່ວມ, ການຍົກເລີກ ແລະ ການອັບເດດສຳລັບຮອບຂອງທ່ານ.'
-                        : 'ການອັບເດດຈາກຜູ້ດູແລລະບົບ, ຜູ້ນຳອາສາ ແລະ ຮອບຂອງທ່ານ.'
-                    : isAdmin
-                      ? 'Admin feed: every volunteer join, cancel & shift update.'
-                      : isLead
-                        ? 'Volunteer Lead feed: joins, cancellations & updates for your shifts.'
-                        : 'Updates from Admin, Volunteer Leader & changes to your shifts.'}
-                </p>
-              </div>
-            </div>
-            {unreadNotificationCount > 0 && onMarkNotificationsRead && (
-              <button
-                type="button"
-                onClick={() => onMarkNotificationsRead()}
-                className="min-h-[32px] inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-[#FCFCFA] px-3 py-1 text-xs font-semibold text-[#111111] hover:bg-neutral-100"
-              >
-                <CheckCheck className="h-3.5 w-3.5 text-[#FB5A0A]" />
-                {copy.common.markAllRead}
-              </button>
-            )}
-          </div>
-          <div className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 max-h-60 overflow-y-auto">
-            {notifications.slice(0, 12).map((n) => {
-              const isUnread =
-                Boolean(currentUser) && !n.readByUserIds.includes(currentUser!.id);
-              const badge = getNotificationBadgeMeta(n, lang);
-              return (
-                <div
-                  key={n.id}
-                  className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs ${
-                    isUnread ? 'bg-[#FB5A0A]/5' : 'bg-white'
-                  }`}
-                >
-                  <div>
-                    <span
-                      className={`mr-2 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${badge.badgeClass}`}
-                    >
-                      {badge.label}
-                    </span>
-                    <span className="font-bold text-[#111111]">
-                      {n.summary || n.volunteerName}
-                    </span>{' '}
-                    <span className="text-neutral-600">
-                      {!n.summary ? `(${n.volunteerPhone}) · ` : '· '}
-                      {formatDateWithYear(n.shiftDate, lang)} ({n.shiftTimeRange}) —{' '}
-                      {n.shiftActivities.join(', ')}
-                    </span>
-                    <span className="ml-2 text-[11px] text-neutral-500">
-                      {n.actorName
-                        ? `${lang === 'lo' ? 'ຈາກ' : 'From'} ${n.actorName} · `
-                        : ''}
-                      {lang === 'lo' ? 'ຜູ້ນຳ:' : 'Lead(s):'}{' '}
-                      {n.shiftLeaders
-                        .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
-                        .join(', ') || (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono-tabular text-[11px] text-neutral-500">
-                      {formatDateTimeWithYear(n.createdAt, lang)}
-                    </span>
-                    {isUnread && onMarkNotificationsRead && (
-                      <button
-                        type="button"
-                        onClick={() => onMarkNotificationsRead(n.id)}
-                        className="rounded border border-neutral-200 px-2 py-0.5 text-[11px] font-semibold text-[#111111] hover:bg-neutral-100"
-                      >
-                        {copy.common.markRead}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
       {/* Cancellation Verification Queue */}
       {isLead && pendingCancelRequests.length > 0 && (
         <div className="rounded-2xl border-2 border-rose-300 bg-rose-50/60 p-5 space-y-3">
@@ -2118,8 +2014,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                     </div>
                                   )}
                                 {!isPending &&
-                                  p.status !== 'Complete' &&
-                                  p.completionConfirm?.status === 'volunteer_confirmed' &&
+                                  p.status === 'Pending' &&
+                                  p.cancelRequest?.status !== 'pending_approval' &&
                                   isLead &&
                                   onVerifyCompletion && (
                                     <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -2131,19 +2027,39 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                         }
                                         className="rounded bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-800"
                                       >
-                                        {lang === 'lo'
-                                          ? 'ຜູ້ນຳຢືນຢັນສຳເລັດ'
-                                          : 'Verify Completed'}
+                                        {p.completionConfirm?.status === 'volunteer_confirmed'
+                                          ? lang === 'lo'
+                                            ? 'ຜູ້ນຳຢືນຢັນສຳເລັດ'
+                                            : 'Verify Completed'
+                                          : shift.leaders.length === 0 && isAdmin
+                                            ? lang === 'lo'
+                                              ? 'Admin ຢືນຢັນສຳເລັດ'
+                                              : 'Admin Confirm Completed'
+                                            : lang === 'lo'
+                                              ? 'ຢືນຢັນສຳເລັດດ້ວຍຕົນເອງ'
+                                              : 'Confirm Completed'}
                                       </button>
+                                      {p.completionConfirm?.status === 'volunteer_confirmed' && (
+                                        <button
+                                          type="button"
+                                          disabled={busyShiftId === shift.id}
+                                          onClick={() =>
+                                            void handleVerifyCompletion(shift, p, 'decline')
+                                          }
+                                          className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                                        >
+                                          {lang === 'lo' ? 'ສົ່ງກັບ' : 'Return'}
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         disabled={busyShiftId === shift.id}
                                         onClick={() =>
-                                          void handleVerifyCompletion(shift, p, 'decline')
+                                          void handleVerifyCompletion(shift, p, 'mark_no_show')
                                         }
-                                        className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                                        className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-800 hover:bg-rose-100"
                                       >
-                                        {lang === 'lo' ? 'ສົ່ງກັບ' : 'Return'}
+                                        {lang === 'lo' ? 'ບໍ່ມາ' : 'No-show'}
                                       </button>
                                     </div>
                                   )}
@@ -2488,9 +2404,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                 )}
 
                               {!isPending &&
-                                p.status !== 'Complete' &&
-                                p.completionConfirm?.status ===
-                                  'volunteer_confirmed' &&
+                                p.status === 'Pending' &&
+                                p.cancelRequest?.status !== 'pending_approval' &&
                                 isLead &&
                                 onVerifyCompletion && (
                                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -2506,10 +2421,36 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                       }
                                       className="min-h-[30px] rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white"
                                     >
-                                      {lang === 'lo'
-                                        ? 'ຜູ້ນຳຢືນຢັນສຳເລັດ'
-                                        : 'Verify Completed'}
+                                      {p.completionConfirm?.status ===
+                                      'volunteer_confirmed'
+                                        ? lang === 'lo'
+                                          ? 'ຜູ້ນຳຢືນຢັນສຳເລັດ'
+                                          : 'Verify Completed'
+                                        : shift.leaders.length === 0 && isAdmin
+                                          ? lang === 'lo'
+                                            ? 'Admin ຢືນຢັນສຳເລັດ'
+                                            : 'Admin Confirm Completed'
+                                          : lang === 'lo'
+                                            ? 'ຢືນຢັນສຳເລັດດ້ວຍຕົນເອງ'
+                                            : 'Confirm Completed'}
                                     </button>
+                                    {p.completionConfirm?.status ===
+                                      'volunteer_confirmed' && (
+                                      <button
+                                        type="button"
+                                        disabled={busyShiftId === shift.id}
+                                        onClick={() =>
+                                          void handleVerifyCompletion(
+                                            shift,
+                                            p,
+                                            'decline',
+                                          )
+                                        }
+                                        className="min-h-[30px] rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900"
+                                      >
+                                        {lang === 'lo' ? 'ສົ່ງກັບ' : 'Return'}
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       disabled={busyShiftId === shift.id}
@@ -2517,12 +2458,12 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                         void handleVerifyCompletion(
                                           shift,
                                           p,
-                                          'decline',
+                                          'mark_no_show',
                                         )
                                       }
-                                      className="min-h-[30px] rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900"
+                                      className="min-h-[30px] rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-800"
                                     >
-                                      {lang === 'lo' ? 'ສົ່ງກັບ' : 'Return'}
+                                      {lang === 'lo' ? 'ບໍ່ມາ' : 'No-show'}
                                     </button>
                                   </div>
                                 )}

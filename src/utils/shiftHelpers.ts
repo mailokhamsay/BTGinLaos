@@ -540,9 +540,19 @@ export function getRegistrationDeskLabel(
 
 export interface ProjectCertificateReleaseStatus {
   projectEnded: boolean;
-  releaseDate: string;
+  verificationOpen: boolean; // Standard timeline: 1 week (+7 days) after last scheduled day
+  lastScheduleDate: string;
+  lastScheduleDateLabel: string;
+  releaseDate: string; // Standard verification/approval opening date (+7 days)
   releaseDateLabel: string;
   releaseTimestamp: number;
+}
+
+function addDaysToIsoDate(ymd: string, days: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
+  if (!m) return ymd;
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) + days * 86400000;
+  return new Date(ms).toISOString().slice(0, 10);
 }
 
 export function getProjectCertificateReleaseStatus(
@@ -568,8 +578,6 @@ export function getProjectCertificateReleaseStatus(
         })
       : shifts;
 
-  // Match the official project window: prioritize on-site non-prep project shifts,
-  // falling back to any non-prep shift, then any dated shift.
   const onSiteMissionShifts = scopedShifts.filter(
     (s) => !s.isPrepWindow && s.category !== 'online' && validIso(s.date),
   );
@@ -589,7 +597,7 @@ export function getProjectCertificateReleaseStatus(
     .toISOString()
     .slice(0, 10);
 
-  let releaseDate = fallbackTodayLaos;
+  let lastScheduleDate = fallbackTodayLaos;
   let latestEndTime = '17:00';
 
   if (targetShifts.length > 0) {
@@ -600,7 +608,7 @@ export function getProjectCertificateReleaseStatus(
       }
     }
     if (maxDate) {
-      releaseDate = maxDate;
+      lastScheduleDate = maxDate;
       const lastDayShifts = targetShifts.filter((s) => s.date === maxDate);
       let maxMinutes = -1;
       let maxTimeStr = '';
@@ -626,14 +634,22 @@ export function getProjectCertificateReleaseStatus(
     }
   }
 
-  const releaseTimestamp = new Date(
-    `${releaseDate}T${latestEndTime}:00+07:00`,
+  const lastShiftEndTimestamp = new Date(
+    `${lastScheduleDate}T${latestEndTime}:00+07:00`,
   ).getTime();
 
+  // Standard timeline: Verification & approval open 1 week (+7 days) after the last scheduled day
+  const releaseDate = addDaysToIsoDate(lastScheduleDate, 7);
+  const releaseTimestamp = new Date(`${releaseDate}T00:00:00+07:00`).getTime();
+  const lastScheduleDateLabel = formatDateWithYear(lastScheduleDate, lang);
   const releaseDateLabel = formatDateWithYear(releaseDate, lang);
+  const verificationOpen = nowMs >= releaseTimestamp;
 
   return {
-    projectEnded: nowMs >= releaseTimestamp,
+    projectEnded: nowMs >= lastShiftEndTimestamp,
+    verificationOpen,
+    lastScheduleDate,
+    lastScheduleDateLabel,
     releaseDate,
     releaseDateLabel,
     releaseTimestamp,
@@ -766,6 +782,7 @@ export function aggregateVolunteerCertificates(
   shifts: ShiftSlot[],
   verificationRecords: CertificateVerificationRecord[] = [],
   yearFilter?: number | 'all',
+  notifications: ShiftNotification[] = [],
 ): VolunteerCertificateSummary[] {
   const verificationByKey = new Map<string, CertificateVerificationRecord>();
   for (const rec of verificationRecords) {
@@ -779,6 +796,10 @@ export function aggregateVolunteerCertificates(
     }
   }
 
+  const todayLaos = new Date(Date.now() + 7 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+
   const map = new Map<
     string,
     {
@@ -788,6 +809,12 @@ export function aggregateVolunteerCertificates(
       onsiteCompletedCount: number;
       onlineCompletedCount: number;
       totalJoinedCount: number;
+      noShowCount: number;
+      pendingCancelCount: number;
+      canceledShiftIds: Set<string>;
+      activeShiftIds: Set<string>;
+      remainingScheduledCount: number;
+      hasUnassignedLeaderShift: boolean;
       participationSet: Set<ParticipationMode>;
       roleSet: Set<VolunteerRole>;
       languages: SpokenLanguages;
@@ -802,6 +829,7 @@ export function aggregateVolunteerCertificates(
 
   const phoneToKey = new Map<string, string>();
   const emailToKey = new Map<string, string>();
+  const nicknameToKey = new Map<string, string>();
 
   const scopedShifts =
     yearFilter && yearFilter !== 'all'
@@ -809,6 +837,10 @@ export function aggregateVolunteerCertificates(
       : shifts;
 
   for (const shift of scopedShifts) {
+    const shiftHasNoLeader =
+      !shift.isPrepWindow &&
+      (!Array.isArray(shift.leaders) || shift.leaders.length === 0);
+
     for (const p of shift.participants) {
       if (getParticipantApprovalStatus(p) !== 'approved') continue;
       const cleanName = p.name.trim().replace(/\s+/g, ' ');
@@ -816,6 +848,7 @@ export function aggregateVolunteerCertificates(
       const nameKey = normalizeCertificateNameKey(cleanName);
       const normPhone = normalizeDedupPhone(p.phone);
       const normEmail = p.email ? p.email.trim().toLowerCase() : '';
+      const normNick = p.nickname ? normalizeCertificateNameKey(p.nickname) : '';
 
       let canonicalKey = nameKey;
       if (!map.has(canonicalKey)) {
@@ -835,6 +868,12 @@ export function aggregateVolunteerCertificates(
           onsiteCompletedCount: 0,
           onlineCompletedCount: 0,
           totalJoinedCount: 0,
+          noShowCount: 0,
+          pendingCancelCount: 0,
+          canceledShiftIds: new Set<string>(),
+          activeShiftIds: new Set<string>(),
+          remainingScheduledCount: 0,
+          hasUnassignedLeaderShift: false,
           participationSet: new Set<ParticipationMode>(),
           roleSet: new Set<VolunteerRole>(),
           languages: p.languages,
@@ -859,9 +898,16 @@ export function aggregateVolunteerCertificates(
       if (normEmail && !emailToKey.has(normEmail)) {
         emailToKey.set(normEmail, canonicalKey);
       }
+      if (normNick && !nicknameToKey.has(normNick)) {
+        nicknameToKey.set(normNick, canonicalKey);
+      }
 
       const mode = getParticipantMode(p, shift);
       entry.totalJoinedCount += 1;
+      entry.activeShiftIds.add(shift.id);
+      if (shiftHasNoLeader) {
+        entry.hasUnassignedLeaderShift = true;
+      }
       entry.participationSet.add(mode);
       entry.roleSet.add(p.role);
       entry.allDates.add(shift.date);
@@ -875,9 +921,18 @@ export function aggregateVolunteerCertificates(
         entry.emails.add(p.email.trim());
       }
 
+      const isNoShow = p.status === 'Not show up' || shift.status === 'Not show up';
+      const isPendingCancel = p.cancelRequest?.status === 'pending_approval';
       const isParticipantCompleted =
-        p.status === 'Complete' ||
-        (shift.status === 'Complete' && p.status !== 'Not show up');
+        !isNoShow &&
+        (p.status === 'Complete' ||
+          (shift.status === 'Complete' && p.status !== 'Not show up'));
+
+      if (isNoShow) {
+        entry.noShowCount += 1;
+      } else if (isPendingCancel) {
+        entry.pendingCancelCount += 1;
+      }
 
       if (isParticipantCompleted) {
         entry.completedCount += 1;
@@ -888,9 +943,46 @@ export function aggregateVolunteerCertificates(
         }
         entry.completedDates.add(shift.date);
         shift.activities.forEach((act) => entry.completedActivities.add(act));
-      } else if (p.completionConfirm?.status === 'volunteer_confirmed') {
-        entry.pendingLeaderVerifyCount += 1;
+      } else {
+        if (p.completionConfirm?.status === 'volunteer_confirmed') {
+          entry.pendingLeaderVerifyCount += 1;
+        }
+        if (
+          !isNoShow &&
+          !isPendingCancel &&
+          !shift.isPrepWindow &&
+          p.status === 'Pending' &&
+          shift.date >= todayLaos
+        ) {
+          entry.remainingScheduledCount += 1;
+        }
       }
+    }
+  }
+
+  // Factor historical canceled shifts from notifications into Total Shifts & Cancel / No-show
+  for (const n of notifications) {
+    if (n.action !== 'canceled' && n.action !== 'cancel_approved') continue;
+    if (yearFilter && yearFilter !== 'all') {
+      const yrMatch = (n.shiftDate || '').match(/^(\d{4})-/);
+      if (yrMatch && Number(yrMatch[1]) !== yearFilter) continue;
+    }
+    const nPhone = normalizeDedupPhone(n.volunteerPhone);
+    const nNameKey = normalizeCertificateNameKey(n.volunteerName || '');
+    let matchedKey: string | undefined;
+    if (nNameKey && map.has(nNameKey)) {
+      matchedKey = nNameKey;
+    } else if (nPhone && phoneToKey.has(nPhone)) {
+      matchedKey = phoneToKey.get(nPhone);
+    } else if (nNameKey && nicknameToKey.has(nNameKey)) {
+      matchedKey = nicknameToKey.get(nNameKey);
+    }
+    if (!matchedKey) continue;
+    const entry = map.get(matchedKey);
+    if (!entry) continue;
+    // Ignore if they later re-joined the same shift
+    if (n.shiftId && !entry.activeShiftIds.has(n.shiftId)) {
+      entry.canceledShiftIds.add(n.shiftId);
     }
   }
 
@@ -910,6 +1002,12 @@ export function aggregateVolunteerCertificates(
         onsiteCompletedCount: 0,
         onlineCompletedCount: 0,
         totalJoinedCount: 0,
+        noShowCount: 0,
+        pendingCancelCount: 0,
+        canceledShiftIds: new Set<string>(),
+        activeShiftIds: new Set<string>(),
+        remainingScheduledCount: 0,
+        hasUnassignedLeaderShift: false,
         participationSet: new Set<ParticipationMode>(),
         roleSet: new Set<VolunteerRole>(
           rec.certificateType === 'volunteer_leader'
@@ -963,6 +1061,11 @@ export function aggregateVolunteerCertificates(
             rec?.verified && (entry.source === 'manual' || isDonorOrFundraiser),
           ));
       const verified = Boolean(rec?.verified && eligible);
+      const leaderVerified = Boolean(rec?.leaderVerified || verified);
+      const canceledCount = entry.canceledShiftIds.size;
+      const cancelOrNoShowCount =
+        canceledCount + entry.noShowCount + entry.pendingCancelCount;
+      const totalShiftsCount = entry.totalJoinedCount + canceledCount;
 
       return {
         key,
@@ -971,7 +1074,12 @@ export function aggregateVolunteerCertificates(
         pendingLeaderVerifyCount: entry.pendingLeaderVerifyCount,
         onsiteCompletedCount: entry.onsiteCompletedCount,
         onlineCompletedCount: entry.onlineCompletedCount,
-        totalJoinedCount: entry.totalJoinedCount,
+        totalJoinedCount: totalShiftsCount,
+        cancelOrNoShowCount,
+        canceledCount,
+        noShowCount: entry.noShowCount,
+        remainingScheduledCount: entry.remainingScheduledCount,
+        hasUnassignedLeaderShift: entry.hasUnassignedLeaderShift,
         participationTypes: Array.from(entry.participationSet),
         roles,
         languages: entry.languages,
@@ -988,13 +1096,27 @@ export function aggregateVolunteerCertificates(
         verifiedBy: rec?.verifiedBy,
         verifiedAt: rec?.verifiedAt,
         verificationNote: rec?.note,
+        leaderVerified,
+        leaderVerifiedBy: rec?.leaderVerifiedBy,
+        leaderVerifiedAt: rec?.leaderVerifiedAt,
+        leaderVerificationNote: rec?.leaderVerificationNote,
+        earlyRequest: Boolean(rec?.earlyRequest),
+        earlyRequestedAt: rec?.earlyRequestedAt,
+        earlyRequestedBy: rec?.earlyRequestedBy,
+        earlyRequestNote: rec?.earlyRequestNote,
+        approvedCompletedCount: rec?.approvedCompletedCount,
+        approvedShiftDates: rec?.approvedShiftDates,
         source: rec?.source || entry.source,
         phones: Array.from(entry.phones),
         emails: Array.from(entry.emails),
       };
     })
     .sort((a, b) => {
+      if (Boolean(a.earlyRequest && !a.verified) !== Boolean(b.earlyRequest && !b.verified)) {
+        return a.earlyRequest && !a.verified ? -1 : 1;
+      }
       if (a.verified !== b.verified) return a.verified ? -1 : 1;
+      if (a.leaderVerified !== b.leaderVerified) return a.leaderVerified ? -1 : 1;
       if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
       if (b.completedCount !== a.completedCount) {
         return b.completedCount - a.completedCount;
@@ -1452,14 +1574,29 @@ export function getNotificationBadgeMeta(
           label: 'ສົ່ງກັບສະຖານະຮອບ',
           badgeClass: 'bg-amber-100 text-amber-900',
         };
+      case 'certificate_early_requested':
+        return {
+          label: 'ຂໍໃບຢັ້ງຢືນກ່ອນກຳນົດ',
+          badgeClass: 'bg-amber-100 text-amber-900',
+        };
+      case 'certificate_leader_verified':
+        return {
+          label: 'ຜູ້ນຳກວດສອບໃບຢັ້ງຢືນແລ້ວ',
+          badgeClass: 'bg-sky-100 text-sky-900',
+        };
       case 'daily_completion_reminder':
         return {
           label: 'ເຕືອນ 22:00 ຢືນຢັນສຳເລັດ',
           badgeClass: 'bg-orange-100 text-[#C2410C]',
         };
+      case 'lead_daily_confirm_reminder':
+        return {
+          label: 'ກວດສອບປະຈຳວັນ 22:00',
+          badgeClass: 'bg-sky-100 text-sky-900',
+        };
       case 'lead_post_project_verify_reminder':
         return {
-          label: 'ຜູ້ນຳກວດສອບ (3-5 ມື້)',
+          label: 'ກວດສອບຫຼັງຈົບ 1 ອາທິດ',
           badgeClass: 'bg-sky-100 text-sky-900',
         };
       case 'admin_post_project_approve_reminder':
@@ -1541,6 +1678,16 @@ export function getNotificationBadgeMeta(
         label: 'Removed from Shift',
         badgeClass: 'bg-rose-100 text-rose-800',
       };
+    case 'certificate_early_requested':
+      return {
+        label: 'Early Cert Request',
+        badgeClass: 'bg-amber-100 text-amber-900',
+      };
+    case 'certificate_leader_verified':
+      return {
+        label: 'Leader Verified Cert',
+        badgeClass: 'bg-sky-100 text-sky-900',
+      };
     case 'certificate_verified':
       return {
         label: 'Certificate Approved',
@@ -1571,14 +1718,19 @@ export function getNotificationBadgeMeta(
         label: '22:00 Shift Reminder',
         badgeClass: 'bg-orange-100 text-[#C2410C]',
       };
+    case 'lead_daily_confirm_reminder':
+      return {
+        label: '22:00 Daily Confirm',
+        badgeClass: 'bg-sky-100 text-sky-900',
+      };
     case 'lead_post_project_verify_reminder':
       return {
-        label: 'Lead Verify (3–5d)',
+        label: '1-Week Verify Open',
         badgeClass: 'bg-sky-100 text-sky-900',
       };
     case 'admin_post_project_approve_reminder':
       return {
-        label: 'Admin Approval',
+        label: '1-Week Admin Approval',
         badgeClass: 'bg-emerald-100 text-emerald-800',
       };
     case 'idea_added':

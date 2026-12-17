@@ -704,6 +704,7 @@ function recordCustomNotification(
     actor?: StoredStaticUser | null;
     targetParticipants?: ShiftParticipant[];
     targetTab?: 'schedule' | 'account';
+    shiftLeaders?: string[];
     markReadForActor?: boolean;
   },
 ): ShiftNotification {
@@ -733,6 +734,13 @@ function recordCustomNotification(
   const readByUserIds =
     params.markReadForActor && params.actor ? [params.actor.id] : [];
 
+  const resolvedLeaders =
+    params.shiftLeaders && params.shiftLeaders.length > 0
+      ? params.shiftLeaders.map((l) => normalizeLeaderName(l)).filter(Boolean)
+      : params.shift?.leaders
+        ? params.shift.leaders.map((l) => normalizeLeaderName(l)).filter(Boolean)
+        : ['Mailo'];
+
   const notif: ShiftNotification = {
     id: makeId('notif-'),
     action: params.action,
@@ -742,9 +750,7 @@ function recordCustomNotification(
     shiftActivities: params.shift?.activities
       ? [...params.shift.activities]
       : ['Certificate & Volunteer Record'],
-    shiftLeaders: params.shift?.leaders
-      ? params.shift.leaders.map((l) => normalizeLeaderName(l)).filter(Boolean)
-      : ['Mailo'],
+    shiftLeaders: resolvedLeaders.length > 0 ? resolvedLeaders : ['Mailo'],
     volunteerName: params.volunteerName,
     volunteerPhone: params.volunteerPhone || '—',
     volunteerRole: params.volunteerRole || 'Volunteer',
@@ -822,12 +828,18 @@ function isUserTargetedByNotification(
         dir && userPhoneKey.length >= 7 && phoneLookupKey(dir.phone) === userPhoneKey,
       );
     });
-    if (notif.action === 'lead_post_project_verify_reminder') {
+    if (
+      notif.action === 'lead_post_project_verify_reminder' ||
+      notif.action === 'lead_daily_confirm_reminder'
+    ) {
       return isAssigned;
     }
     return isAssigned || isDirect;
   }
-  if (notif.action === 'lead_post_project_verify_reminder') {
+  if (
+    notif.action === 'lead_post_project_verify_reminder' ||
+    notif.action === 'lead_daily_confirm_reminder'
+  ) {
     return false;
   }
   return isDirect;
@@ -3592,6 +3604,236 @@ export const staticBackend = {
     return store.guidelines;
   },
 
+  leadVerifyCertificateRecord(
+    payload: {
+      fullName: string;
+      leaderVerified?: boolean;
+      note?: string;
+      periodLabel?: string;
+      certificateType?: CertificateType;
+    },
+    tokenOverride?: string | null,
+  ): {
+    record: CertificateVerificationRecord;
+    certificateRecords: CertificateVerificationRecord[];
+  } {
+    const store = loadStore();
+    const user = requireLeadOrAdminUser(store, tokenOverride);
+    if (!payload.fullName || payload.fullName.trim().length < 2) {
+      throw new StaticApiError('Volunteer full name is required.');
+    }
+
+    const cleanName = payload.fullName.trim().replace(/\s+/g, ' ').slice(0, 100);
+    const key = normalizeCertificateNameKey(cleanName);
+    const existing = store.certificateApprovals.find(
+      (r) =>
+        normalizeCertificateNameKey(r.fullName || r.key) === key ||
+        normalizeCertificateNameKey(r.key) === key,
+    );
+
+    const cleanPeriod =
+      typeof payload.periodLabel === 'string' && payload.periodLabel.trim().length >= 3
+        ? payload.periodLabel.trim().slice(0, 50)
+        : existing?.periodLabel || 'January 2027';
+
+    const nextLeaderVerified =
+      typeof payload.leaderVerified === 'boolean' ? payload.leaderVerified : true;
+    const nowIso = new Date().toISOString();
+    const cleanNote =
+      typeof payload.note === 'string' && payload.note.trim()
+        ? payload.note.trim().slice(0, 160)
+        : existing?.leaderVerificationNote;
+
+    const record: CertificateVerificationRecord = {
+      ...(existing || {}),
+      key,
+      fullName: existing?.fullName || cleanName,
+      certificateType:
+        payload.certificateType || existing?.certificateType || 'volunteer',
+      periodLabel: cleanPeriod,
+      verified: existing?.verified ?? false,
+      source: existing?.source === 'manual' ? 'manual' : 'shift',
+      leaderVerified: nextLeaderVerified,
+      leaderVerifiedBy: nextLeaderVerified ? user.fullName : undefined,
+      leaderVerifiedAt: nextLeaderVerified ? nowIso : undefined,
+      leaderVerificationNote: nextLeaderVerified ? cleanNote : undefined,
+    };
+
+    store.certificateApprovals = [
+      ...store.certificateApprovals.filter(
+        (r) =>
+          normalizeCertificateNameKey(r.fullName || r.key) !== key &&
+          normalizeCertificateNameKey(r.key) !== key,
+      ),
+      record,
+    ];
+
+    let completedCount = 0;
+    const assignedLeaders = new Set<string>();
+    for (const s of store.schedule) {
+      for (const p of s.participants) {
+        if ((p.approvalStatus || 'approved') !== 'approved') continue;
+        if (normalizeCertificateNameKey(p.name) !== key) continue;
+        if (p.status === 'Complete') completedCount += 1;
+        s.leaders.forEach((l) => {
+          const norm = normalizeLeaderName(l);
+          if (norm) assignedLeaders.add(norm);
+        });
+      }
+    }
+
+    const actorLabel =
+      user.preferredRole === 'Admin' ? 'Admin' : 'Volunteer Leader';
+    recordCustomNotification(store, {
+      action: 'certificate_leader_verified',
+      volunteerName: record.fullName,
+      shiftLeaders: Array.from(assignedLeaders),
+      summary: nextLeaderVerified
+        ? `${actorLabel} (${user.fullName}) verified ${record.fullName}'s attendance record (${completedCount} completed shift${completedCount === 1 ? '' : 's'}) — ready for Admin final certificate approval${record.earlyRequest ? ' (Early Request)' : ''}`
+        : `${actorLabel} (${user.fullName}) cleared Step 1 leader verification for ${record.fullName}`,
+      actor: user,
+      targetTab: 'account',
+      markReadForActor: true,
+    });
+    saveStore(store);
+
+    return {
+      record,
+      certificateRecords: store.certificateApprovals,
+    };
+  },
+
+  requestEarlyCertificate(
+    payload?: { note?: string; periodLabel?: string },
+    tokenOverride?: string | null,
+  ): {
+    record: CertificateVerificationRecord;
+    certificateRecords: CertificateVerificationRecord[];
+  } {
+    const store = loadStore();
+    const user = requireAuthUser(store, tokenOverride);
+    const cleanName = user.fullName.trim().replace(/\s+/g, ' ').slice(0, 100);
+    const key = normalizeCertificateNameKey(cleanName);
+    const existing = store.certificateApprovals.find(
+      (r) =>
+        normalizeCertificateNameKey(r.fullName || r.key) === key ||
+        normalizeCertificateNameKey(r.key) === key,
+    );
+
+    if (existing?.verified) {
+      throw new StaticApiError(
+        'Your certificate has already been approved by Admin.',
+      );
+    }
+
+    const todayLaos = new Date(Date.now() + 7 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    let completedCount = 0;
+    let pendingLeaderVerifyCount = 0;
+    let remainingScheduledCount = 0;
+    let hasUnassignedLeaderShift = false;
+    const assignedLeaders = new Set<string>();
+
+    for (const s of store.schedule) {
+      for (const p of s.participants) {
+        if ((p.approvalStatus || 'approved') !== 'approved') continue;
+        if (normalizeCertificateNameKey(p.name) !== key) continue;
+        if (s.leaders.length === 0) {
+          hasUnassignedLeaderShift = true;
+        } else {
+          s.leaders.forEach((l) => {
+            const norm = normalizeLeaderName(l);
+            if (norm) assignedLeaders.add(norm);
+          });
+        }
+        if (p.status === 'Complete') {
+          completedCount += 1;
+        } else if (p.status === 'Pending') {
+          if (p.completionConfirm?.status === 'volunteer_confirmed') {
+            pendingLeaderVerifyCount += 1;
+          } else if (
+            !s.isPrepWindow &&
+            (!/^\d{4}-\d{2}-\d{2}$/.test(s.date) || s.date >= todayLaos)
+          ) {
+            remainingScheduledCount += 1;
+          }
+        }
+      }
+    }
+
+    if (remainingScheduledCount > 0) {
+      throw new StaticApiError(
+        `You still have ${remainingScheduledCount} upcoming scheduled shift${remainingScheduledCount === 1 ? '' : 's'}. Early certificate requests are available once you have no remaining scheduled shifts.`,
+      );
+    }
+    if (completedCount === 0 && pendingLeaderVerifyCount === 0) {
+      throw new StaticApiError(
+        'Please complete at least one volunteer shift before submitting an early certificate request.',
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const cleanPeriod =
+      typeof payload?.periodLabel === 'string' &&
+      payload.periodLabel.trim().length >= 3
+        ? payload.periodLabel.trim().slice(0, 50)
+        : existing?.periodLabel || 'January 2027';
+    const cleanNote =
+      typeof payload?.note === 'string' && payload.note.trim()
+        ? payload.note.trim().slice(0, 160)
+        : existing?.earlyRequestNote;
+
+    const record: CertificateVerificationRecord = {
+      ...(existing || {}),
+      key,
+      fullName: existing?.fullName || cleanName,
+      certificateType:
+        existing?.certificateType ||
+        (user.preferredRole === 'Volunteer Lead'
+          ? 'volunteer_leader'
+          : 'volunteer'),
+      periodLabel: cleanPeriod,
+      verified: false,
+      source: existing?.source === 'manual' ? 'manual' : 'shift',
+      earlyRequest: true,
+      earlyRequestedAt: nowIso,
+      earlyRequestedBy: user.fullName,
+      earlyRequestNote: cleanNote,
+    };
+
+    store.certificateApprovals = [
+      ...store.certificateApprovals.filter(
+        (r) =>
+          normalizeCertificateNameKey(r.fullName || r.key) !== key &&
+          normalizeCertificateNameKey(r.key) !== key,
+      ),
+      record,
+    ];
+
+    const fallbackText =
+      hasUnassignedLeaderShift || assignedLeaders.size === 0
+        ? ' (No Volunteer Leader assigned — Admin may verify & approve directly)'
+        : '';
+    recordCustomNotification(store, {
+      action: 'certificate_early_requested',
+      volunteerName: record.fullName,
+      volunteerPhone: user.phone,
+      volunteerRole: user.preferredRole,
+      shiftLeaders: Array.from(assignedLeaders),
+      summary: `${record.fullName} submitted an Early Certificate Request (${completedCount} completed shift${completedCount === 1 ? '' : 's'}, 0 remaining scheduled shifts)${fallbackText} — awaiting Leader verification & Admin approval${cleanNote ? ` · "${cleanNote}"` : ''}`,
+      actor: user,
+      targetTab: 'account',
+      markReadForActor: true,
+    });
+    saveStore(store);
+
+    return {
+      record,
+      certificateRecords: store.certificateApprovals,
+    };
+  },
+
   adminVerifyCertificate(
     payload: {
       fullName: string;
@@ -3621,15 +3863,28 @@ export const staticBackend = {
     );
 
     let matchedShiftName: string | null = null;
+    let completedCount = 0;
+    const completedDatesSet = new Set<string>();
+    const assignedLeaders = new Set<string>();
     for (const s of store.schedule) {
       for (const p of s.participants) {
         if ((p.approvalStatus || 'approved') !== 'approved') continue;
         if (normalizeCertificateNameKey(p.name) === key) {
-          matchedShiftName = p.name.trim().replace(/\s+/g, ' ');
-          break;
+          if (!matchedShiftName) {
+            matchedShiftName = p.name.trim().replace(/\s+/g, ' ');
+          }
+          if (p.status === 'Complete') {
+            completedCount += 1;
+            if (/^\d{4}-\d{2}-\d{2}$/.test(s.date)) {
+              completedDatesSet.add(s.date);
+            }
+          }
+          s.leaders.forEach((l) => {
+            const norm = normalizeLeaderName(l);
+            if (norm) assignedLeaders.add(norm);
+          });
         }
       }
-      if (matchedShiftName) break;
     }
 
     if (payload.source === 'manual' && (existing || matchedShiftName)) {
@@ -3644,14 +3899,27 @@ export const staticBackend = {
         ? payload.periodLabel.trim().slice(0, 50)
         : existing?.periodLabel || 'January 2027';
 
+    const isVerified = Boolean(payload.verified);
+    const nowIso = new Date().toISOString();
+    const approvedCompletedCount = isVerified
+      ? existing?.verified && typeof existing.approvedCompletedCount === 'number'
+        ? existing.approvedCompletedCount
+        : completedCount
+      : undefined;
+    const approvedShiftDates = isVerified
+      ? existing?.verified && Array.isArray(existing.approvedShiftDates)
+        ? existing.approvedShiftDates
+        : Array.from(completedDatesSet).sort()
+      : undefined;
+
     const record: CertificateVerificationRecord = {
       key,
       fullName: existing?.fullName || cleanName,
       certificateType: payload.certificateType,
       periodLabel: cleanPeriod,
-      verified: Boolean(payload.verified),
-      verifiedBy: payload.verified ? user.fullName : undefined,
-      verifiedAt: payload.verified ? new Date().toISOString() : undefined,
+      verified: isVerified,
+      verifiedBy: isVerified ? user.fullName : undefined,
+      verifiedAt: isVerified ? existing?.verifiedAt || nowIso : undefined,
       note:
         typeof payload.note === 'string' && payload.note.trim()
           ? payload.note.trim().slice(0, 160)
@@ -3660,6 +3928,20 @@ export const staticBackend = {
         payload.source === 'manual' || existing?.source === 'manual'
           ? 'manual'
           : 'shift',
+      leaderVerified: isVerified ? true : existing?.leaderVerified ?? false,
+      leaderVerifiedBy: isVerified
+        ? existing?.leaderVerifiedBy || user.fullName
+        : existing?.leaderVerifiedBy,
+      leaderVerifiedAt: isVerified
+        ? existing?.leaderVerifiedAt || nowIso
+        : existing?.leaderVerifiedAt,
+      leaderVerificationNote: existing?.leaderVerificationNote,
+      earlyRequest: existing?.earlyRequest,
+      earlyRequestedAt: existing?.earlyRequestedAt,
+      earlyRequestedBy: existing?.earlyRequestedBy,
+      earlyRequestNote: existing?.earlyRequestNote,
+      approvedCompletedCount,
+      approvedShiftDates,
     };
 
     store.certificateApprovals = [
@@ -3672,22 +3954,16 @@ export const staticBackend = {
     ];
 
     const actorLabel = 'Admin';
-    const periodYearMatch = cleanPeriod.match(/\b(20\d{2})\b/);
-    const periodYear = periodYearMatch ? Number(periodYearMatch[1]) : undefined;
-    const { projectEnded, releaseDateLabel } =
-      getProjectCertificateReleaseStatus(
-        store.schedule,
-        Date.now(),
-        'en',
-        periodYear,
-      );
+    const approvedCountText =
+      typeof approvedCompletedCount === 'number' && approvedCompletedCount > 0
+        ? ` (${approvedCompletedCount} verified shift${approvedCompletedCount === 1 ? '' : 's'})`
+        : '';
     recordCustomNotification(store, {
       action: 'certificate_verified',
       volunteerName: record.fullName,
+      shiftLeaders: Array.from(assignedLeaders),
       summary: record.verified
-        ? projectEnded
-          ? `${actorLabel} (${user.fullName}) approved ${record.fullName}'s End-of-Project Certificate (${cleanPeriod}) — Print / PDF unlocked`
-          : `${actorLabel} (${user.fullName}) pre-approved ${record.fullName}'s End-of-Project Certificate (${cleanPeriod}) — releases at end of project (${releaseDateLabel})`
+        ? `${actorLabel} (${user.fullName}) approved ${record.fullName}'s ${record.earlyRequest ? 'Early ' : ''}Certificate (${cleanPeriod})${approvedCountText} — Save PDF & Print unlocked`
         : `${actorLabel} (${user.fullName}) updated ${record.fullName}'s certificate approval status`,
       actor: user,
       targetTab: 'account',

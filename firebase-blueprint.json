@@ -216,6 +216,43 @@
           "type": "string",
           "enum": ["shift", "manual"]
         },
+        "leaderVerified": {
+          "type": "boolean"
+        },
+        "leaderVerifiedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "leaderVerifiedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "leaderVerificationNote": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "earlyRequest": {
+          "type": "boolean"
+        },
+        "earlyRequestedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "earlyRequestedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "earlyRequestNote": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "approvedCompletedCount": {
+          "type": "number"
+        },
+        "approvedShiftDates": {
+          "type": "array",
+          "description": "Bounded list (max 100) of ISO shift dates verified and approved at the time of Admin approval."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"

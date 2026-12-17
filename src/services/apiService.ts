@@ -1368,6 +1368,62 @@ export const apiService = {
     return updated;
   },
 
+  async leadVerifyCertificateRecord(payload: {
+    fullName: string;
+    leaderVerified?: boolean;
+    note?: string;
+    periodLabel?: string;
+    certificateType?: CertificateType;
+  }): Promise<{
+    record: CertificateVerificationRecord;
+    certificateRecords: CertificateVerificationRecord[];
+  }> {
+    const res = await tryBackendJson<{
+      record: CertificateVerificationRecord;
+      certificateRecords: CertificateVerificationRecord[];
+    }>(
+      '/api/lead/certificates/verify-record',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to verify volunteer record',
+    );
+    const result =
+      res.kind === 'ok'
+        ? res.data
+        : staticBackend.leadVerifyCertificateRecord(payload, memorySessionToken);
+    await saveCloudCertificateRecord(result.record).catch(() => undefined);
+    return result;
+  },
+
+  async requestEarlyCertificate(payload?: {
+    note?: string;
+    periodLabel?: string;
+  }): Promise<{
+    record: CertificateVerificationRecord;
+    certificateRecords: CertificateVerificationRecord[];
+  }> {
+    const res = await tryBackendJson<{
+      record: CertificateVerificationRecord;
+      certificateRecords: CertificateVerificationRecord[];
+    }>(
+      '/api/certificates/early-request',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload || {}),
+      },
+      'Failed to submit early certificate request',
+    );
+    const result =
+      res.kind === 'ok'
+        ? res.data
+        : staticBackend.requestEarlyCertificate(payload, memorySessionToken);
+    return result;
+  },
+
   async adminVerifyCertificate(payload: {
     fullName: string;
     certificateType: CertificateType;

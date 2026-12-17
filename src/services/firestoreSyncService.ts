@@ -322,6 +322,42 @@ function docToCertificateRecord(
       typeof data.verifiedAt === 'string' ? data.verifiedAt : undefined,
     note: typeof data.note === 'string' ? data.note : undefined,
     source: data.source === 'manual' ? 'manual' : 'shift',
+    leaderVerified:
+      typeof data.leaderVerified === 'boolean' ? data.leaderVerified : undefined,
+    leaderVerifiedBy:
+      typeof data.leaderVerifiedBy === 'string'
+        ? data.leaderVerifiedBy
+        : undefined,
+    leaderVerifiedAt:
+      typeof data.leaderVerifiedAt === 'string'
+        ? data.leaderVerifiedAt
+        : undefined,
+    leaderVerificationNote:
+      typeof data.leaderVerificationNote === 'string'
+        ? data.leaderVerificationNote
+        : undefined,
+    earlyRequest:
+      typeof data.earlyRequest === 'boolean' ? data.earlyRequest : undefined,
+    earlyRequestedAt:
+      typeof data.earlyRequestedAt === 'string'
+        ? data.earlyRequestedAt
+        : undefined,
+    earlyRequestedBy:
+      typeof data.earlyRequestedBy === 'string'
+        ? data.earlyRequestedBy
+        : undefined,
+    earlyRequestNote:
+      typeof data.earlyRequestNote === 'string'
+        ? data.earlyRequestNote
+        : undefined,
+    approvedCompletedCount:
+      typeof data.approvedCompletedCount === 'number' &&
+      Number.isFinite(data.approvedCompletedCount)
+        ? data.approvedCompletedCount
+        : undefined,
+    approvedShiftDates: Array.isArray(data.approvedShiftDates)
+      ? data.approvedShiftDates.map(String).slice(0, 100)
+      : undefined,
   };
 }
 
@@ -774,6 +810,46 @@ export async function saveCloudCertificateRecord(
     }
     if (record.note) {
       payload.note = String(record.note).slice(0, 300);
+    }
+    if (typeof record.leaderVerified === 'boolean') {
+      payload.leaderVerified = record.leaderVerified;
+    }
+    if (record.leaderVerifiedBy) {
+      payload.leaderVerifiedBy = String(record.leaderVerifiedBy).slice(0, 120);
+    }
+    if (record.leaderVerifiedAt) {
+      payload.leaderVerifiedAt = String(record.leaderVerifiedAt).slice(0, 64);
+    }
+    if (record.leaderVerificationNote) {
+      payload.leaderVerificationNote = String(
+        record.leaderVerificationNote,
+      ).slice(0, 300);
+    }
+    if (typeof record.earlyRequest === 'boolean') {
+      payload.earlyRequest = record.earlyRequest;
+    }
+    if (record.earlyRequestedAt) {
+      payload.earlyRequestedAt = String(record.earlyRequestedAt).slice(0, 64);
+    }
+    if (record.earlyRequestedBy) {
+      payload.earlyRequestedBy = String(record.earlyRequestedBy).slice(0, 120);
+    }
+    if (record.earlyRequestNote) {
+      payload.earlyRequestNote = String(record.earlyRequestNote).slice(0, 300);
+    }
+    if (
+      typeof record.approvedCompletedCount === 'number' &&
+      Number.isFinite(record.approvedCompletedCount)
+    ) {
+      payload.approvedCompletedCount = Math.max(
+        0,
+        Math.min(500, Math.round(record.approvedCompletedCount)),
+      );
+    }
+    if (Array.isArray(record.approvedShiftDates)) {
+      payload.approvedShiftDates = record.approvedShiftDates
+        .map((d) => String(d).slice(0, 32))
+        .slice(0, 100);
     }
     await setDoc(doc(db, 'certificates', certId), payload);
     return true;

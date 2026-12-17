@@ -160,11 +160,25 @@ export interface CertificateVerificationRecord {
   fullName: string;
   certificateType: CertificateType;
   periodLabel: string; // e.g., "January 2027", "January 2025"
-  verified: boolean;
+  verified: boolean; // Step 2: Admin final approval
   verifiedBy?: string;
   verifiedAt?: string;
   note?: string;
   source?: 'shift' | 'manual';
+  // Step 1: Volunteer Leader record verification (or Admin fallback if no leader assigned)
+  leaderVerified?: boolean;
+  leaderVerifiedBy?: string;
+  leaderVerifiedAt?: string;
+  leaderVerificationNote?: string;
+  // Early certificate request (eligible when volunteer has no remaining scheduled shifts)
+  earlyRequest?: boolean;
+  earlyRequestedAt?: string;
+  earlyRequestedBy?: string;
+  earlyRequestNote?: string;
+  // Snapshot frozen at Admin approval time (early-request volunteers may still join future shifts,
+  // but their certificate only counts and displays shifts verified & approved at approval time)
+  approvedCompletedCount?: number;
+  approvedShiftDates?: string[];
 }
 
 export interface VolunteerCertificateSummary {
@@ -175,6 +189,11 @@ export interface VolunteerCertificateSummary {
   onsiteCompletedCount: number;
   onlineCompletedCount: number;
   totalJoinedCount: number;
+  cancelOrNoShowCount: number;
+  canceledCount?: number;
+  noShowCount?: number;
+  remainingScheduledCount: number;
+  hasUnassignedLeaderShift?: boolean;
   participationTypes: ParticipationMode[];
   roles: VolunteerRole[];
   languages: SpokenLanguages;
@@ -188,6 +207,16 @@ export interface VolunteerCertificateSummary {
   verifiedBy?: string;
   verifiedAt?: string;
   verificationNote?: string;
+  leaderVerified: boolean;
+  leaderVerifiedBy?: string;
+  leaderVerifiedAt?: string;
+  leaderVerificationNote?: string;
+  earlyRequest?: boolean;
+  earlyRequestedAt?: string;
+  earlyRequestedBy?: string;
+  earlyRequestNote?: string;
+  approvedCompletedCount?: number;
+  approvedShiftDates?: string[];
   source: 'shift' | 'manual';
   phones?: string[];
   emails?: string[];
@@ -230,12 +259,15 @@ export type ShiftNotificationAction =
   | 'participant_added'
   | 'participant_updated'
   | 'participant_removed'
+  | 'certificate_early_requested'
+  | 'certificate_leader_verified'
   | 'certificate_verified'
   | 'certificate_revoked'
   | 'completion_confirmed'
   | 'completion_verified'
   | 'completion_declined'
   | 'daily_completion_reminder'
+  | 'lead_daily_confirm_reminder'
   | 'lead_post_project_verify_reminder'
   | 'admin_post_project_approve_reminder'
   | 'idea_added'

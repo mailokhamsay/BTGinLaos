@@ -27,6 +27,7 @@ import {
   LeaderContact,
   ParticipationMode,
   RegistrationDeskType,
+  ShiftNotification,
   ShiftParticipant,
   ShiftSlot,
   ShiftStatus,
@@ -87,6 +88,7 @@ interface AccountTabProps {
   shifts: ShiftSlot[];
   directoryLeaders?: LeaderContact[];
   certificateRecords: CertificateVerificationRecord[];
+  notifications?: ShiftNotification[];
   appsScriptUrl?: string;
   onAuthSuccess: (user: VolunteerUser) => void;
   onSignOut: () => void;
@@ -133,6 +135,17 @@ interface AccountTabProps {
     note?: string;
     source?: 'shift' | 'manual';
   }) => Promise<void>;
+  onLeaderVerifyCertificate?: (payload: {
+    fullName: string;
+    leaderVerified: boolean;
+    note?: string;
+    periodLabel?: string;
+    certificateType?: CertificateType;
+  }) => Promise<void>;
+  onRequestEarlyCertificate?: (payload?: {
+    note?: string;
+    periodLabel?: string;
+  }) => Promise<void>;
   onDirectoryUpdated?: (directory: SupportDirectoryState) => void;
   onNavigateSchedule: () => void;
   onOpenShiftInSchedule?: (shift: ShiftSlot) => void;
@@ -149,6 +162,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   shifts,
   directoryLeaders = [],
   certificateRecords,
+  notifications = [],
   appsScriptUrl,
   onAuthSuccess,
   onSignOut,
@@ -160,6 +174,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   onEditShift,
   onShiftSaved,
   onVerifyCertificate,
+  onLeaderVerifyCertificate,
+  onRequestEarlyCertificate,
   onDirectoryUpdated,
   onNavigateSchedule,
   onOpenShiftInSchedule,
@@ -626,6 +642,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     });
   }, [currentUser, shifts, directoryLeaders]);
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
   const pendingCompletionVerifications = useMemo(() => {
     const sourceShifts =
       currentUser?.preferredRole === 'Admin'
@@ -633,24 +651,59 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         : currentUser?.preferredRole === 'Volunteer Lead'
           ? myLedShifts
           : [];
-    const list: Array<{ shift: ShiftSlot; participant: ShiftParticipant }> = [];
+    const laosDate = new Date(nowMs + 7 * 60 * 60 * 1000);
+    const todayLaos = laosDate.toISOString().slice(0, 10);
+    const laosHour = laosDate.getUTCHours();
+
+    const list: Array<{
+      shift: ShiftSlot;
+      participant: ShiftParticipant;
+      reason: 'volunteer_confirmed' | 'daily_followup';
+      noAssignedLeader: boolean;
+    }> = [];
+
     for (const s of sourceShifts) {
+      const isValidDate = /^\d{4}-\d{2}-\d{2}$/.test(s.date);
+      const isPastOrDailyConfirmDue =
+        !s.isPrepWindow &&
+        isValidDate &&
+        (s.date < todayLaos || (s.date === todayLaos && laosHour >= 22));
+      const noAssignedLeader = s.leaders.length === 0;
+
       for (const p of s.participants) {
-        if (
-          getParticipantApprovalStatus(p) === 'approved' &&
-          p.status !== 'Complete' &&
-          p.completionConfirm?.status === 'volunteer_confirmed'
-        ) {
-          list.push({ shift: s, participant: p });
+        if (getParticipantApprovalStatus(p) !== 'approved') continue;
+        if (p.status === 'Complete' || p.status === 'Not show up') continue;
+        if (p.cancelRequest?.status === 'pending_approval') continue;
+
+        if (p.completionConfirm?.status === 'volunteer_confirmed') {
+          list.push({
+            shift: s,
+            participant: p,
+            reason: 'volunteer_confirmed',
+            noAssignedLeader,
+          });
+        } else if (isPastOrDailyConfirmDue) {
+          list.push({
+            shift: s,
+            participant: p,
+            reason: 'daily_followup',
+            noAssignedLeader,
+          });
         }
       }
     }
-    return list.sort((a, b) =>
-      (b.participant.completionConfirm?.confirmedAt || '').localeCompare(
-        a.participant.completionConfirm?.confirmedAt || '',
-      ),
-    );
-  }, [shifts, myLedShifts, currentUser]);
+    return list.sort((a, b) => {
+      // Show volunteer_confirmed first, then daily_followup ordered by most recent date
+      if (a.reason !== b.reason) {
+        return a.reason === 'volunteer_confirmed' ? -1 : 1;
+      }
+      const timeA =
+        a.participant.completionConfirm?.confirmedAt || a.shift.date || '';
+      const timeB =
+        b.participant.completionConfirm?.confirmedAt || b.shift.date || '';
+      return timeB.localeCompare(timeA);
+    });
+  }, [shifts, myLedShifts, currentUser, nowMs]);
 
   const allCertificates = useMemo(
     () =>
@@ -658,11 +711,18 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         shifts,
         certificateRecords,
         certYearFilter,
+        notifications,
       ),
-    [shifts, certificateRecords, certYearFilter],
+    [shifts, certificateRecords, certYearFilter, notifications],
   );
 
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const certSummaryByNameKey = useMemo(() => {
+    const map = new Map<string, VolunteerCertificateSummary>();
+    for (const c of allCertificates) {
+      map.set(c.key, c);
+    }
+    return map;
+  }, [allCertificates]);
 
   useEffect(() => {
     const tick = window.setInterval(() => {
@@ -809,6 +869,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       onsiteCompletedCount: 0,
       onlineCompletedCount: 0,
       totalJoinedCount: myShifts.length,
+      cancelOrNoShowCount: 0,
+      remainingScheduledCount: 0,
       participationTypes: [currentUser.participationMode || 'onsite'],
       roles: [currentUser.preferredRole],
       languages: currentUser.languages,
@@ -818,6 +880,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       completedActivities: [],
       certificateType: defaultType,
       periodLabel: fallbackPeriod,
+      leaderVerified: false,
       verified: false,
       source: 'shift',
     };
@@ -1086,6 +1149,68 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           : isLo
             ? 'ອັບເດດການຢືນຢັນໃບຢັ້ງຢືນບໍ່ສຳເລັດ.'
             : 'Failed to update certificate verification.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickLeaderVerify = async (
+    c: VolunteerCertificateSummary,
+    nextLeaderVerified: boolean,
+  ) => {
+    if (!onLeaderVerifyCertificate) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await onLeaderVerifyCertificate({
+        fullName: c.fullName,
+        leaderVerified: nextLeaderVerified,
+        periodLabel: c.periodLabel,
+        certificateType: c.certificateType,
+      });
+      setSuccessMsg(
+        nextLeaderVerified
+          ? isLo
+            ? `ຢືນຢັນຂໍ້ມູນຂັ້ນຕອນທີ 1 ສຳລັບ "${c.fullName}" ແລ້ວ — ພ້ອມໃຫ້ Admin ອະນຸມັດສຸດທ້າຍ.`
+            : `Step 1 verified "${c.fullName}" — ready for Admin final certificate approval.`
+          : isLo
+            ? `ຍົກເລີກການຢືນຢັນຂັ້ນຕອນທີ 1 ສຳລັບ "${c.fullName}" ແລ້ວ.`
+            : `Step 1 leader verification cleared for "${c.fullName}".`,
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ບໍ່ສາມາດຢືນຢັນຂໍ້ມູນອາສາໄດ້.'
+            : 'Failed to verify volunteer record.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickRequestEarlyCertificate = async (periodLabel?: string) => {
+    if (!onRequestEarlyCertificate) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await onRequestEarlyCertificate({ periodLabel });
+      setSuccessMsg(
+        isLo
+          ? 'ສົ່ງຄຳຂໍໃບຢັ້ງຢືນລ່ວງໜ້າແລ້ວ — ຜູ້ນຳອາສາ ແລະ Admin ໄດ້ຮັບແຈ້ງເຕືອນແລ້ວ.'
+          : 'Early certificate request submitted — Volunteer Leader and Admin have been notified.',
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ບໍ່ສາມາດສົ່ງຄຳຂໍໃບຢັ້ງຢືນລ່ວງໜ້າໄດ້.'
+            : 'Failed to submit early certificate request.',
       );
     } finally {
       setBusy(false);
@@ -1839,6 +1964,19 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         const hasCompletedShift =
           myCertificateSummary.completedCount >= 1 ||
           Boolean(myCertificateSummary.verified);
+        const canRequestEarlyHere = Boolean(
+          onRequestEarlyCertificate &&
+            !myCertificateSummary.verified &&
+            !myCertificateSummary.earlyRequest &&
+            myCertificateSummary.remainingScheduledCount === 0 &&
+            (myCertificateSummary.completedCount >= 1 ||
+              (myCertificateSummary.pendingLeaderVerifyCount || 0) >= 1),
+        );
+        const approvedSnapshot =
+          myCertificateSummary.verified &&
+          typeof myCertificateSummary.approvedCompletedCount === 'number'
+            ? myCertificateSummary.approvedCompletedCount
+            : null;
         return (
           <section
             id="account-my-certificate-section"
@@ -1859,16 +1997,30 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                     hasCompletedShift ? 'text-white' : 'text-[#FB5A0A]'
                   }`}
                 />
-                <div>
-                  <h2
-                    className={`text-lg font-bold ${
-                      hasCompletedShift ? 'text-white' : 'text-[#111111]'
-                    }`}
-                  >
-                    {isLo ? 'ໃບຢັ້ງຢືນຂອບໃຈ' : 'Thank You Certificate'}
-                  </h2>
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2
+                      className={`text-lg font-bold ${
+                        hasCompletedShift ? 'text-white' : 'text-[#111111]'
+                      }`}
+                    >
+                      {isLo ? 'ໃບຢັ້ງຢືນຂອບໃຈ' : 'Thank You Certificate'}
+                    </h2>
+                    {myCertificateSummary.earlyRequest &&
+                      !myCertificateSummary.verified && (
+                        <span
+                          className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                            hasCompletedShift
+                              ? 'bg-white/20 text-white'
+                              : 'bg-sky-100 text-sky-900'
+                          }`}
+                        >
+                          {isLo ? 'ຄຳຂໍລ່ວງໜ້າ (Early Request)' : 'Early Request Sent'}
+                        </span>
+                      )}
+                  </div>
                   <p
-                    className={`mt-0.5 text-xs ${
+                    className={`text-xs ${
                       hasCompletedShift ? 'text-white/90' : 'text-slate-600'
                     }`}
                   >
@@ -1906,7 +2058,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                     )
                   </p>
                   <p
-                    className={`mt-1 text-xs ${
+                    className={`text-xs ${
                       hasCompletedShift ? 'text-white/90' : 'text-slate-500'
                     }`}
                   >
@@ -1917,17 +2069,44 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                               ? ` ໂດຍ ${myCertificateSummary.verifiedBy}`
                               : ` by ${myCertificateSummary.verifiedBy}`
                             : ''
+                        }${
+                          approvedSnapshot !== null
+                            ? isLo
+                              ? ` · ນັບ ${approvedSnapshot} ຮອບທີ່ອະນຸມັດ`
+                              : ` · ${approvedSnapshot} verified shift${approvedSnapshot === 1 ? '' : 's'} counted`
+                            : ''
                         } — ${isLo ? 'ລະຫັດ' : 'ID'}: ${myCertificateSummary.certificateId}`
-                      : `${copy.certificates.pendingVerifyLabel} · ${
-                          isLo
-                            ? '1 ຄົນຕໍ່ 1 ໃບ · ເປີດບັນທຶກ PDF ແລະ ພິມຫຼັງ Admin ອະນຸມັດ'
-                            : '1 certificate per person · Save PDF & Print unlock after Admin approval'
-                        }`}
+                      : myCertificateSummary.leaderVerified
+                        ? isLo
+                          ? `ຜູ້ນຳອາສາກວດສອບແລ້ວ (${myCertificateSummary.leaderVerifiedBy || 'Leader'}) · ລໍຖ້າ Admin ອະນຸມັດສຸດທ້າຍ (ເບິ່ງຕົວຢ່າງໄດ້, ລັອກ Save/Print)`
+                          : `Leader Verified (${myCertificateSummary.leaderVerifiedBy || 'Leader'}) · Pending Admin Final Approval (Preview available; Save & Print locked)`
+                        : isLo
+                          ? `ລໍຖ້າກວດສອບ ແລະ Admin ອະນຸມັດ · ເປີດປົກກະຕິ 1 ອາທິດຫຼັງຈົບໂຄງການ (${projectReleaseStatus.releaseDateLabel})`
+                          : `Pending Leader Verify → Admin Approval · Standard window opens 1 week after last scheduled day (${projectReleaseStatus.releaseDateLabel})`}
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {canRequestEarlyHere && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void handleQuickRequestEarlyCertificate(
+                        myCertificateSummary.periodLabel,
+                      )
+                    }
+                    className={`min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-50 ${
+                      hasCompletedShift
+                        ? 'border-white/40 bg-white/15 text-white hover:bg-white/25'
+                        : 'border-[#FB5A0A] bg-orange-50 text-[#FB5A0A] hover:bg-orange-100'
+                    }`}
+                  >
+                    <Clock className="h-3.5 w-3.5" />
+                    {isLo ? 'ຂໍໃບຢັ້ງຢືນລ່ວງໜ້າ' : 'Request Early'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -1956,10 +2135,16 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                         : 'border border-slate-300 bg-[#FCFCFA] text-[#111111] hover:bg-slate-100'
                   }`}
                 >
-                  <Award className="h-4 w-4" />
+                  {myCertificateSummary.verified ? (
+                    <Award className="h-4 w-4" />
+                  ) : (
+                    <Lock className="h-3.5 w-3.5" />
+                  )}
                   {myCertificateSummary.verified
                     ? copy.certificates.printPdfBtn
-                    : copy.certificates.viewDownloadBtn}
+                    : isLo
+                      ? 'ເບິ່ງຕົວຢ່າງໃບຢັ້ງຢືນ'
+                      : 'Preview Certificate'}
                 </button>
               </div>
             </div>
@@ -2513,6 +2698,69 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             </div>
           </div>
 
+          {(() => {
+            const liveSummary =
+              allCertificates.find(
+                (c) => c.key === inspectedProfile.summary.key,
+              ) || inspectedProfile.summary;
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs">
+                <div className="font-mono-tabular">
+                  <span className="text-[11px] text-slate-500 mr-2">
+                    {isLo
+                      ? 'ທັງໝົດ | ສຳເລັດ | ຍົກເລີກ / ບໍ່ມາ:'
+                      : 'Total Shifts | Completed | Cancel / No-show:'}
+                  </span>
+                  <strong className="text-[#111111]">
+                    {liveSummary.totalJoinedCount}
+                  </strong>
+                  <span className="mx-1.5 text-slate-300">|</span>
+                  <strong className="text-emerald-700">
+                    {liveSummary.completedCount}
+                  </strong>
+                  <span className="mx-1.5 text-slate-300">|</span>
+                  <strong
+                    className={
+                      liveSummary.cancelOrNoShowCount > 0
+                        ? 'text-rose-700'
+                        : 'text-slate-600'
+                    }
+                  >
+                    {liveSummary.cancelOrNoShowCount}
+                  </strong>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {liveSummary.earlyRequest && (
+                    <span className="inline-flex items-center rounded bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-900">
+                      {isLo ? 'ຄຳຂໍລ່ວງໜ້າ (Early Request)' : 'Early Request'}
+                    </span>
+                  )}
+                  <span
+                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${
+                      liveSummary.verified
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : liveSummary.leaderVerified
+                          ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                          : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    }`}
+                  >
+                    {liveSummary.verified
+                      ? isLo
+                        ? 'Admin ອະນຸມັດແລ້ວ'
+                        : 'Admin Approved'
+                      : liveSummary.leaderVerified
+                        ? isLo
+                          ? 'ຂັ້ນ 1: ຜູ້ນຳກວດແລ້ວ · ລໍຖ້າ Admin'
+                          : 'Step 1: Leader Verified · Pending Admin'
+                        : isLo
+                          ? 'ລໍຖ້າຜູ້ນຳກວດ → Admin ອະນຸມັດ'
+                          : 'Pending Leader Verify → Admin Approval'}
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="space-y-2">
             <h3 className="text-xs font-bold text-[#111111]">
               {isLo
@@ -2862,7 +3110,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         </section>
       )}
 
-      {/* Volunteer Leader Shift Completion Verification Queue */}
+      {/* Daily Shift Completion Confirmation & 22:00 Follow-up Queue */}
       {isLead && pendingCompletionVerifications.length > 0 && (
         <section
           id="account-completion-verify-section"
@@ -2877,101 +3125,159 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
                 <CheckCircle2 className="h-5 w-5 text-emerald-700" />
                 {isLo
-                  ? `ລໍຖ້າຜູ້ນຳອາສາກວດສອບ: ຢືນຢັນສຳເລັດຮອບ (${pendingCompletionVerifications.length})`
-                  : `Shift Completion Verification Queue (${pendingCompletionVerifications.length})`}
+                  ? `ຄິວຢືນຢັນສຳເລັດຮອບປະຈຳວັນ (~22:00) (${pendingCompletionVerifications.length})`
+                  : `Daily Shift Confirmation & Follow-up Queue (${pendingCompletionVerifications.length})`}
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
                 {isLo
-                  ? 'ອາສາສະໝັກໄດ້ຢືນຢັນວ່າສຳເລັດຮອບແລ້ວ. ຜູ້ນຳອາສາກວດສອບເພື່ອສົ່ງຕໍ່ໃຫ້ຜູ້ດູແລລະບົບອະນຸມັດໃບຢັ້ງຢືນຫຼັງຈົບໂຄງການ.'
-                  : 'Volunteers confirmed finishing their shift. Volunteer Leaders verify attendance so Admin can approve End-of-Project Certificates.'}
+                  ? 'ກວດສອບອາສາທີ່ກົດ "ສຳເລັດ" ຫຼື ຢືນຢັນດ້ວຍຕົນເອງສຳລັບອາສາທີ່ລືມກົດຫຼັງ 22:00. ຖ້າຮອບໃດບໍ່ມີຜູ້ນຳອາສາ, Admin ສາມາດຢືນຢັນໂດຍກົງໄດ້.'
+                  : 'Confirm volunteers who clicked Completed or follow up & confirm manually after 22:00 if they forgot. If a shift has no Volunteer Leader, Admin can confirm directly.'}
               </p>
             </div>
           </div>
           <div className="divide-y divide-sky-200/70 rounded-xl border border-sky-200 bg-white">
-            {pendingCompletionVerifications.map(({ shift, participant }) => (
-              <div
-                key={`acct-complete-${shift.id}-${participant.id}`}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
-              >
-                <div className="space-y-0.5 max-w-2xl">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-bold text-[#111111]">
-                      {getDisplayName(participant)}
-                    </span>
-                    <span className="text-slate-600">
-                      ({getRoleLabel(participant.role, lang)} ·{' '}
-                      {getSpokenLangLabel(participant.languages, lang)} ·{' '}
-                      {participant.phone})
-                    </span>
-                    <span className="inline-flex items-center rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-900">
-                      {isLo ? 'ອາສາຢືນຢັນສຳເລັດ' : 'Volunteer Confirmed Completed'}
-                    </span>
-                  </div>
-                  <div className="text-slate-600">
-                    {isLo ? 'ຮອບອາສາ: ' : 'Shift: '}
-                    <span className="font-semibold text-[#111111]">
-                      {formatDateWithYear(shift.date, lang)} ({shift.timeRange})
-                    </span>{' '}
-                    — {getShiftActivitiesText(shift, lang)}
-                  </div>
-                  {participant.completionConfirm?.confirmedAt && (
-                    <div className="text-[11px] text-slate-500">
-                      {isLo ? 'ຢືນຢັນເມື່ອ: ' : 'Confirmed at: '}
-                      {formatDateTimeWithYear(
-                        participant.completionConfirm.confirmedAt,
-                        lang,
-                      )}
+            {pendingCompletionVerifications.map(
+              ({ shift, participant, reason, noAssignedLeader }) => {
+                const volSummary = certSummaryByNameKey.get(
+                  normalizeCertificateNameKey(participant.name),
+                );
+                return (
+                  <div
+                    key={`acct-complete-${shift.id}-${participant.id}`}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                  >
+                    <div className="space-y-1 max-w-2xl">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-[#111111]">
+                          {getDisplayName(participant)}
+                        </span>
+                        <span className="text-slate-600">
+                          ({getRoleLabel(participant.role, lang)} ·{' '}
+                          {getSpokenLangLabel(participant.languages, lang)} ·{' '}
+                          {participant.phone})
+                        </span>
+                        {reason === 'volunteer_confirmed' ? (
+                          <span className="inline-flex items-center rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-900">
+                            {isLo
+                              ? 'ອາສາຢືນຢັນສຳເລັດ'
+                              : 'Volunteer Confirmed Completed'}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                            {isLo
+                              ? '22:00 ຕິດຕາມ · ຍັງບໍ່ໄດ້ກົດສຳເລັດ (ຢືນຢັນດ້ວຍຕົນເອງ)'
+                              : '22:00 Follow-up · Not Clicked Yet (Manual Confirm)'}
+                          </span>
+                        )}
+                        {noAssignedLeader && (
+                          <span className="inline-flex items-center rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold text-[#FB5A0A]">
+                            {isLo
+                              ? 'ບໍ່ມີຜູ້ນຳ · Admin ຢືນຢັນໂດຍກົງ'
+                              : 'No Leader Assigned · Admin Direct'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-slate-600">
+                        {isLo ? 'ຮອບອາສາ: ' : 'Shift: '}
+                        <span className="font-semibold text-[#111111]">
+                          {formatDateWithYear(shift.date, lang)} ({shift.timeRange})
+                        </span>{' '}
+                        — {getShiftActivitiesText(shift, lang)}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                        {volSummary && (
+                          <span className="font-mono-tabular">
+                            {isLo
+                              ? 'ທັງໝົດ | ສຳເລັດ | ຍົກເລີກ/ບໍ່ມາ: '
+                              : 'Total Shifts | Completed | Cancel / No-show: '}
+                            <strong className="text-[#111111]">
+                              {volSummary.totalJoinedCount}
+                            </strong>
+                            {' | '}
+                            <strong className="text-emerald-700">
+                              {volSummary.completedCount}
+                            </strong>
+                            {' | '}
+                            <strong
+                              className={
+                                volSummary.cancelOrNoShowCount > 0
+                                  ? 'text-rose-700'
+                                  : 'text-slate-600'
+                              }
+                            >
+                              {volSummary.cancelOrNoShowCount}
+                            </strong>
+                          </span>
+                        )}
+                        {participant.completionConfirm?.confirmedAt && (
+                          <span>
+                            {isLo ? 'ຢືນຢັນເມື່ອ: ' : 'Confirmed at: '}
+                            {formatDateTimeWithYear(
+                              participant.completionConfirm.confirmedAt,
+                              lang,
+                            )}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      void handleAccountVerifyCompletion(
-                        shift,
-                        participant,
-                        'verify',
-                      )
-                    }
-                    className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    {isLo ? 'ຢືນຢັນສຳເລັດຮອບ' : 'Verify Completed'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      void handleAccountVerifyCompletion(
-                        shift,
-                        participant,
-                        'decline',
-                      )
-                    }
-                    className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
-                  >
-                    {isLo ? 'ສົ່ງກັບລໍຖ້າ' : 'Return Pending'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      void handleAccountVerifyCompletion(
-                        shift,
-                        participant,
-                        'mark_no_show',
-                      )
-                    }
-                    className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
-                  >
-                    <XCircle className="h-3.5 w-3.5" />
-                    {isLo ? 'ບໍ່ໄດ້ມາ' : 'Not Show Up'}
-                  </button>
-                </div>
-              </div>
-            ))}
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleAccountVerifyCompletion(
+                            shift,
+                            participant,
+                            'verify',
+                          )
+                        }
+                        className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {reason === 'daily_followup'
+                          ? isLo
+                            ? 'ຢືນຢັນສຳເລັດດ້ວຍຕົນເອງ'
+                            : 'Confirm Manually'
+                          : isLo
+                            ? 'ຢືນຢັນສຳເລັດຮອບ'
+                            : 'Verify Completed'}
+                      </button>
+                      {reason === 'volunteer_confirmed' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void handleAccountVerifyCompletion(
+                              shift,
+                              participant,
+                              'decline',
+                            )
+                          }
+                          className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                        >
+                          {isLo ? 'ສົ່ງກັບລໍຖ້າ' : 'Return Pending'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleAccountVerifyCompletion(
+                            shift,
+                            participant,
+                            'mark_no_show',
+                          )
+                        }
+                        className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        {isLo ? 'ບໍ່ໄດ້ມາ' : 'Not Show Up'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              },
+            )}
           </div>
         </section>
       )}
@@ -3210,13 +3516,13 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             <p className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50/70 px-3 py-1 text-[11px] font-semibold text-[#111111]">
               <Award className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
               {isLo
-                ? 'ນະໂຍບາຍ: 1 ຄົນໄດ້ຮັບພຽງ 1 ໃບຕໍ່ຮອບໂຄງການ · ເມື່ອ Admin ອະນຸມັດແລ້ວ ຜູ້ໃຊ້ສາມາດບັນທຶກ PDF ແລະ ພິມໄດ້ທັນທີ'
-                : 'Policy: Strictly 1 certificate per person per cohort · Save PDF & Print unlock immediately after Admin approval'}
+                ? `ກຳນົດການປົກກະຕິ: ເປີດກວດສອບ 1 ອາທິດຫຼັງມື້ສຸດທ້າຍ (${projectReleaseStatus.releaseDateLabel}) · ຫຼື ຂໍລ່ວງໜ້າເມື່ອບໍ່ມີຮອບເຫຼືອ · ປົດລັອກ Save/Print ເມື່ອ Admin ອະນຸມັດ`
+                : `Timeline: Opens 1 week after last scheduled day (${projectReleaseStatus.releaseDateLabel}) · Early Request if 0 shifts remain · Save/Print locked until Admin approves`}
             </p>
             <p className="mt-1 text-[11px] text-slate-600">
               {isLo
-                ? 'ຂັ້ນຕອນ: 1. ອາສາສະໝັກຢືນຢັນ "ສຳເລັດ" ຫຼັງຈົບຮອບ → 2. ຜູ້ນຳອາສາພຽງ 1 ຄົນໃນຮອບກວດສອບ (ບໍ່ຕ້ອງລໍຖ້າຜູ້ນຳອື່ນຢືນຢັນຊ້ຳ) → 3. ຜູ້ດູແລລະບົບອະນຸມັດໃບຢັ້ງຢືນ'
-                : 'Workflow: 1. Volunteer confirms "Completed" after shift → 2. Any 1 Volunteer Lead on the shift verifies (no 2nd Lead confirmation needed) → 3. Admin approves Certificates'}
+                ? 'ຂັ້ນຕອນ 2 ລະດັບ: 1. ຢືນຢັນຮອບປະຈຳວັນ (~22:00) & ຜູ້ນຳອາສາກວດສອບຂໍ້ມູນ (ຫຼື Admin ໂດຍກົງຖ້າບໍ່ມີຜູ້ນຳ) → 2. Admin ອະນຸມັດໃບຢັ້ງຢືນສຸດທ້າຍ'
+                : 'Two-Step Flow: 1. Daily ~22:00 shift confirm & Volunteer Leader verifies record (or Admin directly if no Leader assigned) → 2. Admin gives final Certificate Approval'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -3536,11 +3842,13 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 <th className="px-4 py-3">
                   {isLo ? 'ປະເພດ ແລະ ໄລຍະເວລາ' : 'Certificate Type & Period'}
                 </th>
-                <th className="px-4 py-3">
-                  {isLo ? 'ສຳເລັດແລ້ວ' : 'Completed'}
+                <th className="px-4 py-3 whitespace-nowrap">
+                  {isLo
+                    ? 'ທັງໝົດ | ສຳເລັດ | ຍົກເລີກ / ບໍ່ມາ'
+                    : 'Total Shifts | Completed | Cancel / No-show'}
                 </th>
                 <th className="px-4 py-3">
-                  {isLo ? 'ສະຖານະການຢືນຢັນ' : 'Verification Gate'}
+                  {isLo ? 'ສະຖານະການຢືນຢັນ (2 ຂັ້ນຕອນ)' : 'Approval Status (2-Step)'}
                 </th>
                 <th className="px-4 py-3 text-right">
                   {isLo ? 'ດຳເນີນການ' : 'Action'}
@@ -3576,7 +3884,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                           'volunteer_confirmed',
                     ) ||
                     ledEntries.find(
-                      (entry) => entry.participant.status !== 'Complete',
+                      (entry) =>
+                        entry.participant.status !== 'Complete' &&
+                        entry.participant.status !== 'Not show up',
                     );
                   const matchedRecordedProfile =
                     recordedUsers.find(
@@ -3588,11 +3898,27 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                             ph.replace(/\D/g, '') === u.phone.replace(/\D/g, ''),
                         ),
                     ) || null;
+                  const approvedSnapshot =
+                    c.verified && typeof c.approvedCompletedCount === 'number'
+                      ? c.approvedCompletedCount
+                      : null;
 
                   return (
                     <tr key={c.key} className="hover:bg-orange-50/30">
                       <td className="px-4 py-3 font-semibold text-[#111111]">
-                        {c.fullName}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span>{c.fullName}</span>
+                          {c.earlyRequest && (
+                            <span className="inline-flex items-center rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">
+                              {isLo ? 'ຂໍລ່ວງໜ້າ' : 'Early Request'}
+                            </span>
+                          )}
+                          {c.hasUnassignedLeaderShift && !c.verified && (
+                            <span className="inline-flex items-center rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold text-[#FB5A0A]">
+                              {isLo ? 'ບໍ່ມີຜູ້ນຳ · Admin ໂດຍກົງ' : 'No Leader · Admin Direct'}
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] font-normal text-slate-500">
                           {c.source === 'manual'
                             ? isLo
@@ -3628,27 +3954,58 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                           {c.periodLabel}
                         </div>
                       </td>
-                      <td className="px-4 py-3 font-mono-tabular font-semibold text-[#111111]">
-                        {c.source === 'manual'
-                          ? isLo
-                            ? 'ບັນທຶກທີ່ຢືນຢັນແລ້ວ'
-                            : 'Verified Entry'
-                          : `${c.completedCount} / ${c.totalJoinedCount}`}
-                        {c.source !== 'manual' && (
-                          <div className="text-[11px] font-normal text-slate-500">
-                            {isLo
-                              ? `${c.onsiteCompletedCount} ລົງພື້ນທີ່ · ${c.onlineCompletedCount} ອອນລາຍ`
-                              : `${c.onsiteCompletedCount} on-site · ${c.onlineCompletedCount} online`}
+                      <td className="px-4 py-3 font-mono-tabular font-semibold text-[#111111] whitespace-nowrap">
+                        {c.source === 'manual' ? (
+                          <span>
+                            {isLo ? 'ບັນທຶກທີ່ຢືນຢັນແລ້ວ' : 'Verified Entry'}
+                          </span>
+                        ) : (
+                          <div>
+                            <div className="flex items-center gap-1.5 text-xs">
+                              <span title={isLo ? 'ທັງໝົດ' : 'Total Shifts'}>
+                                {c.totalJoinedCount}
+                              </span>
+                              <span className="text-slate-300">|</span>
+                              <span
+                                className="text-emerald-700"
+                                title={isLo ? 'ສຳເລັດ' : 'Completed'}
+                              >
+                                {c.completedCount}
+                              </span>
+                              <span className="text-slate-300">|</span>
+                              <span
+                                className={
+                                  c.cancelOrNoShowCount > 0
+                                    ? 'text-rose-700'
+                                    : 'text-slate-500'
+                                }
+                                title={isLo ? 'ຍົກເລີກ / ບໍ່ມາ' : 'Cancel / No-show'}
+                              >
+                                {c.cancelOrNoShowCount}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-normal text-slate-500">
+                              {isLo
+                                ? `${c.onsiteCompletedCount} ລົງພື້ນທີ່ · ${c.onlineCompletedCount} ອອນລາຍ`
+                                : `${c.onsiteCompletedCount} on-site · ${c.onlineCompletedCount} online`}
+                            </div>
+                            {approvedSnapshot !== null &&
+                              c.completedCount > approvedSnapshot && (
+                                <div className="mt-0.5 text-[10px] font-medium text-emerald-800">
+                                  {isLo
+                                    ? `ນັບໃນໃບຢັ້ງຢືນ: ${approvedSnapshot} ຮອບ`
+                                    : `Cert snapshot: ${approvedSnapshot} shift${approvedSnapshot === 1 ? '' : 's'}`}
+                                </div>
+                              )}
+                            {(c.pendingLeaderVerifyCount || 0) > 0 && (
+                              <div className="mt-0.5 text-[11px] font-semibold text-sky-800">
+                                {isLo
+                                  ? `+${c.pendingLeaderVerifyCount} ລໍຖ້າຜູ້ນຳກວດສອບ`
+                                  : `+${c.pendingLeaderVerifyCount} awaiting daily verify`}
+                              </div>
+                            )}
                           </div>
                         )}
-                        {c.source !== 'manual' &&
-                          (c.pendingLeaderVerifyCount || 0) > 0 && (
-                            <div className="mt-0.5 text-[11px] font-semibold text-sky-800">
-                              {isLo
-                                ? `+${c.pendingLeaderVerifyCount} ລໍຖ້າຜູ້ນຳກວດສອບ`
-                                : `+${c.pendingLeaderVerifyCount} awaiting Leader verify`}
-                            </div>
-                          )}
                       </td>
                       <td className="px-4 py-3">
                         {c.verified ? (
@@ -3662,41 +4019,60 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                             <div className="text-[11px] text-slate-500">
                               {c.verifiedBy
                                 ? isLo
-                                  ? `ໂດຍ ${c.verifiedBy} · ພ້ອມ PDF / ພິມ`
-                                  : `by ${c.verifiedBy} · PDF & Print ready`
+                                  ? `ໂດຍ ${c.verifiedBy} · ປົດລັອກ Save / Print`
+                                  : `by ${c.verifiedBy} · Save & Print unlocked`
                                 : isLo
-                                  ? 'ພ້ອມບັນທຶກ PDF ແລະ ພິມ'
-                                  : 'Ready to Save PDF & Print'}
+                                  ? 'ປົດລັອກ Save PDF & ພິມແລ້ວ'
+                                  : 'Save PDF & Print unlocked'}
+                            </div>
+                          </div>
+                        ) : c.leaderVerified ? (
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center gap-1 font-semibold text-indigo-800">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              {isLo
+                                ? 'ຂັ້ນຕອນ 1: ຜູ້ນຳກວດແລ້ວ · ລໍຖ້າ Admin'
+                                : 'Step 1: Leader Verified · Pending Admin'}
+                            </span>
+                            <div className="text-[11px] text-slate-500">
+                              {c.leaderVerifiedBy
+                                ? isLo
+                                  ? `ກວດໂດຍ ${c.leaderVerifiedBy} · ພ້ອມໃຫ້ Admin ອະນຸມັດ`
+                                  : `Verified by ${c.leaderVerifiedBy} · Ready for Admin approval`
+                                : isLo
+                                  ? 'ພ້ອມໃຫ້ Admin ອະນຸມັດສຸດທ້າຍ'
+                                  : 'Ready for Admin final approval'}
                             </div>
                           </div>
                         ) : (
                           <div className="space-y-0.5">
                             <span className="inline-flex items-center gap-1 font-semibold text-amber-800">
                               <Lock className="h-3.5 w-3.5" />
-                              {c.completedCount >= 1
+                              {c.hasUnassignedLeaderShift
                                 ? isLo
-                                  ? 'ຜູ້ນຳຢືນຢັນແລ້ວ · ລໍຖ້າ Admin ອະນຸມັດ'
-                                  : 'Leader Verified · Pending Admin Approval'
-                                : (c.pendingLeaderVerifyCount || 0) > 0
+                                  ? 'ບໍ່ມີຜູ້ນຳ · Admin ກວດ & ອະນຸມັດໄດ້'
+                                  : 'No Leader · Admin Direct Available'
+                                : c.completedCount >= 1
                                   ? isLo
-                                    ? 'ອາສາຢືນຢັນແລ້ວ · ລໍຖ້າຜູ້ນຳກວດ'
-                                    : 'Awaiting Volunteer Leader Verify'
-                                  : isLo
-                                    ? 'ລໍຖ້າການຢືນຢັນ'
-                                    : 'Pending Completion'}
+                                    ? 'ສຳເລັດຮອບແລ້ວ · ລໍຖ້າຜູ້ນຳຢືນຢັນຂໍ້ມູນ'
+                                    : 'Shift Confirmed · Pending Leader Record Verify'
+                                  : (c.pendingLeaderVerifyCount || 0) > 0
+                                    ? isLo
+                                      ? 'ອາສາຢືນຢັນແລ້ວ · ລໍຖ້າຜູ້ນຳກວດ'
+                                      : 'Awaiting Daily Leader Verify'
+                                    : isLo
+                                      ? 'ລໍຖ້າສຳເລັດຮອບ'
+                                      : 'Pending Shift Completion'}
                             </span>
                             <div className="text-[11px] text-slate-500">
-                              {c.completedCount >= 1
+                              {c.remainingScheduledCount === 0 &&
+                              c.completedCount >= 1
                                 ? isLo
-                                  ? 'ພ້ອມໃຫ້ Admin ອະນຸມັດເພື່ອເປີດ PDF / ພິມ'
-                                  : 'Ready for Admin approval to unlock PDF & Print'
-                                : (c.pendingLeaderVerifyCount || 0) > 0
-                                  ? isLo
-                                    ? 'ຜູ້ນຳອາສາຕ້ອງກວດສອບກ່ອນ'
-                                    : 'Volunteer Leader must verify shift first'
-                                  : isLo
-                                    ? 'ຍັງບໍ່ມີຮອບທີ່ສຳເລັດ'
-                                    : 'No completed shift yet'}
+                                  ? 'ບໍ່ມີຮອບເຫຼືອ · ເບິ່ງຕົວຢ່າງໄດ້ (ລັອກ Save/Print)'
+                                  : '0 scheduled shifts left · Preview only until approved'
+                                : isLo
+                                  ? 'ຕົວຢ່າງເທົ່ານັ້ນ — ລັອກ Save/Print ຈົນກວ່າ Admin ອະນຸມັດ'
+                                  : 'Preview only — Save & Print locked until Admin approves'}
                             </div>
                           </div>
                         )}
@@ -3721,12 +4097,16 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                                 ? isLo
                                   ? 'ຍົກເລີກ'
                                   : 'Revoke'
-                                : isLo
-                                  ? 'ອະນຸມັດ'
-                                  : 'Approve'}
+                                : c.hasUnassignedLeaderShift && !c.leaderVerified
+                                  ? isLo
+                                    ? 'ກວດ & ອະນຸມັດ'
+                                    : 'Verify & Approve'
+                                  : isLo
+                                    ? 'ອະນຸມັດ'
+                                    : 'Approve'}
                             </button>
                           )}
-                          {!isAdmin && firstPendingLedEntry ? (
+                          {!isAdmin && firstPendingLedEntry && (
                             <button
                               type="button"
                               disabled={busy}
@@ -3742,23 +4122,45 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                               <CheckCircle2 className="h-3.5 w-3.5" />
                               {isLo ? 'ຢືນຢັນຮອບ' : 'Verify Shift'}
                             </button>
-                          ) : !isAdmin && ledEntries.length > 0 ? (
-                            <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 whitespace-nowrap">
-                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                              {(() => {
-                                const verifiedBy = ledEntries.find(
-                                  (e) => e.participant.completionConfirm?.verifiedBy,
-                                )?.participant.completionConfirm?.verifiedBy;
-                                return verifiedBy
+                          )}
+                          {!isAdmin &&
+                            !c.verified &&
+                            onLeaderVerifyCertificate && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleQuickLeaderVerify(
+                                    c,
+                                    !c.leaderVerified,
+                                  )
+                                }
+                                className={`min-h-[34px] inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold whitespace-nowrap disabled:opacity-50 ${
+                                  c.leaderVerified
+                                    ? 'border border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                                    : 'bg-[#FB5A0A] text-white hover:bg-[#E04D05]'
+                                }`}
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                {c.leaderVerified
                                   ? isLo
-                                    ? `ຢືນຢັນແລ້ວ (${verifiedBy})`
-                                    : `Verified (${verifiedBy})`
+                                    ? 'ກວດຂັ້ນ 1 ແລ້ວ'
+                                    : 'Step 1 Verified'
                                   : isLo
-                                    ? 'ຢືນຢັນແລ້ວ'
-                                    : 'Verified';
-                              })()}
-                            </span>
-                          ) : null}
+                                    ? 'ຢືນຢັນຂໍ້ມູນ (ຂັ້ນ 1)'
+                                    : 'Verify Record (Step 1)'}
+                              </button>
+                            )}
+                          {!isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedCertificate(c)}
+                              className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                            >
+                              <Award className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                              {isLo ? 'ຕົວຢ່າງ' : 'Preview'}
+                            </button>
+                          )}
                           {!isAdmin && (
                             <button
                               type="button"
@@ -3771,7 +4173,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                               className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                             >
                               <UserCheck className="h-3.5 w-3.5" />
-                              {isLo ? 'ກວດສອບ' : 'Check'}
+                              {isLo ? 'ກວດສອບ' : 'Profile'}
                             </button>
                           )}
                           {isAdmin && (
@@ -4150,8 +4552,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         summary={activeSelectedCertificate}
         currentUser={currentUser}
         canVerify={isAdmin}
+        canLeaderVerify={isLead}
         projectReleaseStatus={projectReleaseStatus}
         onVerifyChange={onVerifyCertificate}
+        onLeaderVerifyChange={onLeaderVerifyCertificate}
+        onRequestEarlyCertificate={onRequestEarlyCertificate}
         onGoToProfile={handleGoToProfileFromCertificate}
         onClose={() => setSelectedCertificate(null)}
       />

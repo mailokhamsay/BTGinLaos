@@ -168,6 +168,16 @@ service cloud.firestore {
         'verifiedAt',
         'note',
         'source',
+        'leaderVerified',
+        'leaderVerifiedBy',
+        'leaderVerifiedAt',
+        'leaderVerificationNote',
+        'earlyRequest',
+        'earlyRequestedAt',
+        'earlyRequestedBy',
+        'earlyRequestNote',
+        'approvedCompletedCount',
+        'approvedShiftDates',
         'updatedAt'
       ]) &&
       isValidId(certId) &&
@@ -180,6 +190,16 @@ service cloud.firestore {
       (!('verifiedAt' in data) || (data.verifiedAt is string && data.verifiedAt.size() <= 64)) &&
       (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
       (!('source' in data) || data.source in ['shift', 'manual']) &&
+      (!('leaderVerified' in data) || data.leaderVerified is bool) &&
+      (!('leaderVerifiedBy' in data) || (data.leaderVerifiedBy is string && data.leaderVerifiedBy.size() <= 120)) &&
+      (!('leaderVerifiedAt' in data) || (data.leaderVerifiedAt is string && data.leaderVerifiedAt.size() <= 64)) &&
+      (!('leaderVerificationNote' in data) || (data.leaderVerificationNote is string && data.leaderVerificationNote.size() <= 300)) &&
+      (!('earlyRequest' in data) || data.earlyRequest is bool) &&
+      (!('earlyRequestedAt' in data) || (data.earlyRequestedAt is string && data.earlyRequestedAt.size() <= 64)) &&
+      (!('earlyRequestedBy' in data) || (data.earlyRequestedBy is string && data.earlyRequestedBy.size() <= 120)) &&
+      (!('earlyRequestNote' in data) || (data.earlyRequestNote is string && data.earlyRequestNote.size() <= 300)) &&
+      (!('approvedCompletedCount' in data) || (data.approvedCompletedCount is int && data.approvedCompletedCount >= 0 && data.approvedCompletedCount <= 500)) &&
+      (!('approvedShiftDates' in data) || (data.approvedShiftDates is list && data.approvedShiftDates.size() <= 100 && (data.approvedShiftDates.size() == 0 || data.approvedShiftDates[0] is string))) &&
       data.updatedAt is timestamp;
     }
 

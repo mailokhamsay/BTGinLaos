@@ -545,12 +545,18 @@ export default function App() {
               phoneDigits(dir.phone) === viewerDigits,
           );
         });
-        if (n.action === 'lead_post_project_verify_reminder') {
+        if (
+          n.action === 'lead_post_project_verify_reminder' ||
+          n.action === 'lead_daily_confirm_reminder'
+        ) {
           return isAssigned;
         }
         return isAssigned || isDirect;
       }
-      if (n.action === 'lead_post_project_verify_reminder') {
+      if (
+        n.action === 'lead_post_project_verify_reminder' ||
+        n.action === 'lead_daily_confirm_reminder'
+      ) {
         return false;
       }
       return isDirect;
@@ -939,6 +945,27 @@ export default function App() {
     refreshNotifications();
   };
 
+  const handleLeaderVerifyCertificate = async (payload: {
+    fullName: string;
+    leaderVerified: boolean;
+    note?: string;
+    periodLabel?: string;
+    certificateType?: CertificateType;
+  }) => {
+    const res = await apiService.leadVerifyCertificateRecord(payload);
+    setCertificateRecords(res.certificateRecords);
+    refreshNotifications();
+  };
+
+  const handleRequestEarlyCertificate = async (payload?: {
+    note?: string;
+    periodLabel?: string;
+  }) => {
+    const res = await apiService.requestEarlyCertificate(payload);
+    setCertificateRecords(res.certificateRecords);
+    refreshNotifications();
+  };
+
   const handleAuthSuccess = (user: VolunteerUser) => {
     setCurrentUser(user);
     fetchSchedule();
@@ -1096,6 +1123,8 @@ export default function App() {
       switch (n.action) {
         case 'certificate_verified':
         case 'certificate_revoked':
+        case 'certificate_leader_verified':
+        case 'certificate_early_requested':
           if (isLeadViewer && !aboutSelf) {
             return lang === 'lo'
               ? 'ໄປທີ່ໜ້າກວດສອບ & ອະນຸມັດໃບຢັ້ງຢືນ'
@@ -1109,6 +1138,7 @@ export default function App() {
             ? 'ໄປທີ່ໜ້າອະນຸມັດໃບຢັ້ງຢືນ (Admin)'
             : 'Open Certificate Approval Roster';
         case 'completion_confirmed':
+        case 'lead_daily_confirm_reminder':
         case 'lead_post_project_verify_reminder':
           return isLeadViewer
             ? lang === 'lo'
@@ -1193,6 +1223,8 @@ export default function App() {
       switch (n.action) {
         case 'certificate_verified':
         case 'certificate_revoked':
+        case 'certificate_leader_verified':
+        case 'certificate_early_requested':
           if (isLeadViewer && !aboutSelf) {
             handleOpenAccountSection('certificates', {
               volunteerName: n.volunteerName,
@@ -1209,6 +1241,7 @@ export default function App() {
           return;
 
         case 'completion_confirmed':
+        case 'lead_daily_confirm_reminder':
         case 'lead_post_project_verify_reminder':
           if (isLeadViewer) {
             handleOpenAccountSection('completion-verify', {
@@ -1316,14 +1349,13 @@ export default function App() {
       effectiveUser?.preferredRole === 'Volunteer Lead';
     const windowText =
       projectNotifWindow.lastScheduleDate &&
-      projectNotifWindow.verifyStartDate &&
-      projectNotifWindow.verifyEndDate
+      projectNotifWindow.verifyStartDate
         ? lang === 'lo'
-          ? `ຫຼັງມື້ສຸດທ້າຍ (${formatDateWithYear(projectNotifWindow.lastScheduleDate, lang)}): ${formatDateWithYear(projectNotifWindow.verifyStartDate, lang)} – ${formatDateWithYear(projectNotifWindow.verifyEndDate, lang)}`
-          : `After last day (${formatDateWithYear(projectNotifWindow.lastScheduleDate, lang)}): ${formatDateWithYear(projectNotifWindow.verifyStartDate, lang)} – ${formatDateWithYear(projectNotifWindow.verifyEndDate, lang)}`
+          ? `ເປີດກວດສອບ 1 ອາທິດຫຼັງມື້ສຸດທ້າຍ (${formatDateWithYear(projectNotifWindow.lastScheduleDate, lang)}): ເລີ່ມ ${formatDateWithYear(projectNotifWindow.verifyStartDate, lang)}`
+          : `Opens 1 week after last day (${formatDateWithYear(projectNotifWindow.lastScheduleDate, lang)}): ${formatDateWithYear(projectNotifWindow.verifyStartDate, lang)}`
         : lang === 'lo'
-          ? '3–5 ມື້ຫຼັງມື້ສຸດທ້າຍຂອງຕາຕະລາງ'
-          : '3–5 days after last scheduled day';
+          ? '1 ອາທິດຫຼັງມື້ສຸດທ້າຍຂອງຕາຕະລາງ (ຫຼື ຂໍລ່ວງໜ້າເມື່ອບໍ່ມີຮອບເຫຼືອ)'
+          : '1 week after last scheduled day (or Early Request if 0 shifts left)';
 
     return (
       <div className="border-b border-orange-100 bg-orange-50/70 px-4 py-2.5 text-[11px] text-slate-700 space-y-1.5">
@@ -1334,33 +1366,35 @@ export default function App() {
               : 'Auto-Notifications Active (Laos Time)'}
           </span>
           <span className="rounded bg-[#FB5A0A]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#FB5A0A]">
-            22:00 · 3–5d
+            {lang === 'lo' ? '22:00 · 1 ອາທິດ' : '22:00 · 1w Post-Project'}
           </span>
         </div>
         <button
           type="button"
           onClick={() => {
             setNotifMenuOpen(false);
-            handleOpenAccountSection('my-shifts');
+            handleOpenAccountSection(
+              isLeadViewer ? 'completion-verify' : 'my-shifts',
+            );
           }}
           className="w-full text-left rounded-md px-1.5 py-1 -mx-1.5 hover:bg-orange-100/80 transition-colors leading-snug flex items-start justify-between gap-2"
         >
           <span>
             <span className="font-semibold text-[#111111]">22:00:</span>{' '}
             {lang === 'lo'
-              ? 'ເຕືອນອາສາທີ່ເຂົ້າຮອບໃນມື້ນັ້ນໃຫ້ກົດ "ສຳເລັດ"'
-              : 'Remind joined volunteers on shift day to click Completed'}
+              ? 'ແຈ້ງອາສາທີ່ຍັງບໍ່ໄດ້ກົດ "ສຳເລັດ", ພ້ອມແຈ້ງຜູ້ນຳອາສາ ແລະ Admin ເພື່ອຕິດຕາມ/ຢືນຢັນດ້ວຍຕົນເອງ'
+              : 'Notify unconfirmed volunteers + Shift Leader & Admin for daily follow-up or manual confirm'}
           </span>
           <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[#FB5A0A] mt-0.5" />
         </button>
         <div className="leading-snug space-y-1">
           <p>
             <span className="font-semibold text-[#111111]">
-              {lang === 'lo' ? '3–5 ມື້ຫຼັງຈົບ:' : '3–5d Post-Project:'}
+              {lang === 'lo' ? '1 ອາທິດຫຼັງຈົບ / ຂໍລ່ວງໜ້າ:' : '1w Post-Project / Early Request:'}
             </span>{' '}
             {lang === 'lo'
-              ? 'ເຕືອນຜູ້ນຳອາສາກວດສອບ (ສຳເລັດ/ບໍ່ມາ) → Admin ອະນຸມັດ'
-              : 'Lead verifies Completed / Not Show Up → Admin approves'}
+              ? 'ຜູ້ນຳອາສາກວດສອບ (ຫຼື Admin ຖ້າບໍ່ມີຜູ້ນຳ) → Admin ອະນຸມັດສຸດທ້າຍ'
+              : 'Leader verifies record (or Admin if no Leader) → Admin final approval'}
             <span className="block text-[10px] text-slate-500 font-mono-tabular">
               {windowText}
             </span>
@@ -2160,9 +2194,6 @@ export default function App() {
                 onToggleFollowShift={handleToggleFollowShift}
                 focusedShift={focusedScheduleShift}
                 onClearFocusedShift={() => setFocusedScheduleShift(null)}
-                notifications={visibleNotifications}
-                unreadNotificationCount={visibleUnreadCount}
-                onMarkNotificationsRead={handleMarkNotificationsRead}
                 onJoinShift={handleJoinShift}
                 onLeaveShift={handleLeaveShift}
                 onUpdateStatus={handleUpdateStatus}
@@ -2218,6 +2249,7 @@ export default function App() {
                 shifts={shifts}
                 directoryLeaders={directory?.leaders}
                 certificateRecords={certificateRecords}
+                notifications={notifications}
                 appsScriptUrl={config.webAppUrl || undefined}
                 onAuthSuccess={handleAuthSuccess}
                 onSignOut={handleSignOut}
@@ -2237,6 +2269,8 @@ export default function App() {
                   refreshNotifications();
                 }}
                 onVerifyCertificate={handleVerifyCertificate}
+                onLeaderVerifyCertificate={handleLeaderVerifyCertificate}
+                onRequestEarlyCertificate={handleRequestEarlyCertificate}
                 onDirectoryUpdated={setDirectory}
                 onNavigateSchedule={() => setActiveTab('schedule')}
                 onOpenShiftInSchedule={handleOpenShiftInSchedule}
