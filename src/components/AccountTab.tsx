@@ -20,6 +20,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  AccountFocusSection,
+  AccountFocusTarget,
   CertificateType,
   CertificateVerificationRecord,
   LeaderContact,
@@ -135,6 +137,7 @@ interface AccountTabProps {
   onNavigateSchedule: () => void;
   onOpenShiftInSchedule?: (shift: ShiftSlot) => void;
   onOpenSettings?: (editProfile?: boolean) => void;
+  focusTarget?: AccountFocusTarget | null;
   onDirtyChange?: (sourceKey: string, isDirty: boolean) => void;
   onPushUndo?: (label: string, undo: () => Promise<void>) => void;
   onRestoreShiftsState?: (restored: ShiftSlot[]) => void;
@@ -161,6 +164,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   onNavigateSchedule,
   onOpenShiftInSchedule,
   onOpenSettings,
+  focusTarget,
   onDirtyChange,
   onPushUndo,
   onRestoreShiftsState,
@@ -231,6 +235,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
   // Certificates & Online Volunteer Quick-Add state
   const profileSectionRef = useRef<HTMLElement | null>(null);
+  const [highlightedSection, setHighlightedSection] =
+    useState<AccountFocusSection | null>(null);
+  const [highlightedShiftId, setHighlightedShiftId] = useState<string | null>(
+    null,
+  );
   const [certSearch, setCertSearch] = useState('');
   const [selectedCertificate, setSelectedCertificate] =
     useState<VolunteerCertificateSummary | null>(null);
@@ -318,6 +327,91 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       onDirtyChange?.('account-edit-shift', false);
     };
   }, [onDirtyChange]);
+
+  // Deep-link from notifications directly to target Account section / certificate / shift
+  useEffect(() => {
+    if (!focusTarget || !currentUser) return;
+
+    const cleanName = (focusTarget.volunteerName || '').trim();
+    const isSpecificVolunteerName =
+      cleanName.length >= 2 &&
+      !['all volunteers', 'admin', 'volunteer lead', 'volunteer leads', 'system'].includes(
+        cleanName.toLowerCase(),
+      );
+
+    if (focusTarget.section === 'certificates') {
+      setCertYearFilter('all');
+      if (isSpecificVolunteerName) {
+        setCertSearch(cleanName);
+      } else {
+        setCertSearch('');
+      }
+    } else if (focusTarget.section === 'my-shifts') {
+      setMyYearFilter('all');
+      setMyCycleFilter('all');
+    }
+
+    const sectionIdMap: Record<AccountFocusSection, string> = {
+      'my-certificate': 'account-my-certificate-section',
+      'my-shifts': 'account-my-shifts-section',
+      'completion-verify': 'account-completion-verify-section',
+      'cancel-requests': 'account-cancel-requests-section',
+      'pending-approvals': 'account-pending-approvals-section',
+      certificates: 'account-certificates-section',
+      profile: 'volunteer-profile-section',
+    };
+
+    const scrollTimer = window.setTimeout(() => {
+      let resolvedSection: AccountFocusSection = focusTarget.section;
+      let targetEl: HTMLElement | null = null;
+
+      if (focusTarget.section === 'my-shifts' && focusTarget.shiftId) {
+        targetEl = document.querySelector<HTMLElement>(
+          `[data-my-shift-id="${CSS.escape(focusTarget.shiftId)}"]`,
+        );
+      }
+
+      if (!targetEl) {
+        targetEl = document.getElementById(sectionIdMap[focusTarget.section]);
+      }
+
+      // If a pending queue section is empty/hidden, fall back smoothly to the Certificate & Completion Roster
+      if (
+        !targetEl &&
+        (focusTarget.section === 'completion-verify' ||
+          focusTarget.section === 'cancel-requests' ||
+          focusTarget.section === 'pending-approvals')
+      ) {
+        const certFallback = document.getElementById(
+          'account-certificates-section',
+        );
+        if (certFallback) {
+          resolvedSection = 'certificates';
+          if (isSpecificVolunteerName) {
+            setCertYearFilter('all');
+            setCertSearch(cleanName);
+          }
+          targetEl = certFallback;
+        }
+      }
+
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightedSection(resolvedSection);
+        setHighlightedShiftId(focusTarget.shiftId || null);
+      }
+    }, 90);
+
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedSection(null);
+      setHighlightedShiftId(null);
+    }, 3600);
+
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [focusTarget, currentUser]);
 
   const myShifts = useMemo(() => {
     if (!currentUser) return [];
@@ -1739,10 +1833,15 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           Boolean(myCertificateSummary.verified);
         return (
           <section
-            className={`rounded-2xl border p-6 transition-colors ${
+            id="account-my-certificate-section"
+            className={`rounded-2xl border p-6 transition-all scroll-mt-28 ${
               hasCompletedShift
                 ? 'bg-[#FB5A0A] border-[#E04D05] text-white shadow-sm'
                 : 'bg-white border-slate-200 text-[#111111]'
+            } ${
+              highlightedSection === 'my-certificate'
+                ? 'ring-4 ring-[#FB5A0A]/40 ring-offset-2'
+                : ''
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-4">
@@ -1861,7 +1960,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       })()}
 
       {/* My Upcoming & Past Shifts with Multi-Year & Cycle Filter */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-6">
+      <section
+        id="account-my-shifts-section"
+        className={`rounded-2xl bg-white border border-slate-200 p-6 scroll-mt-28 transition-all ${
+          highlightedSection === 'my-shifts' && !highlightedShiftId
+            ? 'ring-2 ring-[#FB5A0A] ring-offset-2'
+            : ''
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-[#111111]">
@@ -1974,7 +2080,12 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               return (
                 <div
                   key={shift.id}
-                  className="flex flex-wrap items-center justify-between gap-4 p-4"
+                  data-my-shift-id={shift.id}
+                  className={`flex flex-wrap items-center justify-between gap-4 p-4 transition-colors ${
+                    highlightedShiftId === shift.id
+                      ? 'bg-[#FB5A0A]/10 ring-2 ring-inset ring-[#FB5A0A]'
+                      : ''
+                  }`}
                 >
                   <div>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -2700,7 +2811,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
       {/* Volunteer Leader Shift Completion Verification Queue */}
       {isLead && pendingCompletionVerifications.length > 0 && (
-        <section className="rounded-2xl bg-sky-50/70 border-2 border-sky-300 p-6 space-y-3">
+        <section
+          id="account-completion-verify-section"
+          className={`rounded-2xl bg-sky-50/70 border-2 border-sky-300 p-6 space-y-3 scroll-mt-28 transition-all ${
+            highlightedSection === 'completion-verify'
+              ? 'ring-4 ring-[#FB5A0A]/40 ring-offset-2'
+              : ''
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
@@ -2807,7 +2925,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
       {/* Pending Cancellation Verification Queue (< 1 Week) */}
       {isLead && pendingCancelRequests.length > 0 && (
-        <section className="rounded-2xl bg-rose-50/60 border-2 border-rose-300 p-6 space-y-3">
+        <section
+          id="account-cancel-requests-section"
+          className={`rounded-2xl bg-rose-50/60 border-2 border-rose-300 p-6 space-y-3 scroll-mt-28 transition-all ${
+            highlightedSection === 'cancel-requests'
+              ? 'ring-4 ring-[#FB5A0A]/40 ring-offset-2'
+              : ''
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
@@ -2909,7 +3034,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       {/* Admin Approval Queue: 6th+ Volunteers */}
       {currentUser.preferredRole === 'Admin' &&
         pendingShiftApprovals.length > 0 && (
-          <section className="rounded-2xl bg-amber-50/70 border-2 border-amber-300 p-6 space-y-3">
+          <section
+            id="account-pending-approvals-section"
+            className={`rounded-2xl bg-amber-50/70 border-2 border-amber-300 p-6 space-y-3 scroll-mt-28 transition-all ${
+              highlightedSection === 'pending-approvals'
+                ? 'ring-4 ring-[#FB5A0A]/40 ring-offset-2'
+                : ''
+            }`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
@@ -2990,7 +3122,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
       {/* Volunteer Completion Roster & Admin Online Volunteer Quick-Add (Admin: all users · Volunteer Lead: users on shifts they lead) */}
       {isLead && (
-      <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-5">
+      <section
+        id="account-certificates-section"
+        className={`rounded-2xl bg-white border border-slate-200 p-6 space-y-5 scroll-mt-28 transition-all ${
+          highlightedSection === 'certificates'
+            ? 'ring-4 ring-[#FB5A0A]/40 ring-offset-2 border-[#FB5A0A]'
+            : ''
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">

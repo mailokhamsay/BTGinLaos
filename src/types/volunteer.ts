@@ -263,3 +263,19 @@ export interface ShiftNotification {
   readByUserIds: string[];
   createdAt: string;
 }
+
+export type AccountFocusSection =
+  | 'my-certificate'
+  | 'my-shifts'
+  | 'completion-verify'
+  | 'cancel-requests'
+  | 'pending-approvals'
+  | 'certificates'
+  | 'profile';
+
+export interface AccountFocusTarget {
+  section: AccountFocusSection;
+  shiftId?: string;
+  volunteerName?: string;
+  ts: number;
+}

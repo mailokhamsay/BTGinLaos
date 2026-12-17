@@ -5,6 +5,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpRight,
   Bell,
   BookOpen,
   CalendarDays,
@@ -19,6 +20,8 @@ import {
 } from 'lucide-react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
+  AccountFocusSection,
+  AccountFocusTarget,
   AppsScriptConfig,
   CertificateType,
   CertificateVerificationRecord,
@@ -100,6 +103,8 @@ export default function App() {
     date: string;
     category: ShiftSlot['category'];
   } | null>(null);
+  const [accountFocusTarget, setAccountFocusTarget] =
+    useState<AccountFocusTarget | null>(null);
 
   const handleOpenShiftInSchedule = useCallback((shift: ShiftSlot) => {
     setFocusedScheduleShift({
@@ -109,6 +114,22 @@ export default function App() {
     });
     setActiveTab('schedule');
   }, []);
+
+  const handleOpenAccountSection = useCallback(
+    (
+      section: AccountFocusSection,
+      options?: { shiftId?: string; volunteerName?: string },
+    ) => {
+      setAccountFocusTarget({
+        section,
+        shiftId: options?.shiftId,
+        volunteerName: options?.volunteerName,
+        ts: Date.now(),
+      });
+      setActiveTab('account');
+    },
+    [],
+  );
 
   // Unsaved-changes guard across forms & modals
   const [dirtySources, setDirtySources] = useState<Record<string, boolean>>({});
@@ -867,7 +888,247 @@ export default function App() {
     return '22:00 shift reminders, same-shift teammate cancels/updates & approvals';
   };
 
+  const isNotificationAboutSelf = useCallback(
+    (n: ShiftNotification): boolean => {
+      if (!currentUser) return false;
+      const myName = currentUser.fullName.trim().toLowerCase();
+      const notifName = (n.volunteerName || '').trim().toLowerCase();
+      if (myName && notifName && myName === notifName) return true;
+      const myDigits = currentUser.phone.replace(/\D/g, '');
+      const notifDigits = (n.volunteerPhone || '').replace(/\D/g, '');
+      return myDigits.length >= 7 && notifDigits === myDigits;
+    },
+    [currentUser],
+  );
+
+  const getNotificationLinkLabel = useCallback(
+    (n: ShiftNotification): string => {
+      const isLeadViewer =
+        currentUser?.preferredRole === 'Admin' ||
+        currentUser?.preferredRole === 'Volunteer Lead';
+      const aboutSelf = isNotificationAboutSelf(n);
+
+      switch (n.action) {
+        case 'certificate_verified':
+        case 'certificate_revoked':
+          if (isLeadViewer && !aboutSelf) {
+            return lang === 'lo'
+              ? 'ໄປທີ່ໜ້າກວດສອບ & ອະນຸມັດໃບຢັ້ງຢືນ'
+              : 'Open Certificate Verification & Approval';
+          }
+          return lang === 'lo'
+            ? 'ໄປທີ່ໃບຢັ້ງຢືນຂອບໃຈຂອງຂ້ອຍ'
+            : 'Open My Thank You Certificate';
+        case 'admin_post_project_approve_reminder':
+          return lang === 'lo'
+            ? 'ໄປທີ່ໜ້າອະນຸມັດໃບຢັ້ງຢືນ (Admin)'
+            : 'Open Certificate Approval Roster';
+        case 'completion_confirmed':
+        case 'lead_post_project_verify_reminder':
+          return isLeadViewer
+            ? lang === 'lo'
+              ? 'ໄປທີ່ໜ້າກວດສອບຜົນສຳເລັດຮອບ'
+              : 'Open Completion Verification Queue'
+            : lang === 'lo'
+              ? 'ໄປທີ່ຮອບອາສາຂອງຂ້ອຍ'
+              : 'Open My Shifts';
+        case 'completion_verified':
+        case 'completion_declined':
+          if (isLeadViewer && !aboutSelf) {
+            return lang === 'lo'
+              ? 'ໄປທີ່ລາຍຊື່ກວດສອບ & ໃບຢັ້ງຢືນ'
+              : 'Open Verification & Certificate Roster';
+          }
+          return lang === 'lo'
+            ? 'ໄປທີ່ຮອບອາສາ & ໃບຢັ້ງຢືນຂອງຂ້ອຍ'
+            : 'Open My Shifts & Certificate';
+        case 'daily_completion_reminder':
+          return lang === 'lo'
+            ? 'ໄປກົດ "ສຳເລັດ" ໃນຮອບອາສາຂອງຂ້ອຍ'
+            : 'Open My Shifts to Click Completed';
+        case 'cancel_requested':
+          return isLeadViewer
+            ? lang === 'lo'
+              ? 'ໄປທີ່ຄຳຂໍຍົກເລີກລໍຖ້າອະນຸມັດ'
+              : 'Open Cancel Verification Queue'
+            : lang === 'lo'
+              ? 'ໄປທີ່ຮອບອາສາຂອງຂ້ອຍ'
+              : 'Open My Shifts';
+        case 'cancel_approved':
+        case 'cancel_declined':
+        case 'admin_approved':
+        case 'admin_declined':
+          return aboutSelf
+            ? lang === 'lo'
+              ? 'ໄປທີ່ຮອບອາສາຂອງຂ້ອຍ'
+              : 'Open My Shifts'
+            : lang === 'lo'
+              ? 'ໄປທີ່ຮອບໃນຕາຕະລາງ'
+              : 'Open Shift in Schedule';
+        case 'admin_security_alert':
+          return lang === 'lo'
+            ? 'ໄປທີ່ໂປຣໄຟລ໌ຜູ້ດູແລລະບົບ'
+            : 'Open Admin Profile';
+        case 'joined':
+          if (n.pendingAdminApproval && currentUser?.preferredRole === 'Admin') {
+            return lang === 'lo'
+              ? 'ໄປທີ່ຄິວອະນຸມັດອາສາຄົນທີ 6+'
+              : 'Open Admin Approval Queue';
+          }
+          return lang === 'lo'
+            ? 'ໄປທີ່ຮອບໃນຕາຕະລາງ'
+            : 'Open Shift in Schedule';
+        default:
+          return n.targetTab === 'account'
+            ? lang === 'lo'
+              ? 'ໄປທີ່ບັນຊີຂອງຂ້ອຍ'
+              : 'Open My Account'
+            : lang === 'lo'
+              ? 'ໄປທີ່ຮອບໃນຕາຕະລາງ'
+              : 'Open Shift in Schedule';
+      }
+    },
+    [currentUser, isNotificationAboutSelf, lang],
+  );
+
+  const handleNotificationClick = useCallback(
+    (n: ShiftNotification) => {
+      handleMarkNotificationsRead(n.id);
+      setNotifMenuOpen(false);
+
+      const isLeadViewer =
+        currentUser?.preferredRole === 'Admin' ||
+        currentUser?.preferredRole === 'Volunteer Lead';
+      const aboutSelf = isNotificationAboutSelf(n);
+      const matchedShift =
+        n.shiftId && n.shiftId !== 'certificate' && n.shiftId !== 'system'
+          ? shifts.find((s) => s.id === n.shiftId)
+          : undefined;
+
+      switch (n.action) {
+        case 'certificate_verified':
+        case 'certificate_revoked':
+          if (isLeadViewer && !aboutSelf) {
+            handleOpenAccountSection('certificates', {
+              volunteerName: n.volunteerName,
+            });
+          } else {
+            handleOpenAccountSection('my-certificate');
+          }
+          return;
+
+        case 'admin_post_project_approve_reminder':
+          handleOpenAccountSection(
+            isLeadViewer ? 'certificates' : 'my-certificate',
+          );
+          return;
+
+        case 'completion_confirmed':
+        case 'lead_post_project_verify_reminder':
+          if (isLeadViewer) {
+            handleOpenAccountSection('completion-verify', {
+              shiftId: matchedShift?.id,
+              volunteerName: n.volunteerName,
+            });
+          } else {
+            handleOpenAccountSection('my-shifts', {
+              shiftId: matchedShift?.id,
+            });
+          }
+          return;
+
+        case 'completion_verified':
+        case 'completion_declined':
+          if (isLeadViewer && !aboutSelf) {
+            handleOpenAccountSection('certificates', {
+              volunteerName: n.volunteerName,
+            });
+          } else {
+            handleOpenAccountSection('my-shifts', {
+              shiftId: matchedShift?.id,
+            });
+          }
+          return;
+
+        case 'daily_completion_reminder':
+          handleOpenAccountSection('my-shifts', {
+            shiftId: matchedShift?.id,
+          });
+          return;
+
+        case 'cancel_requested':
+          if (isLeadViewer) {
+            handleOpenAccountSection('cancel-requests', {
+              shiftId: matchedShift?.id,
+              volunteerName: n.volunteerName,
+            });
+          } else {
+            handleOpenAccountSection('my-shifts', {
+              shiftId: matchedShift?.id,
+            });
+          }
+          return;
+
+        case 'cancel_approved':
+        case 'cancel_declined':
+        case 'admin_approved':
+        case 'admin_declined':
+          if (aboutSelf) {
+            handleOpenAccountSection('my-shifts', {
+              shiftId: matchedShift?.id,
+            });
+          } else if (matchedShift) {
+            handleOpenShiftInSchedule(matchedShift);
+          } else {
+            setActiveTab(n.targetTab || 'account');
+          }
+          return;
+
+        case 'admin_security_alert':
+          handleOpenAccountSection('profile');
+          return;
+
+        case 'joined':
+          if (n.pendingAdminApproval && currentUser?.preferredRole === 'Admin') {
+            handleOpenAccountSection('pending-approvals', {
+              shiftId: matchedShift?.id,
+              volunteerName: n.volunteerName,
+            });
+            return;
+          }
+          if (matchedShift) {
+            handleOpenShiftInSchedule(matchedShift);
+            return;
+          }
+          setActiveTab('schedule');
+          return;
+
+        default:
+          if (matchedShift) {
+            handleOpenShiftInSchedule(matchedShift);
+            return;
+          }
+          if (n.targetTab === 'account') {
+            handleOpenAccountSection('my-shifts');
+            return;
+          }
+          setActiveTab(n.targetTab || 'schedule');
+      }
+    },
+    [
+      currentUser,
+      handleMarkNotificationsRead,
+      handleOpenAccountSection,
+      handleOpenShiftInSchedule,
+      isNotificationAboutSelf,
+      shifts,
+    ],
+  );
+
   const renderAutoScheduleStrip = () => {
+    const isLeadViewer =
+      currentUser?.preferredRole === 'Admin' ||
+      currentUser?.preferredRole === 'Volunteer Lead';
     const windowText =
       projectNotifWindow.lastScheduleDate &&
       projectNotifWindow.verifyStartDate &&
@@ -880,7 +1141,7 @@ export default function App() {
           : '3–5 days after last scheduled day';
 
     return (
-      <div className="border-b border-orange-100 bg-orange-50/70 px-4 py-2.5 text-[11px] text-slate-700 space-y-1">
+      <div className="border-b border-orange-100 bg-orange-50/70 px-4 py-2.5 text-[11px] text-slate-700 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <span className="font-bold text-[#111111]">
             {lang === 'lo'
@@ -891,23 +1152,79 @@ export default function App() {
             22:00 · 3–5d
           </span>
         </div>
-        <p className="leading-snug">
-          <span className="font-semibold text-[#111111]">22:00:</span>{' '}
-          {lang === 'lo'
-            ? 'ເຕືອນອາສາທີ່ເຂົ້າຮອບໃນມື້ນັ້ນໃຫ້ກົດ "ສຳເລັດ"'
-            : 'Remind joined volunteers on shift day to click Completed'}
-        </p>
-        <p className="leading-snug">
-          <span className="font-semibold text-[#111111]">
-            {lang === 'lo' ? '3–5 ມື້ຫຼັງຈົບ:' : '3–5d Post-Project:'}
-          </span>{' '}
-          {lang === 'lo'
-            ? 'ເຕືອນຜູ້ນຳອາສາກວດສອບ (ສຳເລັດ/ບໍ່ມາ) → Admin ອະນຸມັດ'
-            : 'Lead verifies Completed / Not Show Up → Admin approves'}
-          <span className="block text-[10px] text-slate-500 font-mono-tabular">
-            {windowText}
+        <button
+          type="button"
+          onClick={() => {
+            setNotifMenuOpen(false);
+            handleOpenAccountSection('my-shifts');
+          }}
+          className="w-full text-left rounded-md px-1.5 py-1 -mx-1.5 hover:bg-orange-100/80 transition-colors leading-snug flex items-start justify-between gap-2"
+        >
+          <span>
+            <span className="font-semibold text-[#111111]">22:00:</span>{' '}
+            {lang === 'lo'
+              ? 'ເຕືອນອາສາທີ່ເຂົ້າຮອບໃນມື້ນັ້ນໃຫ້ກົດ "ສຳເລັດ"'
+              : 'Remind joined volunteers on shift day to click Completed'}
           </span>
-        </p>
+          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[#FB5A0A] mt-0.5" />
+        </button>
+        <div className="leading-snug space-y-1">
+          <p>
+            <span className="font-semibold text-[#111111]">
+              {lang === 'lo' ? '3–5 ມື້ຫຼັງຈົບ:' : '3–5d Post-Project:'}
+            </span>{' '}
+            {lang === 'lo'
+              ? 'ເຕືອນຜູ້ນຳອາສາກວດສອບ (ສຳເລັດ/ບໍ່ມາ) → Admin ອະນຸມັດ'
+              : 'Lead verifies Completed / Not Show Up → Admin approves'}
+            <span className="block text-[10px] text-slate-500 font-mono-tabular">
+              {windowText}
+            </span>
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {isLeadViewer ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotifMenuOpen(false);
+                    handleOpenAccountSection('completion-verify');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-orange-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-[#111111] hover:border-[#FB5A0A] hover:text-[#FB5A0A] transition-colors"
+                >
+                  {lang === 'lo' ? 'ກວດສອບຮອບ' : 'Verify Shifts'}
+                  <ArrowUpRight className="h-3 w-3 text-[#FB5A0A]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotifMenuOpen(false);
+                    handleOpenAccountSection('certificates');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#FB5A0A] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#E04D05] transition-colors"
+                >
+                  {lang === 'lo'
+                    ? 'ກວດສອບ / ອະນຸມັດໃບຢັ້ງຢືນ'
+                    : 'Verify / Approve Certificates'}
+                  <ArrowUpRight className="h-3 w-3" />
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setNotifMenuOpen(false);
+                  handleOpenAccountSection('my-certificate');
+                }}
+                className="inline-flex items-center gap-1 rounded-md bg-[#FB5A0A] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#E04D05] transition-colors"
+              >
+                {lang === 'lo'
+                  ? 'ເບິ່ງໃບຢັ້ງຢືນຂອງຂ້ອຍ'
+                  : 'Open My Certificate'}
+                <ArrowUpRight className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        </div>
         <p className="leading-snug text-[10px] text-slate-600">
           {lang === 'lo'
             ? '• ແຈ້ງເຕືອນທັນທີທຸກການປ່ຽນແປງ ລວມທັງເມື່ອໝູ່ຮ່ວມຮອບຍົກເລີກ ຫຼື ແກ້ໄຂ.'
@@ -1024,16 +1341,13 @@ export default function App() {
                             notifications.slice(0, 25).map((n) => {
                               const isUnread = !n.readByUserIds.includes(currentUser.id);
                               const badge = getNotificationBadgeMeta(n, lang);
+                              const linkLabel = getNotificationLinkLabel(n);
                               return (
                                 <button
                                   key={n.id}
                                   type="button"
-                                  onClick={() => {
-                                    handleMarkNotificationsRead(n.id);
-                                    setNotifMenuOpen(false);
-                                    setActiveTab(n.targetTab || 'schedule');
-                                  }}
-                                  className={`w-full text-left px-4 py-3 transition-colors hover:bg-[#FCFCFA] ${
+                                  onClick={() => handleNotificationClick(n)}
+                                  className={`group w-full text-left px-4 py-3 transition-colors hover:bg-[#FCFCFA] ${
                                     isUnread ? 'bg-[#FB5A0A]/5' : 'bg-white'
                                   }`}
                                 >
@@ -1084,6 +1398,10 @@ export default function App() {
                                       .join(', ') ||
                                       (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}
                                   </p>
+                                  <span className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-semibold text-[#FB5A0A] group-hover:underline">
+                                    {linkLabel}
+                                    <ArrowUpRight className="h-3 w-3 shrink-0" />
+                                  </span>
                                 </button>
                               );
                             })
@@ -1221,16 +1539,13 @@ export default function App() {
                         notifications.slice(0, 20).map((n) => {
                           const isUnread = !n.readByUserIds.includes(currentUser.id);
                           const badge = getNotificationBadgeMeta(n, lang);
+                          const linkLabel = getNotificationLinkLabel(n);
                           return (
                             <button
                               key={n.id}
                               type="button"
-                              onClick={() => {
-                                handleMarkNotificationsRead(n.id);
-                                setNotifMenuOpen(false);
-                                setActiveTab(n.targetTab || 'schedule');
-                              }}
-                              className={`w-full text-left px-4 py-3 ${
+                              onClick={() => handleNotificationClick(n)}
+                              className={`group w-full text-left px-4 py-3 ${
                                 isUnread ? 'bg-[#FB5A0A]/5' : 'bg-white'
                               }`}
                             >
@@ -1272,6 +1587,10 @@ export default function App() {
                                   .join(', ') ||
                                   (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}
                               </p>
+                              <span className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-semibold text-[#FB5A0A] group-hover:underline">
+                                {linkLabel}
+                                <ArrowUpRight className="h-3 w-3 shrink-0" />
+                              </span>
                             </button>
                           );
                         })
@@ -1482,6 +1801,7 @@ export default function App() {
                   setSettingsEditProfile(Boolean(editProfile));
                   setSettingsOpen(true);
                 }}
+                focusTarget={accountFocusTarget}
                 onDirtyChange={handleDirtyChange}
                 onPushUndo={pushUndoAction}
                 onRestoreShiftsState={(restored) => {
