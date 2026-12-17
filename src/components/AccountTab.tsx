@@ -193,6 +193,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [editingGrantId, setEditingGrantId] = useState<string | null>(null);
   const [leadGrantName, setLeadGrantName] = useState('');
   const [leadGrantPhone, setLeadGrantPhone] = useState('');
+  const [leadGrantLang, setLeadGrantLang] = useState<SpokenLanguages>('LA+EN');
   const [leadGrantCode, setLeadGrantCode] = useState('');
   const [revokeGrantTarget, setRevokeGrantTarget] =
     useState<VolunteerLeadGrant | null>(null);
@@ -858,10 +859,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
   const handleSaveLeadGrant = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedCode = leadGrantCode.trim();
+    const codeInvalid = editingGrantId
+      ? trimmedCode.length > 0 && trimmedCode.length < 4
+      : trimmedCode.length < 4;
     if (
       leadGrantName.trim().length < 2 ||
       leadGrantPhone.trim().length < 7 ||
-      leadGrantCode.trim().length < 4
+      codeInvalid
     ) {
       return;
     }
@@ -874,7 +879,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         grantId: editingGrantId || undefined,
         fullName: savedName,
         phone: leadGrantPhone.trim(),
-        accessCode: leadGrantCode.trim(),
+        languages: leadGrantLang,
+        accessCode: trimmedCode || undefined,
       });
       setLeadGrants(res.grants);
       if (res.directory) {
@@ -883,11 +889,12 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       setEditingGrantId(null);
       setLeadGrantName('');
       setLeadGrantPhone('');
+      setLeadGrantLang('LA+EN');
       setLeadGrantCode('');
       setSuccessMsg(
         isLo
-          ? `ບັນທຶກລະຫັດສ່ວນບຸກຄົນສຳລັບຜູ້ນຳອາສາ ${savedName} ແລະ ອັບເດດລາຍຊື່ຕິດຕໍ່ຜູ້ນຳອາສາແລ້ວ.`
-          : `Authorized Volunteer Leader code saved for ${savedName} and linked to Direct Contact to Volunteer Leaders.`,
+          ? `ບັນທຶກຂໍ້ມູນຜູ້ນຳອາສາ ${savedName} ແລະ ອັບເດດລາຍຊື່ຕິດຕໍ່ຜູ້ນຳອາສາແລ້ວ.`
+          : `Authorized Volunteer Leader saved for ${savedName} and synced to Direct Contact to Volunteer Leaders.`,
       );
     } catch (err) {
       setErrorMsg(
@@ -917,6 +924,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         setEditingGrantId(null);
         setLeadGrantName('');
         setLeadGrantPhone('');
+        setLeadGrantLang('LA+EN');
         setLeadGrantCode('');
       }
       setSuccessMsg(
@@ -2617,7 +2625,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
           <form
             onSubmit={handleSaveLeadGrant}
-            className="grid grid-cols-1 md:grid-cols-4 gap-2.5 items-end rounded-xl border border-orange-200 bg-orange-50/40 p-4"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end rounded-xl border border-orange-200 bg-orange-50/40 p-4"
           >
             <div>
               <label
@@ -2661,32 +2669,69 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             </div>
             <div>
               <label
+                htmlFor="lead-grant-languages"
+                className="block text-[11px] font-semibold text-[#111111] mb-1"
+              >
+                {isLo ? 'ພາສາ (LA / EN)' : 'Languages'}
+              </label>
+              <select
+                id="lead-grant-languages"
+                value={leadGrantLang}
+                onChange={(e) =>
+                  setLeadGrantLang(e.target.value as SpokenLanguages)
+                }
+                className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
+              >
+                <option value="LA+EN">
+                  {getSpokenLangLabel('LA+EN', lang)}
+                </option>
+                <option value="LA">{getSpokenLangLabel('LA', lang)}</option>
+                <option value="EN">{getSpokenLangLabel('EN', lang)}</option>
+              </select>
+            </div>
+            <div>
+              <label
                 htmlFor="lead-grant-code"
                 className="block text-[11px] font-semibold text-[#111111] mb-1"
               >
-                {isLo
-                  ? 'ລະຫັດສ່ວນບຸກຄົນ (ຢ່າງໜ້ອຍ 4 ຕົວ)'
-                  : 'Individual Access Code (min 4 chars)'}
+                {editingGrantId
+                  ? isLo
+                    ? 'ລະຫັດໃໝ່ (ທາງເລືອກ)'
+                    : 'Access Code (optional)'
+                  : isLo
+                    ? 'ລະຫັດສ່ວນບຸກຄົນ (ຢ່າງໜ້ອຍ 4 ຕົວ)'
+                    : 'Individual Access Code (min 4 chars)'}
               </label>
               <input
                 id="lead-grant-code"
                 type="text"
-                required
-                minLength={4}
+                required={!editingGrantId}
+                minLength={editingGrantId ? undefined : 4}
                 value={leadGrantCode}
                 onChange={(e) => setLeadGrantCode(e.target.value)}
-                placeholder={isLo ? 'ຕົວຢ່າງ: Mailo_007' : 'e.g. Mailo_007'}
+                placeholder={
+                  editingGrantId
+                    ? isLo
+                      ? 'ປ່ອຍວ່າງເພື່ອໃຊ້ລະຫັດເດີມ'
+                      : 'Leave blank to keep current'
+                    : isLo
+                      ? 'ຕົວຢ່າງ: Mailo_007'
+                      : 'e.g. Mailo_007'
+                }
                 className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#111111]"
               />
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-1">
               <button
                 type="submit"
                 disabled={
                   busy ||
                   leadGrantName.trim().length < 2 ||
                   leadGrantPhone.trim().length < 7 ||
-                  leadGrantCode.trim().length < 4
+                  (editingGrantId
+                    ? leadGrantCode.trim().length > 0 &&
+                      leadGrantCode.trim().length < 4
+                    : leadGrantCode.trim().length < 4)
                 }
                 className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#FB5A0A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#E04D05] disabled:opacity-50"
               >
@@ -2706,6 +2751,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                     setEditingGrantId(null);
                     setLeadGrantName('');
                     setLeadGrantPhone('');
+                    setLeadGrantLang('LA+EN');
                     setLeadGrantCode('');
                   }}
                   className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
@@ -2719,8 +2765,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           {leadGrants.length === 0 ? (
             <p className="text-xs text-slate-500">
               {isLo
-                ? 'ຍັງບໍ່ມີລາຍຊື່ຜູ້ນຳອາສາທີ່ໄດ້ຮັບອະນຸມັດ. ກະລຸນາເພີ່ມຊື່, ເບີໂທ ແລະ ລະຫັດສ່ວນບຸກຄົນດ້ານເທິງກ່ອນ.'
-                : 'No Volunteer Leaders authorized yet. Add their Full Name, Phone Number, and individual Access Code above before they register.'}
+                ? 'ຍັງບໍ່ມີລາຍຊື່ຜູ້ນຳອາສາທີ່ໄດ້ຮັບອະນຸມັດ. ກະລຸນາເພີ່ມຊື່, ເບີໂທ, ພາສາ ແລະ ລະຫັດສ່ວນບຸກຄົນດ້ານເທິງກ່ອນ.'
+                : 'No Volunteer Leaders authorized yet. Add their Full Name, Phone Number, Languages, and individual Access Code above before they register.'}
             </p>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-slate-200">
@@ -2732,6 +2778,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                     </th>
                     <th className="px-3 py-2">
                       {isLo ? 'ເບີໂທ' : 'Phone Number'}
+                    </th>
+                    <th className="px-3 py-2">
+                      {isLo ? 'ພາສາ' : 'Languages'}
                     </th>
                     <th className="px-3 py-2">
                       {isLo ? 'ສະຖານະ' : 'Status'}
@@ -2752,6 +2801,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       </td>
                       <td className="px-3 py-2 font-mono-tabular text-slate-700">
                         {grant.phone}
+                      </td>
+                      <td className="px-3 py-2 text-slate-700">
+                        {getSpokenLangLabel(grant.languages || 'LA+EN', lang)}
                       </td>
                       <td className="px-3 py-2">
                         {grant.registeredUserId ? (
@@ -2783,12 +2835,13 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                               setEditingGrantId(grant.id);
                               setLeadGrantName(grant.fullName);
                               setLeadGrantPhone(grant.phone);
+                              setLeadGrantLang(grant.languages || 'LA+EN');
                               setLeadGrantCode('');
                             }}
                             className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111111] hover:bg-slate-50"
                           >
                             <KeyRound className="h-3 w-3" />
-                            {isLo ? 'ປ່ຽນລະຫັດ' : 'Update Code'}
+                            {isLo ? 'ແກ້ໄຂ' : 'Edit'}
                           </button>
                           <button
                             type="button"

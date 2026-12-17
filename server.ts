@@ -9,7 +9,6 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
   buildInitialSchedule,
   HOSPITAL_CONTACT,
-  LEADER_DIRECTORY,
   normalizeLeaderName,
   WHATSAPP_GROUP_INVITE_URL,
 } from './src/data/initialSchedule.ts';
@@ -106,6 +105,7 @@ interface StoredVolunteerLeadGrant {
   id: string;
   fullName: string;
   phone: string;
+  languages?: SpokenLanguages;
   codeHash: string;
   createdBy: string;
   createdAt: string;
@@ -132,7 +132,7 @@ const usersById = new Map<string, StoredUser>();
 let scheduleStore: ShiftSlot[] = buildInitialSchedule();
 let guidelinesStore: GuidelineSection[] = structuredClone(GUIDELINE_SECTIONS);
 let directoryStore: SupportDirectoryState = {
-  leaders: structuredClone(LEADER_DIRECTORY),
+  leaders: [],
   hospitalContact: { ...HOSPITAL_CONTACT },
   whatsappInviteUrl: WHATSAPP_GROUP_INVITE_URL,
 };
@@ -329,12 +329,10 @@ function loadStoreFromDisk(): void {
             Boolean(g && g.id && g.fullName && g.phone && g.codeHash),
         );
       }
-      migratedLeadGrantsToDirectory = Boolean(parsed.migratedLeadGrantsToDirectory);
-      if (!migratedLeadGrantsToDirectory && volunteerLeadGrantsStore.length > 0) {
-        for (const g of volunteerLeadGrantsStore) {
-          syncLeadGrantToDirectory({ fullName: g.fullName, phone: g.phone });
-        }
-        migratedLeadGrantsToDirectory = true;
+      const leadersBefore = JSON.stringify(directoryStore.leaders || []);
+      rebuildDirectoryLeadersFromGrants();
+      migratedLeadGrantsToDirectory = true;
+      if (JSON.stringify(directoryStore.leaders || []) !== leadersBefore) {
         saveStoreToDisk();
       }
       if (typeof parsed.claimedLeadCodeHash === 'string' || parsed.claimedLeadCodeHash === null) {
@@ -855,6 +853,30 @@ function normalizeNameKey(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
+function normalizeSpokenLanguages(raw: unknown): SpokenLanguages {
+  return raw === 'LA' || raw === 'EN' || raw === 'LA+EN' ? raw : 'LA+EN';
+}
+
+function rebuildDirectoryLeadersFromGrants(): LeaderContact[] {
+  const nextLeaders: LeaderContact[] = volunteerLeadGrantsStore.map((grant) => {
+    const pKey = phoneLookupKey(grant.phone);
+    const matchedUser = usersByPhone.get(pKey);
+    const resolvedLang = normalizeSpokenLanguages(
+      grant.languages || matchedUser?.languages,
+    );
+    return {
+      name: grant.fullName,
+      nickname: matchedUser?.nickname?.trim() || undefined,
+      roleTitleEn: 'Volunteer Lead',
+      roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
+      phone: grant.phone,
+      languages: resolvedLang,
+    };
+  });
+  directoryStore.leaders = nextLeaders;
+  return nextLeaders;
+}
+
 function syncLeadGrantToDirectory(entry: {
   fullName: string;
   nickname?: string;
@@ -863,103 +885,35 @@ function syncLeadGrantToDirectory(entry: {
   previousFullName?: string;
   previousPhone?: string;
 }): boolean {
-  const cleanName = entry.fullName.trim().replace(/\s+/g, ' ').slice(0, 100);
   const cleanPhone = normalizePhone(entry.phone);
   const pKey = phoneLookupKey(cleanPhone);
-  if (!cleanName || pKey.length < 7) return false;
-
-  const cleanNameLower = cleanName.toLowerCase();
-  const firstWordLower = cleanNameLower.split(/\s+/)[0] || '';
   const prevPKey = entry.previousPhone ? phoneLookupKey(entry.previousPhone) : '';
-  const prevNameLower = entry.previousFullName
-    ? normalizeNameKey(entry.previousFullName)
-    : '';
-  const matchedUser = usersByPhone.get(pKey);
-  const resolvedLang: SpokenLanguages | undefined =
-    entry.languages || matchedUser?.languages;
-  const hasExplicitNickname = typeof entry.nickname === 'string';
-  const explicitNickname = hasExplicitNickname
-    ? entry.nickname!.trim().replace(/\s+/g, ' ').slice(0, 60) || undefined
-    : undefined;
-  const fallbackNickname = matchedUser?.nickname?.trim() || undefined;
-
-  let idx = directoryStore.leaders.findIndex(
-    (l) => phoneLookupKey(l.phone) === pKey,
+  const grant = volunteerLeadGrantsStore.find(
+    (g) =>
+      (pKey.length >= 7 && phoneLookupKey(g.phone) === pKey) ||
+      (prevPKey.length >= 7 && phoneLookupKey(g.phone) === prevPKey),
   );
-  if (idx === -1 && prevPKey.length >= 7) {
-    idx = directoryStore.leaders.findIndex(
-      (l) => phoneLookupKey(l.phone) === prevPKey,
-    );
-  }
-  if (idx === -1) {
-    idx = directoryStore.leaders.findIndex(
-      (l) => l.name.trim().toLowerCase() === cleanNameLower,
-    );
-  }
-  if (idx === -1 && prevNameLower) {
-    idx = directoryStore.leaders.findIndex(
-      (l) => l.name.trim().toLowerCase() === prevNameLower,
-    );
-  }
-  if (idx === -1 && firstWordLower.length >= 2) {
-    idx = directoryStore.leaders.findIndex((l) => {
-      const words = l.name.trim().toLowerCase().split(/\s+/);
-      return words.length === 1 && words[0] === firstWordLower;
-    });
-  }
-
-  if (idx !== -1) {
-    const existing = directoryStore.leaders[idx];
-    const nextLang = resolvedLang || existing.languages || 'LA+EN';
-    const nextNickname = hasExplicitNickname
-      ? explicitNickname
-      : fallbackNickname || existing.nickname;
-    if (
-      existing.name === cleanName &&
-      existing.nickname === nextNickname &&
-      existing.phone === cleanPhone &&
-      existing.languages === nextLang
-    ) {
-      return false;
+  if (grant) {
+    if (entry.fullName.trim().length >= 2) {
+      grant.fullName = entry.fullName.trim().replace(/\s+/g, ' ').slice(0, 100);
     }
-    directoryStore.leaders[idx] = {
-      ...existing,
-      name: cleanName,
-      nickname: nextNickname,
-      phone: cleanPhone,
-      languages: nextLang,
-    };
-    return true;
+    if (pKey.length >= 7) {
+      grant.phone = cleanPhone;
+    }
+    if (entry.languages) {
+      grant.languages = normalizeSpokenLanguages(entry.languages);
+    }
   }
-
-  directoryStore.leaders.push({
-    name: cleanName,
-    nickname: hasExplicitNickname ? explicitNickname : fallbackNickname,
-    roleTitleEn: 'Volunteer Lead',
-    roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
-    phone: cleanPhone,
-    languages: resolvedLang || 'LA+EN',
-  });
+  rebuildDirectoryLeadersFromGrants();
   return true;
 }
 
-function removeLeadGrantFromDirectory(grant: {
+function removeLeadGrantFromDirectory(_grant: {
   fullName: string;
   phone: string;
 }): boolean {
-  const pKey = phoneLookupKey(grant.phone);
-  const nameLower = normalizeNameKey(grant.fullName);
-  const before = directoryStore.leaders.length;
-  directoryStore.leaders = directoryStore.leaders.filter((l) => {
-    const isCoordinator =
-      l.roleTitleEn.toLowerCase().includes('coordinator') ||
-      l.name.trim().toLowerCase() === 'mailo';
-    if (isCoordinator) return true;
-    const matchesPhone = pKey.length >= 7 && phoneLookupKey(l.phone) === pKey;
-    const matchesName = Boolean(nameLower) && l.name.trim().toLowerCase() === nameLower;
-    return !matchesPhone && !matchesName;
-  });
-  return directoryStore.leaders.length !== before;
+  rebuildDirectoryLeadersFromGrants();
+  return true;
 }
 
 function sanitizeLeadGrant(grant: StoredVolunteerLeadGrant): VolunteerLeadGrant {
@@ -968,6 +922,7 @@ function sanitizeLeadGrant(grant: StoredVolunteerLeadGrant): VolunteerLeadGrant 
     id: grant.id,
     fullName: grant.fullName,
     phone: grant.phone,
+    languages: normalizeSpokenLanguages(grant.languages || registered?.languages),
     createdBy: grant.createdBy,
     createdAt: grant.createdAt,
     updatedAt: grant.updatedAt,
@@ -3669,10 +3624,11 @@ async function createServer() {
   });
 
   app.post('/api/admin/lead-grants', requireAdmin, (req: AuthedRequest, res: Response) => {
-    const { grantId, fullName, phone, accessCode } = req.body as {
+    const { grantId, fullName, phone, languages, accessCode } = req.body as {
       grantId?: string;
       fullName?: string;
       phone?: string;
+      languages?: SpokenLanguages;
       accessCode?: string;
     };
 
@@ -3680,19 +3636,18 @@ async function createServer() {
       typeof fullName !== 'string' ||
       fullName.trim().length < 2 ||
       typeof phone !== 'string' ||
-      phoneLookupKey(phone).length < 7 ||
-      typeof accessCode !== 'string' ||
-      accessCode.trim().length < 4
+      phoneLookupKey(phone).length < 7
     ) {
       res.status(400).json({
-        error:
-          'Full Name (min 2 chars), valid Lao Phone Number, and individual Access Code (min 4 chars) are required.',
+        error: 'Full Name (min 2 chars) and valid Lao Phone Number are required.',
       });
       return;
     }
 
     const cleanName = fullName.trim().slice(0, 100);
     const cleanPhone = normalizePhone(phone);
+    const cleanLang = normalizeSpokenLanguages(languages);
+    const trimmedCode = typeof accessCode === 'string' ? accessCode.trim() : '';
     const pKey = phoneLookupKey(cleanPhone);
     const nowIso = new Date().toISOString();
     let existingIdx =
@@ -3705,15 +3660,30 @@ async function createServer() {
       );
     }
 
+    if (existingIdx === -1 && trimmedCode.length < 4) {
+      res.status(400).json({
+        error:
+          'Individual Access Code (min 4 chars) is required when authorizing a new Volunteer Leader.',
+      });
+      return;
+    }
+    if (trimmedCode.length > 0 && trimmedCode.length < 4) {
+      res.status(400).json({
+        error: 'Individual Access Code must be at least 4 characters.',
+      });
+      return;
+    }
+
     let savedGrant: StoredVolunteerLeadGrant;
-    let previousGrant: StoredVolunteerLeadGrant | undefined;
     if (existingIdx !== -1) {
-      previousGrant = volunteerLeadGrantsStore[existingIdx];
+      const previousGrant = volunteerLeadGrantsStore[existingIdx];
       savedGrant = {
         ...previousGrant,
         fullName: cleanName,
         phone: cleanPhone,
-        codeHash: hashSecret(accessCode.trim()),
+        languages: cleanLang,
+        codeHash:
+          trimmedCode.length >= 4 ? hashSecret(trimmedCode) : previousGrant.codeHash,
         createdBy: req.authUser!.fullName,
         updatedAt: nowIso,
       };
@@ -3723,19 +3693,15 @@ async function createServer() {
         id: `lead-${crypto.randomUUID()}`,
         fullName: cleanName,
         phone: cleanPhone,
-        codeHash: hashSecret(accessCode.trim()),
+        languages: cleanLang,
+        codeHash: hashSecret(trimmedCode),
         createdBy: req.authUser!.fullName,
         createdAt: nowIso,
       };
       volunteerLeadGrantsStore.unshift(savedGrant);
     }
 
-    syncLeadGrantToDirectory({
-      fullName: savedGrant.fullName,
-      phone: savedGrant.phone,
-      previousFullName: previousGrant?.fullName,
-      previousPhone: previousGrant?.phone,
-    });
+    rebuildDirectoryLeadersFromGrants();
     migratedLeadGrantsToDirectory = true;
 
     saveStoreToDisk();
@@ -3756,10 +3722,7 @@ async function createServer() {
       return;
     }
     volunteerLeadGrantsStore = volunteerLeadGrantsStore.filter((g) => g.id !== grantId);
-    removeLeadGrantFromDirectory({
-      fullName: removed.fullName,
-      phone: removed.phone,
-    });
+    rebuildDirectoryLeadersFromGrants();
     saveStoreToDisk();
     res.json({
       ok: true,

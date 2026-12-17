@@ -44,6 +44,7 @@ export interface VolunteerLeadGrant {
   id: string;
   fullName: string;
   phone: string;
+  languages?: SpokenLanguages;
   createdBy: string;
   createdAt: string;
   updatedAt?: string;

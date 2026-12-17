@@ -25,13 +25,33 @@ import {
 import type {
   ActivityIdea,
   CertificateVerificationRecord,
+  LeaderContact,
   ShiftParticipant,
   ShiftSlot,
   VolunteerUser,
 } from '../types/volunteer.ts';
 import type { GuidelineSection } from '../data/guidelinesData.ts';
+import { LEADER_DIRECTORY } from '../data/initialSchedule.ts';
 import type { SupportDirectoryState } from './apiService.ts';
 import { maskEmailAddress, maskPhoneNumber } from '../utils/shiftHelpers.ts';
+
+function stripLegacyHardcodedSeedLeaders(
+  leaders: LeaderContact[],
+): LeaderContact[] {
+  if (!Array.isArray(leaders) || leaders.length === 0) return [];
+  if (leaders.length !== LEADER_DIRECTORY.length) return leaders;
+  const seedKeys = new Set(
+    LEADER_DIRECTORY.map(
+      (l) => `${l.name.trim().toLowerCase()}|${l.phone.replace(/\D/g, '')}`,
+    ),
+  );
+  const allMatchLegacySeed = leaders.every((l) =>
+    seedKeys.has(
+      `${String(l.name || '').trim().toLowerCase()}|${String(l.phone || '').replace(/\D/g, '')}`,
+    ),
+  );
+  return allMatchLegacySeed ? [] : leaders;
+}
 
 const ADMIN_EMAIL = 'mailokhamsay@gmail.com';
 
@@ -393,7 +413,9 @@ export function subscribeLiveCloudState(
         const data = snap.data() as Record<string, unknown>;
         if (Array.isArray(data.leaders) && data.hospitalContact) {
           const dir: SupportDirectoryState = {
-            leaders: data.leaders as SupportDirectoryState['leaders'],
+            leaders: stripLegacyHardcodedSeedLeaders(
+              data.leaders as SupportDirectoryState['leaders'],
+            ),
             hospitalContact:
               data.hospitalContact as SupportDirectoryState['hospitalContact'],
             whatsappInviteUrl:
@@ -499,7 +521,9 @@ export async function fetchLiveCloudSnapshot(): Promise<{
       const data = directorySnap.data() as Record<string, unknown>;
       if (Array.isArray(data.leaders) && data.hospitalContact) {
         directory = {
-          leaders: data.leaders as SupportDirectoryState['leaders'],
+          leaders: stripLegacyHardcodedSeedLeaders(
+            data.leaders as SupportDirectoryState['leaders'],
+          ),
           hospitalContact:
             data.hospitalContact as SupportDirectoryState['hospitalContact'],
           whatsappInviteUrl:

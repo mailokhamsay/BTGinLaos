@@ -1429,7 +1429,8 @@ export const apiService = {
     grantId?: string;
     fullName: string;
     phone: string;
-    accessCode: string;
+    languages?: SpokenLanguages;
+    accessCode?: string;
   }): Promise<{
     grant: VolunteerLeadGrant;
     grants: VolunteerLeadGrant[];
@@ -1448,8 +1449,14 @@ export const apiService = {
       },
       'Failed to save Volunteer Leader access code',
     );
-    if (res.kind === 'ok') return res.data;
-    return staticBackend.adminSaveLeadGrant(input, memorySessionToken);
+    const result =
+      res.kind === 'ok'
+        ? res.data
+        : await staticBackend.adminSaveLeadGrant(input, memorySessionToken);
+    if (result.directory) {
+      await saveCloudDirectory(result.directory).catch(() => undefined);
+    }
+    return result;
   },
 
   async adminDeleteLeadGrant(grantId: string): Promise<{
@@ -1467,13 +1474,17 @@ export const apiService = {
       },
       'Failed to revoke Volunteer Leader access code',
     );
-    if (res.kind === 'ok') {
-      return {
-        grants: res.data.grants || [],
-        directory: res.data.directory,
-      };
+    const result =
+      res.kind === 'ok'
+        ? {
+            grants: res.data.grants || [],
+            directory: res.data.directory,
+          }
+        : staticBackend.adminDeleteLeadGrant(grantId, memorySessionToken);
+    if (result.directory) {
+      await saveCloudDirectory(result.directory).catch(() => undefined);
     }
-    return staticBackend.adminDeleteLeadGrant(grantId, memorySessionToken);
+    return result;
   },
 
   async adminLookupVolunteerProfile(params: {

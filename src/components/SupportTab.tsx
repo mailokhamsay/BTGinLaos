@@ -5,13 +5,10 @@ import {
   ExternalLink,
   MessageCircle,
   Phone,
-  Plus,
-  Trash2,
   Users,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
-  LeaderContact,
   ShiftSlot,
   SpokenLanguages,
   UILanguage,
@@ -20,7 +17,6 @@ import {
 import {
   getLeaderPhone,
   HOSPITAL_CONTACT,
-  LEADER_DIRECTORY,
   WHATSAPP_GROUP_INVITE_URL,
 } from '../data/initialSchedule.ts';
 import { UI_COPY } from '../data/translations.ts';
@@ -56,22 +52,17 @@ export const SupportTab: React.FC<SupportTabProps> = ({
   const copy = UI_COPY[lang];
   const isAdminOrLead = isLeadOrAdminRole(currentUser?.preferredRole);
 
-  const leaders = directory?.leaders || LEADER_DIRECTORY;
+  const leaders = directory?.leaders ?? [];
   const hospitalContact = directory?.hospitalContact || HOSPITAL_CONTACT;
   const whatsappUrl = directory?.whatsappInviteUrl || WHATSAPP_GROUP_INVITE_URL;
 
-  const [showAllLeaders, setShowAllLeaders] = useState(false);
+  const [showAllLeaders, setShowAllLeaders] = useState(true);
 
   // Admin directory editing state
   const [editContactsOpen, setEditContactsOpen] = useState(false);
   const [draftWaUrl, setDraftWaUrl] = useState(whatsappUrl);
   const [draftHospitalPhone, setDraftHospitalPhone] = useState(hospitalContact.phone);
   const [draftHospitalNameEn, setDraftHospitalNameEn] = useState(hospitalContact.nameEn);
-  const [draftLeaders, setDraftLeaders] = useState<LeaderContact[]>(leaders);
-  const [newLeaderName, setNewLeaderName] = useState('');
-  const [newLeaderNickname, setNewLeaderNickname] = useState('');
-  const [newLeaderPhone, setNewLeaderPhone] = useState('');
-  const [newLeaderLang, setNewLeaderLang] = useState<SpokenLanguages>('LA+EN');
   const [busy, setBusy] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
 
@@ -192,7 +183,6 @@ export const SupportTab: React.FC<SupportTabProps> = ({
     setDraftWaUrl(whatsappUrl);
     setDraftHospitalPhone(hospitalContact.phone);
     setDraftHospitalNameEn(hospitalContact.nameEn);
-    setDraftLeaders(leaders);
     setSaveMsg(null);
     setEditContactsOpen(true);
   };
@@ -203,7 +193,6 @@ export const SupportTab: React.FC<SupportTabProps> = ({
     setSaveMsg(null);
     try {
       await onSaveDirectory({
-        leaders: draftLeaders,
         hospitalContact: {
           ...hospitalContact,
           nameEn: draftHospitalNameEn,
@@ -220,24 +209,6 @@ export const SupportTab: React.FC<SupportTabProps> = ({
     } finally {
       setBusy(false);
     }
-  };
-
-  const handleAddDraftLeader = () => {
-    if (!newLeaderName.trim() || !newLeaderPhone.trim()) return;
-    setDraftLeaders((prev) => [
-      ...prev,
-      {
-        name: newLeaderName.trim(),
-        nickname: newLeaderNickname.trim() || undefined,
-        roleTitleEn: 'Volunteer Lead',
-        roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
-        phone: newLeaderPhone.trim(),
-        languages: newLeaderLang,
-      },
-    ]);
-    setNewLeaderName('');
-    setNewLeaderNickname('');
-    setNewLeaderPhone('');
   };
 
   return (
@@ -413,108 +384,17 @@ export const SupportTab: React.FC<SupportTabProps> = ({
             </div>
           </div>
 
-          <div className="space-y-2">
-            <p className="text-xs font-semibold text-[#111111]">
-              {lang === 'lo' ? 'ລາຍຊື່ຜູ້ນຳອາສາສະໝັກ' : 'Volunteer Leaders Directory'}
+          <div className="rounded-xl border border-orange-200 bg-orange-50/50 px-3.5 py-2.5 text-xs text-neutral-700">
+            <p className="font-semibold text-[#111111]">
+              {lang === 'lo'
+                ? 'ລາຍຊື່ຜູ້ນຳອາສາສະໝັກ (ຊິ້ງອັດຕະໂນມັດ)'
+                : 'Volunteer Leaders Roster (Auto-Synced)'}
             </p>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {draftLeaders.map((lead, idx) => (
-                <div
-                  key={`${lead.name}-${idx}`}
-                  className="flex items-center gap-2 rounded-lg border border-neutral-200 bg-[#FCFCFA] p-2"
-                >
-                  <input
-                    type="text"
-                    value={lead.name}
-                    onChange={(e) =>
-                      setDraftLeaders((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, name: e.target.value } : item,
-                        ),
-                      )
-                    }
-                    placeholder={lang === 'lo' ? 'ຊື່ເຕັມ' : 'Full Name'}
-                    className="w-28 min-h-[34px] rounded border border-neutral-300 bg-white px-2 text-xs font-semibold text-[#111111]"
-                  />
-                  <input
-                    type="text"
-                    value={lead.nickname || ''}
-                    onChange={(e) =>
-                      setDraftLeaders((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, nickname: e.target.value } : item,
-                        ),
-                      )
-                    }
-                    placeholder={lang === 'lo' ? 'ຊື່ຫຼິ້ນ' : 'Nickname'}
-                    className="w-24 min-h-[34px] rounded border border-neutral-300 bg-white px-2 text-xs text-[#111111]"
-                  />
-                  <input
-                    type="text"
-                    value={lead.phone}
-                    onChange={(e) =>
-                      setDraftLeaders((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, phone: e.target.value } : item,
-                        ),
-                      )
-                    }
-                    className="flex-1 min-h-[34px] rounded border border-neutral-300 bg-white px-2 text-xs font-mono-tabular text-[#111111]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraftLeaders((prev) => prev.filter((_, i) => i !== idx))
-                    }
-                    className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded text-rose-700 hover:bg-rose-50"
-                    aria-label={copy.common.remove}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 pt-2">
-              <input
-                type="text"
-                value={newLeaderName}
-                onChange={(e) => setNewLeaderName(e.target.value)}
-                placeholder={lang === 'lo' ? 'ຊື່ເຕັມຜູ້ນຳໃໝ່' : 'New Leader Full Name'}
-                className="min-h-[36px] rounded-lg border border-neutral-300 px-3 py-1 text-xs text-[#111111]"
-              />
-              <input
-                type="text"
-                value={newLeaderNickname}
-                onChange={(e) => setNewLeaderNickname(e.target.value)}
-                placeholder={lang === 'lo' ? 'ຊື່ຫຼິ້ນ (ທາງເລືອກ)' : 'Nickname (optional)'}
-                className="min-h-[36px] rounded-lg border border-neutral-300 px-3 py-1 text-xs text-[#111111]"
-              />
-              <input
-                type="text"
-                value={newLeaderPhone}
-                onChange={(e) => setNewLeaderPhone(e.target.value)}
-                placeholder="020 xxxx xxxx"
-                className="min-h-[36px] rounded-lg border border-neutral-300 px-3 py-1 text-xs font-mono-tabular text-[#111111]"
-              />
-              <select
-                value={newLeaderLang}
-                onChange={(e) => setNewLeaderLang(e.target.value as SpokenLanguages)}
-                className="min-h-[36px] rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs text-[#111111]"
-              >
-                <option value="LA+EN">{getSpokenLangLabel('LA+EN', lang)}</option>
-                <option value="LA">{getSpokenLangLabel('LA', lang)}</option>
-                <option value="EN">{getSpokenLangLabel('EN', lang)}</option>
-              </select>
-              <button
-                type="button"
-                onClick={handleAddDraftLeader}
-                className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-neutral-300 px-3 py-1 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {lang === 'lo' ? 'ເພີ່ມຜູ້ນຳ' : 'Add Lead'}
-              </button>
-            </div>
+            <p className="mt-0.5 text-[11px] text-neutral-600">
+              {lang === 'lo'
+                ? 'ລາຍຊື່ຕິດຕໍ່ຜູ້ນຳອາສາສະໝັກຊິ້ງໂດຍກົງຈາກໜ້າ ບັນຊີ → ອະນຸມັດຜູ້ນຳອາສາ ແລະ ລະຫັດສ່ວນບຸກຄົນ (Admin Only).'
+                : 'Volunteer Leader cards stay automatically in sync with Account → Authorized Volunteer Leaders & Individual Access Codes (Admin Only).'}
+            </p>
           </div>
 
           <div className="flex justify-end gap-2">
@@ -569,35 +449,58 @@ export const SupportTab: React.FC<SupportTabProps> = ({
           </button>
         </div>
 
-        {showAllLeaders && (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 rounded-2xl bg-white border border-[#FB5A0A]/30 p-5">
-            {leaders.map((lead) => (
-              <div
-                key={lead.name}
-                className="flex items-center justify-between gap-3 rounded-xl bg-[#FCFCFA] border border-neutral-200 px-4 py-3"
-              >
-                <div>
-                  <p className="text-sm font-bold text-[#111111]">
-                    {lead.nickname?.trim() || lead.name}
-                  </p>
-                  <p className="text-xs text-neutral-600">
-                    {getSpokenLangLabel(lead.languages, lang)} ·{' '}
-                    <span className="font-mono-tabular">{lead.phone}</span>
-                  </p>
-                </div>
-                <a
-                  href={`https://wa.me/${formatWhatsAppNumber(lead.phone)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="min-h-[36px] inline-flex items-center gap-1 rounded-lg bg-white border border-neutral-300 px-2.5 py-1 text-xs font-semibold text-[#111111] hover:bg-neutral-50 shrink-0"
-                >
-                  <MessageCircle className="h-3.5 w-3.5 text-[#FB5A0A]" />
-                  {lang === 'lo' ? 'ສົນທະນາ' : 'Chat'}
-                </a>
+        {showAllLeaders &&
+          (leaders.length === 0 ? (
+            <div className="rounded-2xl bg-white border border-neutral-200 px-6 py-8 text-center">
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-[#FB5A0A]/10 text-[#FB5A0A]">
+                <Users className="h-5 w-5" />
               </div>
-            ))}
-          </div>
-        )}
+              <p className="mt-3 text-sm font-semibold text-[#111111]">
+                {lang === 'lo'
+                  ? 'ຍັງບໍ່ມີລາຍຊື່ຜູ້ນຳອາສາສະໝັກເທື່ອ.'
+                  : 'No Volunteer Leaders available yet.'}
+              </p>
+              <p className="mt-1 text-xs text-neutral-600">
+                {currentUser?.preferredRole === 'Admin'
+                  ? lang === 'lo'
+                    ? 'ເພີ່ມຜູ້ນຳອາສາຢູ່ໜ້າ ບັນຊີ → ອະນຸມັດຜູ້ນຳອາສາ ແລະ ລະຫັດສ່ວນບຸກຄົນ ເພື່ອສະແດງທີ່ນີ້ໂດຍອັດຕະໂນມັດ.'
+                    : 'Authorize Volunteer Leaders under Account → Authorized Volunteer Leaders to display them here automatically.'
+                  : lang === 'lo'
+                    ? 'ລາຍຊື່ຕິດຕໍ່ຜູ້ນຳອາສາສະໝັກຈະສະແດງທີ່ນີ້ເມື່ອຜູ້ດູແລລະບົບອະນຸມັດແລ້ວ.'
+                    : 'Volunteer Leader contact cards will appear here once authorized by the Admin.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 rounded-2xl bg-white border border-[#FB5A0A]/30 p-5">
+              {leaders.map((lead) => (
+                <div
+                  key={`${lead.name}-${lead.phone}`}
+                  className="flex items-center justify-between gap-3 rounded-xl bg-[#FCFCFA] border border-neutral-200 px-4 py-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#111111] truncate">
+                      {lead.nickname?.trim()
+                        ? `${lead.name} (${lead.nickname.trim()})`
+                        : lead.name}
+                    </p>
+                    <p className="text-xs text-neutral-600">
+                      {getSpokenLangLabel(lead.languages || 'LA+EN', lang)} ·{' '}
+                      <span className="font-mono-tabular">{lead.phone}</span>
+                    </p>
+                  </div>
+                  <a
+                    href={`https://wa.me/${formatWhatsAppNumber(lead.phone)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="min-h-[36px] inline-flex items-center gap-1 rounded-lg bg-white border border-neutral-300 px-2.5 py-1 text-xs font-semibold text-[#111111] hover:bg-neutral-50 shrink-0"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                    {lang === 'lo' ? 'ສົນທະນາ' : 'Chat'}
+                  </a>
+                </div>
+              ))}
+            </div>
+          ))}
 
         <div className="grid gap-4 md:grid-cols-3">
           {/* Assigned Volunteer Lead(s) Card */}
