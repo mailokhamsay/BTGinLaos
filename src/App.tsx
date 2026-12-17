@@ -5,12 +5,10 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUpRight,
   Bell,
   BookOpen,
   CalendarDays,
   Check,
-  CheckCheck,
   ChevronDown,
   Eye,
   HelpCircle,
@@ -38,11 +36,8 @@ import {
   VolunteerUser,
 } from './types/volunteer.ts';
 import {
-  formatDateTimeWithYear,
   formatDateWithYear,
   getDisplayName,
-  getNotificationBadgeMeta,
-  getRoleLabel,
   resolveLeaderDisplayName,
 } from './utils/shiftHelpers.ts';
 import {
@@ -63,6 +58,7 @@ import { subscribeLiveCloudState } from './services/firestoreSyncService.ts';
 import { getLatestProjectScheduleWindow } from './utils/autoNotifications.ts';
 import { initWorkspaceAuth } from './services/workspaceService.ts';
 import { normalizeLeaderName } from './data/initialSchedule.ts';
+import { NotificationCenterDrawer } from './components/NotificationCenterDrawer.tsx';
 import { GUIDELINE_SECTIONS, type GuidelineSection } from './data/guidelinesData.ts';
 import { UI_COPY } from './data/translations.ts';
 import { OverviewTab } from './components/OverviewTab.tsx';
@@ -130,12 +126,17 @@ export default function App() {
   const handleOpenAccountSection = useCallback(
     (
       section: AccountFocusSection,
-      options?: { shiftId?: string; volunteerName?: string },
+      options?: {
+        shiftId?: string;
+        volunteerName?: string;
+        openCertificateModal?: boolean;
+      },
     ) => {
       setAccountFocusTarget({
         section,
         shiftId: options?.shiftId,
         volunteerName: options?.volunteerName,
+        openCertificateModal: options?.openCertificateModal,
         ts: Date.now(),
       });
       setActiveTab('account');
@@ -248,8 +249,6 @@ export default function App() {
   const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
   const [notifMenuOpen, setNotifMenuOpen] = useState(false);
   const [followedShiftIds, setFollowedShiftIds] = useState<string[]>([]);
-  const notifDesktopRef = useRef<HTMLDivElement | null>(null);
-  const notifMobileRef = useRef<HTMLDivElement | null>(null);
 
   const copy = UI_COPY[lang];
 
@@ -576,27 +575,6 @@ export default function App() {
     unreadNotificationCount,
     directory?.leaders,
   ]);
-
-  useEffect(() => {
-    if (!notifMenuOpen) return;
-    const handleOutside = (event: MouseEvent) => {
-      const target = event.target as Node;
-      const inDesktop = notifDesktopRef.current?.contains(target);
-      const inMobile = notifMobileRef.current?.contains(target);
-      if (!inDesktop && !inMobile) {
-        setNotifMenuOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setNotifMenuOpen(false);
-    };
-    document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [notifMenuOpen]);
 
   const handleMarkNotificationsRead = async (notificationId?: string) => {
     if (!currentUser) return;
@@ -1080,26 +1058,6 @@ export default function App() {
     [shifts],
   );
 
-  const renderNotifSubtitle = () => {
-    if (!effectiveUser) return '';
-    if (lang === 'lo') {
-      if (effectiveUser.preferredRole === 'Admin') {
-        return 'ທຸກການເຄື່ອນໄຫວ, ການຍົກເລີກ/ແກ້ໄຂ, ການຢືນຢັນຜູ້ນຳ ແລະ ອະນຸມັດໃບຢັ້ງຢືນ';
-      }
-      if (effectiveUser.preferredRole === 'Volunteer Lead') {
-        return 'ແຈ້ງເຕືອນຜູ້ນຳຮອບ, ການຍົກເລີກ/ແກ້ໄຂໃນຮອບ ແລະ ກວດສອບຫຼັງຈົບໂຄງການ (3-5 ມື້)';
-      }
-      return 'ເຕືອນ 22:00 ມື້ອາສາ, ການຍົກເລີກ/ອັບເດດຈາກໝູ່ຮ່ວມຮອບ ແລະ ການຢືນຢັນ';
-    }
-    if (effectiveUser.preferredRole === 'Admin') {
-      return 'All shift movements, teammate cancels/updates, Lead verifications & approvals';
-    }
-    if (effectiveUser.preferredRole === 'Volunteer Lead') {
-      return 'Led shift changes, teammate cancels/updates & 3–5d post-project checks';
-    }
-    return '22:00 shift reminders, same-shift teammate cancels/updates & approvals';
-  };
-
   const isNotificationAboutSelf = useCallback(
     (n: ShiftNotification): boolean => {
       if (!effectiveUser) return false;
@@ -1111,99 +1069,6 @@ export default function App() {
       return myDigits.length >= 7 && notifDigits === myDigits;
     },
     [effectiveUser],
-  );
-
-  const getNotificationLinkLabel = useCallback(
-    (n: ShiftNotification): string => {
-      const isLeadViewer =
-        effectiveUser?.preferredRole === 'Admin' ||
-        effectiveUser?.preferredRole === 'Volunteer Lead';
-      const aboutSelf = isNotificationAboutSelf(n);
-
-      switch (n.action) {
-        case 'certificate_verified':
-        case 'certificate_revoked':
-        case 'certificate_leader_verified':
-        case 'certificate_early_requested':
-          if (isLeadViewer && !aboutSelf) {
-            return lang === 'lo'
-              ? 'ໄປທີ່ໜ້າກວດສອບ & ອະນຸມັດໃບຢັ້ງຢືນ'
-              : 'Open Certificate Verification & Approval';
-          }
-          return lang === 'lo'
-            ? 'ໄປທີ່ໃບຢັ້ງຢືນຂອບໃຈຂອງຂ້ອຍ'
-            : 'Open My Thank You Certificate';
-        case 'admin_post_project_approve_reminder':
-          return lang === 'lo'
-            ? 'ໄປທີ່ໜ້າອະນຸມັດໃບຢັ້ງຢືນ (Admin)'
-            : 'Open Certificate Approval Roster';
-        case 'completion_confirmed':
-        case 'lead_daily_confirm_reminder':
-        case 'lead_post_project_verify_reminder':
-          return isLeadViewer
-            ? lang === 'lo'
-              ? 'ໄປທີ່ໜ້າກວດສອບຜົນສຳເລັດຮອບ'
-              : 'Open Completion Verification Queue'
-            : lang === 'lo'
-              ? 'ໄປທີ່ຮອບອາສາຂອງຂ້ອຍ'
-              : 'Open My Shifts';
-        case 'completion_verified':
-        case 'completion_declined':
-          if (isLeadViewer && !aboutSelf) {
-            return lang === 'lo'
-              ? 'ໄປທີ່ລາຍຊື່ກວດສອບ & ໃບຢັ້ງຢືນ'
-              : 'Open Verification & Certificate Roster';
-          }
-          return lang === 'lo'
-            ? 'ໄປທີ່ຮອບອາສາ & ໃບຢັ້ງຢືນຂອງຂ້ອຍ'
-            : 'Open My Shifts & Certificate';
-        case 'daily_completion_reminder':
-          return lang === 'lo'
-            ? 'ໄປກົດ "ສຳເລັດ" ໃນຮອບອາສາຂອງຂ້ອຍ'
-            : 'Open My Shifts to Click Completed';
-        case 'cancel_requested':
-          return isLeadViewer
-            ? lang === 'lo'
-              ? 'ໄປທີ່ຄຳຂໍຍົກເລີກລໍຖ້າອະນຸມັດ'
-              : 'Open Cancel Verification Queue'
-            : lang === 'lo'
-              ? 'ໄປທີ່ຮອບອາສາຂອງຂ້ອຍ'
-              : 'Open My Shifts';
-        case 'cancel_approved':
-        case 'cancel_declined':
-        case 'admin_approved':
-        case 'admin_declined':
-          return aboutSelf
-            ? lang === 'lo'
-              ? 'ໄປທີ່ຮອບອາສາຂອງຂ້ອຍ'
-              : 'Open My Shifts'
-            : lang === 'lo'
-              ? 'ໄປທີ່ຮອບໃນຕາຕະລາງ'
-              : 'Open Shift in Schedule';
-        case 'admin_security_alert':
-          return lang === 'lo'
-            ? 'ໄປທີ່ໂປຣໄຟລ໌ຜູ້ດູແລລະບົບ'
-            : 'Open Admin Profile';
-        case 'joined':
-          if (n.pendingAdminApproval && effectiveUser?.preferredRole === 'Admin') {
-            return lang === 'lo'
-              ? 'ໄປທີ່ຄິວອະນຸມັດອາສາຄົນທີ 6+'
-              : 'Open Admin Approval Queue';
-          }
-          return lang === 'lo'
-            ? 'ໄປທີ່ຮອບໃນຕາຕະລາງ'
-            : 'Open Shift in Schedule';
-        default:
-          return n.targetTab === 'account'
-            ? lang === 'lo'
-              ? 'ໄປທີ່ບັນຊີຂອງຂ້ອຍ'
-              : 'Open My Account'
-            : lang === 'lo'
-              ? 'ໄປທີ່ຮອບໃນຕາຕະລາງ'
-              : 'Open Shift in Schedule';
-      }
-    },
-    [effectiveUser, isNotificationAboutSelf, lang],
   );
 
   const handleNotificationClick = useCallback(
@@ -1228,9 +1093,12 @@ export default function App() {
           if (isLeadViewer && !aboutSelf) {
             handleOpenAccountSection('certificates', {
               volunteerName: n.volunteerName,
+              openCertificateModal: true,
             });
           } else {
-            handleOpenAccountSection('my-certificate');
+            handleOpenAccountSection('my-certificate', {
+              openCertificateModal: true,
+            });
           }
           return;
 
@@ -1343,116 +1211,6 @@ export default function App() {
     ],
   );
 
-  const renderAutoScheduleStrip = () => {
-    const isLeadViewer =
-      effectiveUser?.preferredRole === 'Admin' ||
-      effectiveUser?.preferredRole === 'Volunteer Lead';
-    const windowText =
-      projectNotifWindow.lastScheduleDate &&
-      projectNotifWindow.verifyStartDate
-        ? lang === 'lo'
-          ? `ເປີດກວດສອບ 1 ອາທິດຫຼັງມື້ສຸດທ້າຍ (${formatDateWithYear(projectNotifWindow.lastScheduleDate, lang)}): ເລີ່ມ ${formatDateWithYear(projectNotifWindow.verifyStartDate, lang)}`
-          : `Opens 1 week after last day (${formatDateWithYear(projectNotifWindow.lastScheduleDate, lang)}): ${formatDateWithYear(projectNotifWindow.verifyStartDate, lang)}`
-        : lang === 'lo'
-          ? '1 ອາທິດຫຼັງມື້ສຸດທ້າຍຂອງຕາຕະລາງ (ຫຼື ຂໍລ່ວງໜ້າເມື່ອບໍ່ມີຮອບເຫຼືອ)'
-          : '1 week after last scheduled day (or Early Request if 0 shifts left)';
-
-    return (
-      <div className="border-b border-orange-100 bg-orange-50/70 px-4 py-2.5 text-[11px] text-slate-700 space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-bold text-[#111111]">
-            {lang === 'lo'
-              ? 'ແຈ້ງເຕືອນອັດຕະໂນມັດ (ເວລາລາວ)'
-              : 'Auto-Notifications Active (Laos Time)'}
-          </span>
-          <span className="rounded bg-[#FB5A0A]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#FB5A0A]">
-            {lang === 'lo' ? '22:00 · 1 ອາທິດ' : '22:00 · 1w Post-Project'}
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            setNotifMenuOpen(false);
-            handleOpenAccountSection(
-              isLeadViewer ? 'completion-verify' : 'my-shifts',
-            );
-          }}
-          className="w-full text-left rounded-md px-1.5 py-1 -mx-1.5 hover:bg-orange-100/80 transition-colors leading-snug flex items-start justify-between gap-2"
-        >
-          <span>
-            <span className="font-semibold text-[#111111]">22:00:</span>{' '}
-            {lang === 'lo'
-              ? 'ແຈ້ງອາສາທີ່ຍັງບໍ່ໄດ້ກົດ "ສຳເລັດ", ພ້ອມແຈ້ງຜູ້ນຳອາສາ ແລະ Admin ເພື່ອຕິດຕາມ/ຢືນຢັນດ້ວຍຕົນເອງ'
-              : 'Notify unconfirmed volunteers + Shift Leader & Admin for daily follow-up or manual confirm'}
-          </span>
-          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[#FB5A0A] mt-0.5" />
-        </button>
-        <div className="leading-snug space-y-1">
-          <p>
-            <span className="font-semibold text-[#111111]">
-              {lang === 'lo' ? '1 ອາທິດຫຼັງຈົບ / ຂໍລ່ວງໜ້າ:' : '1w Post-Project / Early Request:'}
-            </span>{' '}
-            {lang === 'lo'
-              ? 'ຜູ້ນຳອາສາກວດສອບ (ຫຼື Admin ຖ້າບໍ່ມີຜູ້ນຳ) → Admin ອະນຸມັດສຸດທ້າຍ'
-              : 'Leader verifies record (or Admin if no Leader) → Admin final approval'}
-            <span className="block text-[10px] text-slate-500 font-mono-tabular">
-              {windowText}
-            </span>
-          </p>
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            {isLeadViewer ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNotifMenuOpen(false);
-                    handleOpenAccountSection('completion-verify');
-                  }}
-                  className="inline-flex items-center gap-1 rounded-md border border-orange-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-[#111111] hover:border-[#FB5A0A] hover:text-[#FB5A0A] transition-colors"
-                >
-                  {lang === 'lo' ? 'ກວດສອບຮອບ' : 'Verify Shifts'}
-                  <ArrowUpRight className="h-3 w-3 text-[#FB5A0A]" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNotifMenuOpen(false);
-                    handleOpenAccountSection('certificates');
-                  }}
-                  className="inline-flex items-center gap-1 rounded-md bg-[#FB5A0A] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#E04D05] transition-colors"
-                >
-                  {lang === 'lo'
-                    ? 'ກວດສອບ / ອະນຸມັດໃບຢັ້ງຢືນ'
-                    : 'Verify / Approve Certificates'}
-                  <ArrowUpRight className="h-3 w-3" />
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setNotifMenuOpen(false);
-                  handleOpenAccountSection('my-certificate');
-                }}
-                className="inline-flex items-center gap-1 rounded-md bg-[#FB5A0A] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#E04D05] transition-colors"
-              >
-                {lang === 'lo'
-                  ? 'ເບິ່ງໃບຢັ້ງຢືນຂອງຂ້ອຍ'
-                  : 'Open My Certificate'}
-                <ArrowUpRight className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-        </div>
-        <p className="leading-snug text-[10px] text-slate-600">
-          {lang === 'lo'
-            ? '• ແຈ້ງເຕືອນທັນທີທຸກການປ່ຽນແປງ ລວມທັງເມື່ອໝູ່ຮ່ວມຮອບຍົກເລີກ ຫຼື ແກ້ໄຂ.'
-            : '• Live alerts for every movement, including same-shift teammate cancels or updates.'}
-        </p>
-      </div>
-    );
-  };
-
   return (
     <div className="min-h-screen flex flex-col bg-[#FCFCFA] text-[#111111] pb-20 md:pb-0">
       {/* Top Bar */}
@@ -1488,7 +1246,6 @@ export default function App() {
                 return (
                   <div
                     key={item.id}
-                    ref={notifDesktopRef}
                     className="relative flex items-center gap-2 shrink-0"
                   >
                     <button
@@ -1509,126 +1266,24 @@ export default function App() {
                         setNotifMenuOpen((v) => !v);
                         refreshNotifications();
                       }}
-                      className={`relative inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
+                      className={`relative inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
                         notifMenuOpen
                           ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A]'
                           : 'border-neutral-200 bg-white text-[#111111] hover:bg-[#FCFCFA] hover:border-[#FB5A0A]/50'
                       }`}
                       aria-label={copy.common.notificationsTitle}
+                      aria-expanded={notifMenuOpen}
                       title={copy.common.notificationsTitle}
                     >
                       <Bell className="h-4 w-4" />
                       {visibleUnreadCount > 0 && (
-                        <span className="absolute -right-1.5 -top-1.5 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[#FB5A0A] px-1 text-[10px] font-bold text-white">
+                        <span className="absolute -right-1.5 -top-1.5 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[#FB5A0A] px-1 text-[10px] font-bold text-white font-mono-tabular shadow-xs">
                           {visibleUnreadCount > 99
                             ? '99+'
                             : visibleUnreadCount}
                         </span>
                       )}
                     </button>
-
-                    {notifMenuOpen && (
-                      <div className="absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-2xl border border-neutral-200 bg-white shadow-xl z-50 overflow-hidden">
-                        <div className="flex items-center justify-between gap-2 border-b border-neutral-200 px-4 py-3 bg-[#FCFCFA]">
-                          <div>
-                            <p className="text-xs font-bold text-[#111111]">
-                              {copy.common.notificationsTitle} ({visibleUnreadCount}{' '}
-                              {copy.common.unreadSuffix})
-                            </p>
-                            <p className="text-[11px] text-neutral-600">
-                              {renderNotifSubtitle()}
-                            </p>
-                          </div>
-                          {visibleUnreadCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => handleMarkNotificationsRead()}
-                              className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] font-semibold text-[#111111] hover:bg-[#FCFCFA] shrink-0"
-                            >
-                              <CheckCheck className="h-3.5 w-3.5 text-[#FB5A0A]" />
-                              {copy.common.markAllRead}
-                            </button>
-                          )}
-                        </div>
-                        {renderAutoScheduleStrip()}
-
-                        <div className="max-h-80 overflow-y-auto divide-y divide-neutral-100">
-                          {visibleNotifications.length === 0 ? (
-                            <p className="px-4 py-6 text-center text-xs text-neutral-600">
-                              {copy.common.noNotifications}
-                            </p>
-                          ) : (
-                            visibleNotifications.slice(0, 25).map((n) => {
-                              const isUnread = !n.readByUserIds.includes(currentUser.id);
-                              const badge = getNotificationBadgeMeta(n, lang);
-                              const linkLabel = getNotificationLinkLabel(n);
-                              return (
-                                <button
-                                  key={n.id}
-                                  type="button"
-                                  onClick={() => handleNotificationClick(n)}
-                                  className={`group w-full text-left px-4 py-3 transition-colors hover:bg-[#FCFCFA] ${
-                                    isUnread ? 'bg-[#FB5A0A]/5' : 'bg-white'
-                                  }`}
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span
-                                      className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${badge.badgeClass}`}
-                                    >
-                                      {badge.label}
-                                    </span>
-                                    <span className="text-[10px] font-mono-tabular text-neutral-500">
-                                      {formatDateTimeWithYear(n.createdAt, lang)}
-                                    </span>
-                                  </div>
-                                  {n.summary ? (
-                                    <p className="mt-1 text-xs font-semibold text-[#111111]">
-                                      {n.summary}
-                                    </p>
-                                  ) : (
-                                    <p className="mt-1 text-xs font-semibold text-[#111111]">
-                                      {n.volunteerName}{' '}
-                                      <span className="font-normal text-neutral-600">
-                                        ({n.volunteerPhone})
-                                      </span>
-                                    </p>
-                                  )}
-                                  <p className="text-[11px] text-neutral-700 truncate">
-                                    {formatDateWithYear(n.shiftDate, lang)} ({n.shiftTimeRange}) ·{' '}
-                                    {n.shiftActivities.join(', ')}
-                                  </p>
-                                  <p className="text-[10px] text-neutral-600">
-                                    {n.actorName
-                                      ? `${lang === 'lo' ? 'ຈາກ' : 'From'} ${
-                                          n.actorRole
-                                            ? getRoleLabel(n.actorRole, lang)
-                                            : lang === 'lo'
-                                              ? 'ທີມງານ'
-                                              : 'Team'
-                                        }: ${n.actorName} · `
-                                      : ''}
-                                    {lang === 'lo' ? 'ຜູ້ນຳ:' : 'Lead(s):'}{' '}
-                                    {n.shiftLeaders
-                                      .map((l) =>
-                                        resolveLeaderDisplayName(
-                                          l,
-                                          directory?.leaders,
-                                        ),
-                                      )
-                                      .join(', ') ||
-                                      (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}
-                                  </p>
-                                  <span className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-semibold text-[#FB5A0A] group-hover:underline">
-                                    {linkLabel}
-                                    <ArrowUpRight className="h-3 w-3 shrink-0" />
-                                  </span>
-                                </button>
-                              );
-                            })
-                          )}
-                        </div>
-                      </div>
-                    )}
                   </div>
                 );
               }
@@ -1840,119 +1495,31 @@ export default function App() {
             )}
 
             {currentUser && (
-              <div ref={notifMobileRef} className="relative md:hidden">
+              <div className="relative md:hidden">
                 <button
                   type="button"
                   onClick={() => {
                     setNotifMenuOpen((v) => !v);
                     refreshNotifications();
                   }}
-                  className="relative min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-neutral-200 bg-white text-[#111111] hover:bg-[#FCFCFA]"
+                  className={`relative min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border transition-colors ${
+                    notifMenuOpen
+                      ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A]'
+                      : 'border-neutral-200 bg-white text-[#111111] hover:bg-[#FCFCFA]'
+                  }`}
                   aria-label={copy.common.notificationsTitle}
+                  aria-expanded={notifMenuOpen}
                   title={copy.common.notificationsTitle}
                 >
                   <Bell className="h-4 w-4" />
                   {visibleUnreadCount > 0 && (
-                    <span className="absolute -right-1.5 -top-1.5 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[#FB5A0A] px-1 text-[10px] font-bold text-white">
+                    <span className="absolute -right-1.5 -top-1.5 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[#FB5A0A] px-1 text-[10px] font-bold text-white font-mono-tabular shadow-xs">
                       {visibleUnreadCount > 99
                         ? '99+'
                         : visibleUnreadCount}
                     </span>
                   )}
                 </button>
-
-                {notifMenuOpen && (
-                  <div className="absolute right-0 mt-2 w-80 rounded-2xl border border-neutral-200 bg-white shadow-xl z-50 overflow-hidden">
-                    <div className="flex items-center justify-between gap-2 border-b border-neutral-200 px-4 py-3 bg-[#FCFCFA]">
-                      <div>
-                        <p className="text-xs font-bold text-[#111111]">
-                          {copy.common.notificationsTitle} ({visibleUnreadCount}{' '}
-                          {copy.common.unreadSuffix})
-                        </p>
-                        <p className="text-[11px] text-neutral-600">
-                          {renderNotifSubtitle()}
-                        </p>
-                      </div>
-                      {visibleUnreadCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => handleMarkNotificationsRead()}
-                          className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] font-semibold text-[#111111]"
-                        >
-                          <CheckCheck className="h-3.5 w-3.5 text-[#FB5A0A]" />
-                          {copy.common.markAllRead}
-                        </button>
-                      )}
-                    </div>
-                    {renderAutoScheduleStrip()}
-                    <div className="max-h-72 overflow-y-auto divide-y divide-neutral-100">
-                      {visibleNotifications.length === 0 ? (
-                        <p className="px-4 py-5 text-center text-xs text-neutral-600">
-                          {copy.common.noNotifications}
-                        </p>
-                      ) : (
-                        visibleNotifications.slice(0, 20).map((n) => {
-                          const isUnread = !n.readByUserIds.includes(currentUser.id);
-                          const badge = getNotificationBadgeMeta(n, lang);
-                          const linkLabel = getNotificationLinkLabel(n);
-                          return (
-                            <button
-                              key={n.id}
-                              type="button"
-                              onClick={() => handleNotificationClick(n)}
-                              className={`group w-full text-left px-4 py-3 ${
-                                isUnread ? 'bg-[#FB5A0A]/5' : 'bg-white'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span
-                                  className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${badge.badgeClass}`}
-                                >
-                                  {badge.label}
-                                </span>
-                                <span className="text-[10px] font-mono-tabular text-neutral-500">
-                                  {formatDateTimeWithYear(n.createdAt, lang)}
-                                </span>
-                              </div>
-                              <p className="mt-1 text-xs font-semibold text-[#111111]">
-                                {n.summary || `${n.volunteerName} (${n.volunteerPhone})`}
-                              </p>
-                              <p className="text-[11px] text-neutral-700 truncate">
-                                {formatDateWithYear(n.shiftDate, lang)} ({n.shiftTimeRange}) ·{' '}
-                                {n.shiftActivities.join(', ')}
-                              </p>
-                              <p className="text-[10px] text-neutral-600">
-                                {n.actorName
-                                  ? `${lang === 'lo' ? 'ຈາກ' : 'From'} ${
-                                      n.actorRole
-                                        ? getRoleLabel(n.actorRole, lang)
-                                        : lang === 'lo'
-                                          ? 'ທີມງານ'
-                                          : 'Team'
-                                    }: ${n.actorName} · `
-                                  : ''}
-                                {lang === 'lo' ? 'ຜູ້ນຳ:' : 'Lead(s):'}{' '}
-                                {n.shiftLeaders
-                                  .map((l) =>
-                                    resolveLeaderDisplayName(
-                                      l,
-                                      directory?.leaders,
-                                    ),
-                                  )
-                                  .join(', ') ||
-                                  (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin')}
-                              </p>
-                              <span className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-semibold text-[#FB5A0A] group-hover:underline">
-                                {linkLabel}
-                                <ArrowUpRight className="h-3 w-3 shrink-0" />
-                              </span>
-                            </button>
-                          );
-                        })
-                      )}
-                    </div>
-                  </div>
-                )}
               </div>
             )}
 
@@ -2472,6 +2039,27 @@ export default function App() {
           setAdminShiftModalOpen(false);
         }}
       />
+
+      {/* Slide-out Actionable Notification Center Drawer */}
+      {currentUser && effectiveUser && (
+        <NotificationCenterDrawer
+          open={notifMenuOpen}
+          onClose={() => setNotifMenuOpen(false)}
+          lang={lang}
+          currentUser={currentUser}
+          effectiveUser={effectiveUser}
+          notifications={visibleNotifications}
+          unreadCount={visibleUnreadCount}
+          leaders={directory?.leaders}
+          projectWindow={projectNotifWindow}
+          onMarkAllRead={() => handleMarkNotificationsRead()}
+          onNotificationClick={handleNotificationClick}
+          onQuickJump={(section) => {
+            setNotifMenuOpen(false);
+            handleOpenAccountSection(section);
+          }}
+        />
+      )}
 
       {/* Explicit Reload Data Confirmation Modal */}
       <ConfirmDialog

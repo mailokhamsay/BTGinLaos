@@ -257,6 +257,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [highlightedShiftId, setHighlightedShiftId] = useState<string | null>(
     null,
   );
+  const [highlightedVolunteerKey, setHighlightedVolunteerKey] = useState<
+    string | null
+  >(null);
+  const lastOpenedCertFocusTsRef = useRef<number | null>(null);
   const [certSearch, setCertSearch] = useState('');
   const [selectedCertificate, setSelectedCertificate] =
     useState<VolunteerCertificateSummary | null>(null);
@@ -345,7 +349,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     };
   }, [onDirtyChange]);
 
-  // Deep-link from notifications directly to target Account section / certificate / shift
+  // Deep-link from notifications directly to target Account section / certificate / shift / row
   useEffect(() => {
     if (!focusTarget || !currentUser) return;
 
@@ -355,6 +359,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       !['all volunteers', 'admin', 'volunteer lead', 'volunteer leads', 'system'].includes(
         cleanName.toLowerCase(),
       );
+    const normVolKey = isSpecificVolunteerName
+      ? normalizeCertificateNameKey(cleanName)
+      : null;
 
     if (focusTarget.section === 'certificates') {
       setCertYearFilter('all');
@@ -386,6 +393,43 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         targetEl = document.querySelector<HTMLElement>(
           `[data-my-shift-id="${CSS.escape(focusTarget.shiftId)}"]`,
         );
+      } else if (focusTarget.section === 'completion-verify') {
+        if (focusTarget.shiftId && normVolKey) {
+          targetEl = document.querySelector<HTMLElement>(
+            `[data-completion-row="${CSS.escape(`${focusTarget.shiftId}::${normVolKey}`)}"]`,
+          );
+        }
+        if (!targetEl && focusTarget.shiftId) {
+          targetEl = document.querySelector<HTMLElement>(
+            `[data-completion-shift="${CSS.escape(focusTarget.shiftId)}"]`,
+          );
+        }
+      } else if (focusTarget.section === 'cancel-requests') {
+        if (focusTarget.shiftId && normVolKey) {
+          targetEl = document.querySelector<HTMLElement>(
+            `[data-cancel-row="${CSS.escape(`${focusTarget.shiftId}::${normVolKey}`)}"]`,
+          );
+        }
+        if (!targetEl && focusTarget.shiftId) {
+          targetEl = document.querySelector<HTMLElement>(
+            `[data-cancel-shift="${CSS.escape(focusTarget.shiftId)}"]`,
+          );
+        }
+      } else if (focusTarget.section === 'pending-approvals') {
+        if (focusTarget.shiftId && normVolKey) {
+          targetEl = document.querySelector<HTMLElement>(
+            `[data-approval-row="${CSS.escape(`${focusTarget.shiftId}::${normVolKey}`)}"]`,
+          );
+        }
+        if (!targetEl && focusTarget.shiftId) {
+          targetEl = document.querySelector<HTMLElement>(
+            `[data-approval-shift="${CSS.escape(focusTarget.shiftId)}"]`,
+          );
+        }
+      } else if (focusTarget.section === 'certificates' && normVolKey) {
+        targetEl = document.querySelector<HTMLElement>(
+          `[data-cert-row="${CSS.escape(normVolKey)}"]`,
+        );
       }
 
       if (!targetEl) {
@@ -416,13 +460,15 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
         setHighlightedSection(resolvedSection);
         setHighlightedShiftId(focusTarget.shiftId || null);
+        setHighlightedVolunteerKey(normVolKey);
       }
     }, 90);
 
     const clearTimer = window.setTimeout(() => {
       setHighlightedSection(null);
       setHighlightedShiftId(null);
-    }, 3600);
+      setHighlightedVolunteerKey(null);
+    }, 4200);
 
     return () => {
       window.clearTimeout(scrollTimer);
@@ -891,6 +937,36 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     certYearFilter,
     defaultProjectPeriod,
   ]);
+
+  // Auto-open the exact CertificateModal when deep-linked from a certificate notification
+  useEffect(() => {
+    if (!focusTarget?.openCertificateModal || !currentUser) return;
+    if (lastOpenedCertFocusTsRef.current === focusTarget.ts) return;
+
+    if (focusTarget.section === 'my-certificate') {
+      if (myCertificateSummary) {
+        lastOpenedCertFocusTsRef.current = focusTarget.ts;
+        setSelectedCertificate(myCertificateSummary);
+      }
+      return;
+    }
+
+    if (focusTarget.section === 'certificates') {
+      const cleanName = (focusTarget.volunteerName || '').trim();
+      if (cleanName.length >= 2) {
+        const targetKey = normalizeCertificateNameKey(cleanName);
+        const exactMatch =
+          allCertificates.find((c) => c.key === targetKey) ||
+          allCertificates.find((c) =>
+            normalizeCertificateNameKey(c.fullName).includes(targetKey),
+          );
+        if (exactMatch) {
+          lastOpenedCertFocusTsRef.current = focusTarget.ts;
+          setSelectedCertificate(exactMatch);
+        }
+      }
+    }
+  }, [focusTarget, currentUser, myCertificateSummary, allCertificates]);
 
   const handleAdminUpdateResetCode = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -3138,13 +3214,25 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           <div className="divide-y divide-sky-200/70 rounded-xl border border-sky-200 bg-white">
             {pendingCompletionVerifications.map(
               ({ shift, participant, reason, noAssignedLeader }) => {
-                const volSummary = certSummaryByNameKey.get(
-                  normalizeCertificateNameKey(participant.name),
+                const participantKey = normalizeCertificateNameKey(
+                  participant.name,
                 );
+                const volSummary = certSummaryByNameKey.get(participantKey);
+                const isRowHighlighted =
+                  highlightedSection === 'completion-verify' &&
+                  highlightedShiftId === shift.id &&
+                  (!highlightedVolunteerKey ||
+                    highlightedVolunteerKey === participantKey);
                 return (
                   <div
                     key={`acct-complete-${shift.id}-${participant.id}`}
-                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                    data-completion-shift={shift.id}
+                    data-completion-row={`${shift.id}::${participantKey}`}
+                    className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs transition-colors ${
+                      isRowHighlighted
+                        ? 'bg-[#FB5A0A]/10 ring-2 ring-inset ring-[#FB5A0A]/60'
+                        : ''
+                    }`}
                   >
                     <div className="space-y-1 max-w-2xl">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -3310,10 +3398,24 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           <div className="divide-y divide-rose-200/70 rounded-xl border border-rose-200 bg-white">
             {pendingCancelRequests.map(({ shift, participant }) => {
               const shiftCap = getShiftCapacityState(shift);
+              const participantKey = normalizeCertificateNameKey(
+                participant.name,
+              );
+              const isRowHighlighted =
+                highlightedSection === 'cancel-requests' &&
+                highlightedShiftId === shift.id &&
+                (!highlightedVolunteerKey ||
+                  highlightedVolunteerKey === participantKey);
               return (
                 <div
                   key={`acct-cancel-${shift.id}-${participant.id}`}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                  data-cancel-shift={shift.id}
+                  data-cancel-row={`${shift.id}::${participantKey}`}
+                  className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs transition-colors ${
+                    isRowHighlighted
+                      ? 'bg-[#FB5A0A]/10 ring-2 ring-inset ring-[#FB5A0A]/60'
+                      : ''
+                  }`}
                 >
                   <div className="space-y-1 max-w-2xl">
                     <div>
@@ -3417,10 +3519,25 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               </div>
             </div>
             <div className="divide-y divide-amber-200/70 rounded-xl border border-amber-200 bg-white">
-              {pendingShiftApprovals.map(({ shift, participant }) => (
+              {pendingShiftApprovals.map(({ shift, participant }) => {
+                const participantKey = normalizeCertificateNameKey(
+                  participant.name,
+                );
+                const isRowHighlighted =
+                  highlightedSection === 'pending-approvals' &&
+                  highlightedShiftId === shift.id &&
+                  (!highlightedVolunteerKey ||
+                    highlightedVolunteerKey === participantKey);
+                return (
                 <div
                   key={`${shift.id}-${participant.id}`}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                  data-approval-shift={shift.id}
+                  data-approval-row={`${shift.id}::${participantKey}`}
+                  className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs transition-colors ${
+                    isRowHighlighted
+                      ? 'bg-[#FB5A0A]/10 ring-2 ring-inset ring-[#FB5A0A]/60'
+                      : ''
+                  }`}
                 >
                   <div>
                     <span className="font-bold text-[#111111]">
@@ -3472,7 +3589,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
@@ -3903,8 +4021,20 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       ? c.approvedCompletedCount
                       : null;
 
+                  const isCertRowHighlighted =
+                    highlightedSection === 'certificates' &&
+                    highlightedVolunteerKey === c.key;
+
                   return (
-                    <tr key={c.key} className="hover:bg-orange-50/30">
+                    <tr
+                      key={c.key}
+                      data-cert-row={c.key}
+                      className={`transition-colors ${
+                        isCertRowHighlighted
+                          ? 'bg-[#FB5A0A]/10 ring-2 ring-inset ring-[#FB5A0A]/60'
+                          : 'hover:bg-orange-50/30'
+                      }`}
+                    >
                       <td className="px-4 py-3 font-semibold text-[#111111]">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span>{c.fullName}</span>

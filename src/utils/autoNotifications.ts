@@ -336,6 +336,7 @@ export function evaluateAutomatedNotifications(
 
     for (const s of cohortShifts) {
       const pendingParticipants: ShiftParticipant[] = [];
+      const awaitingStep1VerifyParticipants: ShiftParticipant[] = [];
       const shiftLeadersNorm = s.leaders
         .map((l) => normalizeLeader(l))
         .filter(Boolean);
@@ -345,36 +346,51 @@ export function evaluateAutomatedNotifications(
         if (!isApprovedParticipant(p)) continue;
         if (p.status === 'Complete') {
           const k = normalizeNameKey(p.name);
-          if (
-            k &&
-            !verifiedCertKeys.has(k) &&
-            (leaderVerifiedCertKeys.has(k) || !hasAssignedLead)
-          ) {
-            leaderVerifiedPendingAdminNames.add(p.name.trim());
+          if (k && !verifiedCertKeys.has(k)) {
+            if (leaderVerifiedCertKeys.has(k) || !hasAssignedLead) {
+              leaderVerifiedPendingAdminNames.add(p.name.trim());
+            }
+            if (!leaderVerifiedCertKeys.has(k)) {
+              awaitingStep1VerifyParticipants.push(p);
+            }
           }
         } else if (p.status !== 'Not show up') {
           pendingParticipants.push(p);
         }
       }
 
-      if (pendingParticipants.length > 0) {
-        totalPendingLeadChecks += pendingParticipants.length;
+      const verifyCandidates =
+        pendingParticipants.length > 0
+          ? pendingParticipants
+          : awaitingStep1VerifyParticipants;
+
+      if (verifyCandidates.length > 0) {
+        totalPendingLeadChecks += verifyCandidates.length;
         const activeMilestone = milestones[milestones.length - 1];
         const leadNotifId = `auto-lead-verify-${cohortYear}-${activeMilestone}-${s.id}`;
         if (!existingIds.has(leadNotifId)) {
           existingIds.add(leadNotifId);
-          const namesPreview = pendingParticipants
+          const namesPreview = verifyCandidates
             .slice(0, 4)
             .map((p) => p.nickname?.trim() || p.name)
             .join(', ');
           const extra =
-            pendingParticipants.length > 4
-              ? ` +${pendingParticipants.length - 4} more`
+            verifyCandidates.length > 4
+              ? ` +${verifyCandidates.length - 4} more`
               : '';
           const dayLabel =
             activeMilestone === 'day10'
               ? 'Post-Project Follow-up'
               : '1-Week Post-Project Verification Open';
+
+          const actionDetail =
+            pendingParticipants.length > 0
+              ? hasAssignedLead
+                ? `${dayLabel} (1 week after ${lastDate}): Please confirm attendance & verify records for ${pendingParticipants.length} volunteer(s) (${namesPreview}${extra}) so Admin can approve certificates.`
+                : `${dayLabel} — Admin Direct Verify (No Leader assigned): Please verify ${pendingParticipants.length} volunteer(s) (${namesPreview}${extra}) and approve certificates directly.`
+              : hasAssignedLead
+                ? `${dayLabel} (1 week after ${lastDate}): Attendance is complete — please verify records (Step 1) for ${awaitingStep1VerifyParticipants.length} volunteer(s) (${namesPreview}${extra}) so Admin can give final Certificate approval.`
+                : `${dayLabel} — Admin Direct Verify (No Leader assigned): Attendance is complete for ${awaitingStep1VerifyParticipants.length} volunteer(s) (${namesPreview}${extra}) — ready for direct Admin Certificate approval.`;
 
           created.push({
             id: leadNotifId,
@@ -387,9 +403,7 @@ export function evaluateAutomatedNotifications(
             volunteerName: `${namesPreview}${extra}`,
             volunteerPhone: '—',
             volunteerRole: hasAssignedLead ? 'Volunteer Lead' : 'Admin',
-            summary: hasAssignedLead
-              ? `${dayLabel} (1 week after ${lastDate}): Please verify ${pendingParticipants.length} volunteer(s) (${namesPreview}${extra}) as Completed or Not Show Up and verify their records so Admin can approve certificates.`
-              : `${dayLabel} — Admin Direct Verify (No Leader assigned): Please verify ${pendingParticipants.length} volunteer(s) (${namesPreview}${extra}) and approve certificates directly.`,
+            summary: actionDetail,
             actorName: 'Post-Project Verification (1 Week)',
             targetUserIds: [],
             targetUserPhones: [],

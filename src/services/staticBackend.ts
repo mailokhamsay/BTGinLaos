@@ -3824,7 +3824,7 @@ export const staticBackend = {
       summary: `${record.fullName} submitted an Early Certificate Request (${completedCount} completed shift${completedCount === 1 ? '' : 's'}, 0 remaining scheduled shifts)${fallbackText} — awaiting Leader verification & Admin approval${cleanNote ? ` · "${cleanNote}"` : ''}`,
       actor: user,
       targetTab: 'account',
-      markReadForActor: true,
+      markReadForActor: false,
     });
     saveStore(store);
 

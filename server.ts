@@ -4099,7 +4099,7 @@ async function createServer() {
         actor: user,
         targetUserId: user.id,
         targetTab: 'account',
-        markReadForActor: true,
+        markReadForActor: false,
       });
       saveStoreToDisk();
       res.json({

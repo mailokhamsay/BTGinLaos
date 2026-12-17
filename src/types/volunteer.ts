@@ -310,5 +310,6 @@ export interface AccountFocusTarget {
   section: AccountFocusSection;
   shiftId?: string;
   volunteerName?: string;
+  openCertificateModal?: boolean;
   ts: number;
 }
