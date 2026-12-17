@@ -215,6 +215,25 @@ function phoneLookupKey(raw: string): string {
   return digits;
 }
 
+// Connected Server-Sent Events (SSE) clients for real-time cross-device updates
+const sseClients = new Set<Response>();
+
+function broadcastRealtimeUpdate(reason = 'mutation'): void {
+  if (sseClients.size === 0) return;
+  const payload = `data: ${JSON.stringify({
+    type: 'store_updated',
+    reason,
+    ts: Date.now(),
+  })}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.write(payload);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
 function saveStoreToDisk(): void {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -234,6 +253,7 @@ function saveStoreToDisk(): void {
     const tmpPath = `${DATA_FILE}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
     fs.renameSync(tmpPath, DATA_FILE);
+    broadcastRealtimeUpdate('mutation');
   } catch (err) {
     console.error('Failed to persist store to disk:', err);
   }
@@ -2188,8 +2208,35 @@ async function createServer() {
     res.json({ user: sanitizeUser(user), directory: directoryStore });
   });
 
+  // Real-time Server-Sent Events stream for instant updates across browsers/devices
+  app.get('/api/events', (req: AuthedRequest, res: Response) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    res.write(`: connected\n\n`);
+    sseClients.add(res);
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(`: ping ${Date.now()}\n\n`);
+      } catch {
+        clearInterval(heartbeat);
+        sseClients.delete(res);
+      }
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      sseClients.delete(res);
+    });
+  });
+
   // Get schedule, directory, guidelines, and verified certificate records
   app.get('/api/schedule', (req: AuthedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       shifts: sanitizeScheduleForViewer(scheduleStore, req.authUser),
       directory: directoryStore,

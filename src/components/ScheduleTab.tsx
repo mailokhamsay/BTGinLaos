@@ -929,7 +929,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   disabled={isBusy}
                   className="min-h-[34px] rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  {copy.schedule.leaveShift}
+                  {isBusy
+                    ? lang === 'lo'
+                      ? 'ກຳລັງອອກຈາກຮອບ...'
+                      : 'Leaving...'
+                    : copy.schedule.leaveShift}
                 </button>
               )}
             </div>
@@ -951,7 +955,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               }`}
             >
               <UserPlus className="h-3.5 w-3.5" />
-              {joinLabel}
+              {isBusy
+                ? lang === 'lo'
+                  ? 'ກຳລັງເຂົ້າຮ່ວມ...'
+                  : 'Joining...'
+                : joinLabel}
             </button>
           </div>
         ) : (
@@ -966,7 +974,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             }`}
           >
             <UserPlus className="h-3.5 w-3.5" />
-            {joinLabel}
+            {isBusy
+              ? lang === 'lo'
+                ? 'ກຳລັງເຂົ້າຮ່ວມ...'
+                : 'Joining...'
+              : joinLabel}
           </button>
         )}
       </div>
@@ -1220,7 +1232,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   disabled={isBusy}
                   className="min-h-[42px] w-full inline-flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
                 >
-                  {copy.schedule.leaveShift}
+                  {isBusy
+                    ? lang === 'lo'
+                      ? 'ກຳລັງອອກຈາກຮອບ...'
+                      : 'Leaving...'
+                    : copy.schedule.leaveShift}
                 </button>
               )}
             </div>
@@ -1237,7 +1253,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             }`}
           >
             <UserPlus className="h-4 w-4" />
-            {joinLabel}
+            {isBusy
+              ? lang === 'lo'
+                ? 'ກຳລັງເຂົ້າຮ່ວມ...'
+                : 'Joining...'
+              : joinLabel}
           </button>
         )}
       </div>
@@ -2674,6 +2694,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         }
         cancelLabel={lang === 'lo' ? 'ກັບຄືນ' : 'Go Back'}
         loading={Boolean(pendingJoinShift && busyShiftId === pendingJoinShift.id)}
+        loadingLabel={lang === 'lo' ? 'ກຳລັງເຂົ້າຮ່ວມ...' : 'Joining...'}
         onConfirm={() => void handleConfirmJoin()}
         onCancel={() => {
           if (!busyShiftId) setPendingJoinShift(null);

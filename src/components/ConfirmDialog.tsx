@@ -14,6 +14,7 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   tone?: 'primary' | 'danger';
   loading?: boolean;
+  loadingLabel?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -29,6 +30,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   cancelLabel,
   tone = 'primary',
   loading = false,
+  loadingLabel,
   onConfirm,
   onCancel,
 }) => {
@@ -129,9 +131,8 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             }`}
           >
             {loading
-              ? lang === 'lo'
-                ? 'ກຳລັງດຳເນີນການ...'
-                : 'Processing...'
+              ? loadingLabel ||
+                (lang === 'lo' ? 'ກຳລັງດຳເນີນການ...' : 'Processing...')
               : confirmLabel}
           </button>
         </div>

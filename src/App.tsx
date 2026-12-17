@@ -30,6 +30,7 @@ import {
   CertificateType,
   CertificateVerificationRecord,
   ShiftNotification,
+  ShiftParticipant,
   ShiftSlot,
   ShiftStatus,
   UILanguage,
@@ -38,10 +39,15 @@ import {
 import {
   formatDateWithYear,
   getDisplayName,
+  getShiftCapacityState,
+  isExemptFromShiftLimit,
+  isShiftWithinOneWeek,
+  normalizePhoneKey,
   resolveLeaderDisplayName,
 } from './utils/shiftHelpers.ts';
 import {
   apiService,
+  isStaticHostMode,
   loadAppsScriptConfig,
   saveAppsScriptConfig,
   type SupportDirectoryState,
@@ -55,6 +61,7 @@ import {
   isMainAdminEmail,
 } from './firebase.ts';
 import { subscribeLiveCloudState } from './services/firestoreSyncService.ts';
+import { subscribeRealtimeSync } from './utils/realtimeSync.ts';
 import { getLatestProjectScheduleWindow } from './utils/autoNotifications.ts';
 import { initWorkspaceAuth } from './services/workspaceService.ts';
 import { normalizeLeaderName } from './data/initialSchedule.ts';
@@ -121,6 +128,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [reloading, setReloading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [realtimeSyncTick, setRealtimeSyncTick] = useState(0);
 
   const [currentUser, setCurrentUser] = useState<VolunteerUser | null>(null);
   const [adminViewRole, setAdminViewRole] = useState<AdminPreviewRole>('admin');
@@ -298,30 +306,45 @@ export default function App() {
   const copy = UI_COPY[lang];
 
   const fetchSchedule = useCallback(
-    async (isManualReload = false) => {
-      if (isManualReload) {
-        setReloading(true);
-      } else {
-        setLoading(true);
+    async (
+      options: boolean | { isManualReload?: boolean; silent?: boolean } = false,
+    ) => {
+      const isManualReload =
+        typeof options === 'boolean' ? options : Boolean(options.isManualReload);
+      const silent =
+        typeof options === 'object' ? Boolean(options.silent) : false;
+
+      if (!silent) {
+        if (isManualReload) {
+          setReloading(true);
+        } else {
+          setLoading(true);
+        }
+        setLoadError(null);
       }
-      setLoadError(null);
+
       try {
         const res = await apiService.getSchedule(config.webAppUrl || undefined);
         setShifts(res.shifts);
         if (res.directory) setDirectory(res.directory);
         if (res.guidelines) setGuidelines(res.guidelines);
         if (res.certificateRecords) setCertificateRecords(res.certificateRecords);
+        setLoadError(null);
       } catch (err) {
-        setLoadError(
-          err instanceof Error
-            ? err.message
-            : lang === 'lo'
-              ? 'ບໍ່ສາມາດໂຫຼດຕາຕະລາງອາສາສະໝັກໄດ້.'
-              : 'Could not load volunteer schedule.',
-        );
+        if (!silent) {
+          setLoadError(
+            err instanceof Error
+              ? err.message
+              : lang === 'lo'
+                ? 'ບໍ່ສາມາດໂຫຼດຕາຕະລາງອາສາສະໝັກໄດ້.'
+                : 'Could not load volunteer schedule.',
+          );
+        }
       } finally {
-        setLoading(false);
-        setReloading(false);
+        if (!silent) {
+          setLoading(false);
+          setReloading(false);
+        }
       }
     },
     [config.webAppUrl, lang],
@@ -331,31 +354,38 @@ export default function App() {
     fetchSchedule();
   }, [fetchSchedule]);
 
-  // Real-time live Firestore subscription so every newly added schedule, booking,
-  // guideline, directory entry, and certificate approval updates across all devices.
+  // Real-time live Firestore subscription — only overwrites local UI state in static-host mode
+  // so stale Firestore snapshots never overwrite the live Express backend server.
   useEffect(() => {
     if (!isFirebaseReady()) return;
     const unsubscribe = subscribeLiveCloudState({
       onShiftsChange: (cloudShifts, hasData) => {
         setCloudHasLiveShifts(hasData);
-        if (hasData) {
+        if (hasData && isStaticHostMode()) {
           staticBackend.hydrateFromCloud({ shifts: cloudShifts });
           setShifts(cloudShifts);
           setLoading(false);
+          setRealtimeSyncTick((t) => t + 1);
         }
       },
       onGuidelinesChange: (cloudGuidelines) => {
-        staticBackend.hydrateFromCloud({ guidelines: cloudGuidelines });
-        setGuidelines(cloudGuidelines);
+        if (isStaticHostMode()) {
+          staticBackend.hydrateFromCloud({ guidelines: cloudGuidelines });
+          setGuidelines(cloudGuidelines);
+        }
       },
       onDirectoryChange: (cloudDirectory) => {
-        staticBackend.hydrateFromCloud({ directory: cloudDirectory });
-        setDirectory(cloudDirectory);
+        if (isStaticHostMode()) {
+          staticBackend.hydrateFromCloud({ directory: cloudDirectory });
+          setDirectory(cloudDirectory);
+          setRealtimeSyncTick((t) => t + 1);
+        }
       },
       onCertificatesChange: (cloudRecords) => {
-        if (cloudRecords.length > 0) {
+        if (cloudRecords.length > 0 && isStaticHostMode()) {
           staticBackend.hydrateFromCloud({ certificateRecords: cloudRecords });
           setCertificateRecords(cloudRecords);
+          setRealtimeSyncTick((t) => t + 1);
         }
       },
     });
@@ -380,7 +410,7 @@ export default function App() {
     apiService.getCurrentSession().then((user) => {
       if (active && user) {
         setCurrentUser(user);
-        fetchSchedule();
+        void fetchSchedule({ silent: true });
       }
     });
     return () => {
@@ -411,6 +441,19 @@ export default function App() {
     }, 20000);
     return () => window.clearInterval(timer);
   }, [currentUser, refreshNotifications]);
+
+  // Unified real-time sync: SSE server events + cross-tab BroadcastChannel/storage + focus/online
+  useEffect(() => {
+    const unsubscribe = subscribeRealtimeSync(
+      () => {
+        setRealtimeSyncTick((t) => t + 1);
+        void fetchSchedule({ silent: true });
+        void refreshNotifications();
+      },
+      { enableSse: !isStaticHostMode() },
+    );
+    return unsubscribe;
+  }, [fetchSchedule, refreshNotifications]);
 
   useEffect(() => {
     const storageKey = `btg_followed_shifts_${currentUser?.id || 'guest'}`;
@@ -719,26 +762,78 @@ export default function App() {
       setActiveTab('account');
       return false;
     }
-    const res = await apiService.bookShift(
-      shift,
-      currentUser,
-      undefined,
-      config.webAppUrl || undefined,
+
+    const previousShift = structuredClone(shift);
+    const userPhoneKey = normalizePhoneKey(currentUser.phone);
+    const alreadyJoined = shift.participants.some(
+      (p) =>
+        (p.volunteerId && p.volunteerId === currentUser.id) ||
+        (userPhoneKey.length >= 7 && normalizePhoneKey(p.phone) === userPhoneKey),
     );
-    replaceShiftInState(res.shift);
-    refreshNotifications();
-    const joinedShift = res.shift;
-    pushUndoAction(
-      lang === 'lo'
-        ? `ເຂົ້າຮ່ວມຮອບ ${formatDateWithYear(shift.date, lang)} (${shift.timeRange}) ແລ້ວ`
-        : `Joined shift ${formatDateWithYear(shift.date, lang)} (${shift.timeRange})`,
-      async () => {
-        const left = await apiService.cancelShift(joinedShift);
-        replaceShiftInState(left.shift);
-        refreshNotifications();
-      },
-    );
-    return res.pendingAdminApproval;
+
+    // Optimistic UI update so spots, capacity, My Shifts & attendance update instantaneously
+    if (!alreadyJoined) {
+      const capState = getShiftCapacityState(shift);
+      const isExempt = isExemptFromShiftLimit({
+        preferredRole: currentUser.preferredRole,
+        participationMode: currentUser.participationMode || 'onsite',
+      });
+      const optimisticPending = !isExempt && capState.needsAdminApproval;
+
+      const optimisticParticipant: ShiftParticipant = {
+        id: `optimistic-${currentUser.id}-${Date.now()}`,
+        volunteerId: currentUser.id,
+        name: currentUser.fullName,
+        nickname: currentUser.nickname,
+        phone: currentUser.phone,
+        email: currentUser.email,
+        languages: currentUser.languages,
+        role: currentUser.preferredRole,
+        participationMode: currentUser.participationMode || 'onsite',
+        status: 'Pending',
+        approvalStatus: optimisticPending ? 'pending_admin' : 'approved',
+        joinedAt: new Date().toISOString(),
+      };
+
+      replaceShiftInState({
+        ...shift,
+        participants: [...shift.participants, optimisticParticipant],
+      });
+    }
+
+    try {
+      const res = await apiService.bookShift(
+        shift,
+        currentUser,
+        undefined,
+        config.webAppUrl || undefined,
+      );
+      // Reconcile optimistic state with authoritative server shift
+      replaceShiftInState(res.shift);
+      setRealtimeSyncTick((t) => t + 1);
+      refreshNotifications();
+      void fetchSchedule({ silent: true });
+
+      const joinedShift = res.shift;
+      pushUndoAction(
+        lang === 'lo'
+          ? `ເຂົ້າຮ່ວມຮອບ ${formatDateWithYear(shift.date, lang)} (${shift.timeRange}) ແລ້ວ`
+          : `Joined shift ${formatDateWithYear(shift.date, lang)} (${shift.timeRange})`,
+        async () => {
+          const left = await apiService.cancelShift(joinedShift);
+          replaceShiftInState(left.shift);
+          setRealtimeSyncTick((t) => t + 1);
+          refreshNotifications();
+          void fetchSchedule({ silent: true });
+        },
+      );
+      return res.pendingAdminApproval;
+    } catch (err) {
+      // Automatic state rollback + silent re-fetch so stale capacity is immediately corrected
+      replaceShiftInState(previousShift);
+      void fetchSchedule({ silent: true });
+      throw err;
+    }
   };
 
   const handleDecideShiftApproval = async (
@@ -753,6 +848,7 @@ export default function App() {
       decision,
     );
     replaceShiftInState(updated);
+    setRealtimeSyncTick((t) => t + 1);
     refreshNotifications();
     pushUndoAction(
       lang === 'lo'
@@ -765,6 +861,7 @@ export default function App() {
       async () => {
         const restored = await apiService.adminRestoreShifts([prevSnapshot]);
         setShifts(restored);
+        setRealtimeSyncTick((t) => t + 1);
         refreshNotifications();
       },
     );
@@ -781,49 +878,111 @@ export default function App() {
     pendingCancelApproval?: boolean;
     withdrewCancelRequest?: boolean;
   }> => {
-    const res = await apiService.cancelShift(shift, options);
-    replaceShiftInState(res.shift);
-    refreshNotifications();
+    const previousShift = structuredClone(shift);
 
-    const formattedShiftDate = formatDateWithYear(shift.date, lang);
-    if (res.pendingCancelApproval) {
-      const updatedShift = res.shift;
-      pushUndoAction(
-        lang === 'lo'
-          ? `ສົ່ງຄຳຂໍຍົກເລີກຮອບ ${formattedShiftDate} ແລ້ວ`
-          : `Submitted cancel request for ${formattedShiftDate}`,
-        async () => {
-          const withdrawn = await apiService.cancelShift(updatedShift, {
-            withdrawCancelRequest: true,
+    // Optimistically update participant list / cancel request state before server response
+    if (currentUser) {
+      const userPhoneKey = normalizePhoneKey(currentUser.phone);
+      const matchesUser = (p: ShiftParticipant) =>
+        (p.volunteerId && p.volunteerId === currentUser.id) ||
+        (userPhoneKey.length >= 7 && normalizePhoneKey(p.phone) === userPhoneKey);
+      const target = shift.participants.find(matchesUser);
+
+      if (target) {
+        if (options?.withdrawCancelRequest) {
+          replaceShiftInState({
+            ...shift,
+            participants: shift.participants.map((p) =>
+              p.id === target.id ? { ...p, cancelRequest: undefined } : p,
+            ),
           });
-          replaceShiftInState(withdrawn.shift);
-          refreshNotifications();
-        },
-      );
-    } else if (!res.withdrewCancelRequest && currentUser) {
-      const userSnap = currentUser;
-      const updatedShift = res.shift;
-      pushUndoAction(
-        lang === 'lo'
-          ? `ຍົກເລີກການເຂົ້າຮ່ວມຮອບ ${formattedShiftDate} ແລ້ວ`
-          : `Canceled shift ${formattedShiftDate} (${shift.timeRange})`,
-        async () => {
-          const rejoined = await apiService.bookShift(
-            updatedShift,
-            userSnap,
-            undefined,
-            config.webAppUrl || undefined,
-          );
-          replaceShiftInState(rejoined.shift);
-          refreshNotifications();
-        },
-      );
+        } else if (
+          isShiftWithinOneWeek(shift) &&
+          target.approvalStatus !== 'pending_admin' &&
+          options?.reason &&
+          options?.coverVolunteer
+        ) {
+          replaceShiftInState({
+            ...shift,
+            participants: shift.participants.map((p) =>
+              p.id === target.id
+                ? {
+                    ...p,
+                    cancelRequest: {
+                      status: 'pending_approval',
+                      reason: options.reason || '',
+                      coverVolunteer: options.coverVolunteer || '',
+                      requestedAt: new Date().toISOString(),
+                    },
+                  }
+                : p,
+            ),
+          });
+        } else {
+          replaceShiftInState({
+            ...shift,
+            participants: shift.participants.filter((p) => p.id !== target.id),
+          });
+        }
+      }
     }
 
-    return {
-      pendingCancelApproval: res.pendingCancelApproval,
-      withdrewCancelRequest: res.withdrewCancelRequest,
-    };
+    try {
+      const res = await apiService.cancelShift(shift, options);
+      replaceShiftInState(res.shift);
+      setRealtimeSyncTick((t) => t + 1);
+      refreshNotifications();
+      void fetchSchedule({ silent: true });
+
+      const formattedShiftDate = formatDateWithYear(shift.date, lang);
+      if (res.pendingCancelApproval) {
+        const updatedShift = res.shift;
+        pushUndoAction(
+          lang === 'lo'
+            ? `ສົ່ງຄຳຂໍຍົກເລີກຮອບ ${formattedShiftDate} ແລ້ວ`
+            : `Submitted cancel request for ${formattedShiftDate}`,
+          async () => {
+            const withdrawn = await apiService.cancelShift(updatedShift, {
+              withdrawCancelRequest: true,
+            });
+            replaceShiftInState(withdrawn.shift);
+            setRealtimeSyncTick((t) => t + 1);
+            refreshNotifications();
+            void fetchSchedule({ silent: true });
+          },
+        );
+      } else if (!res.withdrewCancelRequest && currentUser) {
+        const userSnap = currentUser;
+        const updatedShift = res.shift;
+        pushUndoAction(
+          lang === 'lo'
+            ? `ຍົກເລີກການເຂົ້າຮ່ວມຮອບ ${formattedShiftDate} ແລ້ວ`
+            : `Canceled shift ${formattedShiftDate} (${shift.timeRange})`,
+          async () => {
+            const rejoined = await apiService.bookShift(
+              updatedShift,
+              userSnap,
+              undefined,
+              config.webAppUrl || undefined,
+            );
+            replaceShiftInState(rejoined.shift);
+            setRealtimeSyncTick((t) => t + 1);
+            refreshNotifications();
+            void fetchSchedule({ silent: true });
+          },
+        );
+      }
+
+      return {
+        pendingCancelApproval: res.pendingCancelApproval,
+        withdrewCancelRequest: res.withdrewCancelRequest,
+      };
+    } catch (err) {
+      // Automatic rollback + silent re-fetch on failure
+      replaceShiftInState(previousShift);
+      void fetchSchedule({ silent: true });
+      throw err;
+    }
   };
 
   const handleDecideCancelRequest = async (
@@ -990,8 +1149,18 @@ export default function App() {
   };
 
   const handleAuthSuccess = (user: VolunteerUser) => {
+    const wasSignedOut = !currentUser;
     setCurrentUser(user);
-    fetchSchedule();
+    setRealtimeSyncTick((t) => t + 1);
+    void fetchSchedule({ silent: true });
+    if (wasSignedOut) {
+      const displayName = getDisplayName(user, user.fullName);
+      showBriefFeedback(
+        lang === 'lo'
+          ? `ຍິນດີຕ້ອນຮັບ, ${displayName}! ບັນຊີຂອງທ່ານພ້ອມໃຊ້ງານແລ້ວ.`
+          : `Welcome, ${displayName}! Your account is active and synced.`,
+      );
+    }
   };
 
   const handleSignOut = async () => {
@@ -1004,7 +1173,8 @@ export default function App() {
     setNotifications([]);
     setUnreadNotificationCount(0);
     setDirtySources({});
-    fetchSchedule();
+    setRealtimeSyncTick((t) => t + 1);
+    void fetchSchedule({ silent: true });
   };
 
   const handleConnectLiveCloud = async () => {
@@ -1862,6 +2032,7 @@ export default function App() {
                 directoryLeaders={directory?.leaders}
                 certificateRecords={certificateRecords}
                 notifications={notifications}
+                realtimeSyncTick={realtimeSyncTick}
                 appsScriptUrl={config.webAppUrl || undefined}
                 onAuthSuccess={handleAuthSuccess}
                 onSignOut={handleSignOut}
@@ -1878,7 +2049,9 @@ export default function App() {
                 }}
                 onShiftSaved={(updated) => {
                   replaceShiftInState(updated);
+                  setRealtimeSyncTick((t) => t + 1);
                   refreshNotifications();
+                  void fetchSchedule({ silent: true });
                 }}
                 onVerifyCertificate={handleVerifyCertificate}
                 onLeaderVerifyCertificate={handleLeaderVerifyCertificate}

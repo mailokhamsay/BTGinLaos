@@ -1522,8 +1522,8 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
             >
               {busy
                 ? isLo
-                  ? 'ກຳລັງສ້າງບັນຊີ...'
-                  : 'Creating profile...'
+                  ? 'ກຳລັງລົງທະບຽນ...'
+                  : 'Registering...'
                 : copy.account.registerBtn}
             </button>
           </form>

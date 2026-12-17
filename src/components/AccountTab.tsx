@@ -93,6 +93,7 @@ interface AccountTabProps {
   directoryLeaders?: LeaderContact[];
   certificateRecords: CertificateVerificationRecord[];
   notifications?: ShiftNotification[];
+  realtimeSyncTick?: number;
   appsScriptUrl?: string;
   onAuthSuccess: (user: VolunteerUser) => void;
   onSignOut: () => void;
@@ -167,6 +168,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   directoryLeaders = [],
   certificateRecords,
   notifications = [],
+  realtimeSyncTick = 0,
   appsScriptUrl,
   onAuthSuccess,
   onSignOut,
@@ -293,13 +295,17 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [customCertNote, setCustomCertNote] = useState('');
 
   useEffect(() => {
+    let active = true;
     apiService
       .getLeadStatus()
-      .then((res) => setLeadCodeConfigured(res.leadCodeConfigured))
+      .then((res) => {
+        if (active) setLeadCodeConfigured(res.leadCodeConfigured);
+      })
       .catch(() => undefined);
     apiService
       .getResetCodeStatus()
       .then((res) => {
+        if (!active) return;
         setResetCodeConfigured(res.resetCodeConfigured);
         setHasEnvResetCode(res.hasEnvResetCode);
       })
@@ -307,20 +313,33 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     if (currentUser) {
       apiService
         .adminGetRegisteredUsers()
-        .then((users) => setRecordedUsers(users))
-        .catch(() => setRecordedUsers([currentUser]));
+        .then((users) => {
+          if (!active) return;
+          const hasSelf = users.some((u) => u.id === currentUser.id);
+          setRecordedUsers(hasSelf ? users : [currentUser, ...users]);
+        })
+        .catch(() => {
+          if (active) setRecordedUsers([currentUser]);
+        });
     } else {
       setRecordedUsers([]);
     }
     if (currentUser?.preferredRole === 'Admin') {
       apiService
         .adminGetLeadGrants()
-        .then((grants) => setLeadGrants(grants))
-        .catch(() => setLeadGrants([]));
+        .then((grants) => {
+          if (active) setLeadGrants(grants);
+        })
+        .catch(() => {
+          if (active) setLeadGrants([]);
+        });
     } else {
       setLeadGrants([]);
     }
-  }, [currentUser]);
+    return () => {
+      active = false;
+    };
+  }, [currentUser, realtimeSyncTick, shifts.length]);
 
   // Track unsaved form edits for Reload / Leave guard
 

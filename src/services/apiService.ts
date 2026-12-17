@@ -34,6 +34,7 @@ import {
   syncVolunteerProfileToCloud,
   upsertCloudShift,
 } from './firestoreSyncService.ts';
+import { emitLocalRealtimeSync } from '../utils/realtimeSync.ts';
 
 /**
  * ============================================================================
@@ -197,7 +198,10 @@ async function tryBackendJson<T>(
 
   let res: Response;
   try {
-    res = await fetch(url, init);
+    res = await fetch(url, {
+      cache: 'no-store',
+      ...init,
+    });
   } catch {
     staticModeDetected = true;
     return { kind: 'no_backend' };
@@ -373,49 +377,58 @@ export const apiService = {
     appsScriptConnected?: boolean;
     appsScriptRowCount?: number;
   }> {
-    const [res, cloudSnap] = await Promise.all([
-      tryBackendJson<{
-        shifts: ShiftSlot[];
-        directory?: SupportDirectoryState;
-        guidelines?: GuidelineSection[];
-        certificateRecords?: CertificateVerificationRecord[];
-      }>(
-        '/api/schedule',
-        { headers: authHeaders() },
-        'Failed to load schedule',
-      ),
-      fetchLiveCloudSnapshot().catch(() => null),
-    ]);
+    const res = await tryBackendJson<{
+      shifts: ShiftSlot[];
+      directory?: SupportDirectoryState;
+      guidelines?: GuidelineSection[];
+      certificateRecords?: CertificateVerificationRecord[];
+    }>(
+      '/api/schedule',
+      { headers: authHeaders(), credentials: 'include' },
+      'Failed to load schedule',
+    );
 
-    if (cloudSnap) {
-      staticBackend.hydrateFromCloud({
-        shifts: cloudSnap.hasCloudShifts ? cloudSnap.shifts : undefined,
-        guidelines: cloudSnap.guidelines,
-        directory: cloudSnap.directory,
-        certificateRecords: cloudSnap.certificateRecords,
-      });
+    let shifts: ShiftSlot[];
+    let directory: SupportDirectoryState | undefined;
+    let guidelines: GuidelineSection[] | undefined;
+    let certificateRecords: CertificateVerificationRecord[] | undefined;
+
+    if (res.kind === 'ok') {
+      // Live Express backend is authoritative — never overwrite with stale Firestore snapshots
+      shifts = (res.data.shifts || []) as ShiftSlot[];
+      directory = res.data.directory as SupportDirectoryState | undefined;
+      guidelines = res.data.guidelines as GuidelineSection[] | undefined;
+      certificateRecords = res.data.certificateRecords as
+        | CertificateVerificationRecord[]
+        | undefined;
+    } else {
+      // Static-host fallback mode (e.g., GitHub Pages): combine Firestore cloud + staticBackend
+      const cloudSnap = await fetchLiveCloudSnapshot().catch(() => null);
+      if (cloudSnap) {
+        staticBackend.hydrateFromCloud({
+          shifts: cloudSnap.hasCloudShifts ? cloudSnap.shifts : undefined,
+          guidelines: cloudSnap.guidelines,
+          directory: cloudSnap.directory,
+          certificateRecords: cloudSnap.certificateRecords,
+        });
+      }
+      const fallbackData = staticBackend.getSchedule(memorySessionToken);
+      shifts = cloudSnap?.hasCloudShifts
+        ? cloudSnap.shifts
+        : (fallbackData.shifts as ShiftSlot[]);
+      directory =
+        cloudSnap?.directory ||
+        (fallbackData.directory as SupportDirectoryState | undefined);
+      guidelines =
+        cloudSnap?.guidelines ||
+        (fallbackData.guidelines as GuidelineSection[] | undefined);
+      certificateRecords =
+        cloudSnap?.certificateRecords && cloudSnap.certificateRecords.length > 0
+          ? cloudSnap.certificateRecords
+          : (fallbackData.certificateRecords as
+              | CertificateVerificationRecord[]
+              | undefined);
     }
-
-    const fallbackData =
-      res.kind === 'ok'
-        ? res.data
-        : staticBackend.getSchedule(memorySessionToken);
-
-    const shifts = cloudSnap?.hasCloudShifts
-      ? cloudSnap.shifts
-      : (fallbackData.shifts as ShiftSlot[]);
-    const directory =
-      cloudSnap?.directory ||
-      (fallbackData.directory as SupportDirectoryState | undefined);
-    const guidelines =
-      cloudSnap?.guidelines ||
-      (fallbackData.guidelines as GuidelineSection[] | undefined);
-    const certificateRecords =
-      cloudSnap?.certificateRecords && cloudSnap.certificateRecords.length > 0
-        ? cloudSnap.certificateRecords
-        : (fallbackData.certificateRecords as
-            | CertificateVerificationRecord[]
-            | undefined);
 
     let appsScriptConnected = false;
     let appsScriptRowCount = 0;
@@ -521,6 +534,7 @@ export const apiService = {
     if (data.token) {
       setMemorySessionToken(data.token);
     }
+    emitLocalRealtimeSync('users');
     return data;
   },
 
@@ -556,9 +570,10 @@ export const apiService = {
         : await staticBackend.registerVolunteer(input);
 
     setMemorySessionToken(data.token);
+    emitLocalRealtimeSync('users');
 
     if (appsScriptUrl) {
-      await callAppsScriptPost(appsScriptUrl, {
+      void callAppsScriptPost(appsScriptUrl, {
         action: 'registerVolunteer',
         id: data.user.id,
         fullName: data.user.fullName,
@@ -594,9 +609,10 @@ export const apiService = {
         : await staticBackend.loginVolunteer(input);
 
     setMemorySessionToken(data.token);
+    emitLocalRealtimeSync('auth');
 
     if (appsScriptUrl) {
-      await callAppsScriptPost(appsScriptUrl, {
+      void callAppsScriptPost(appsScriptUrl, {
         action: 'loginVolunteer',
         phone: input.phone,
       }).catch(() => undefined);
@@ -713,8 +729,12 @@ export const apiService = {
       },
       'Failed to update profile',
     );
-    if (res.kind === 'ok') return res.data;
-    return staticBackend.updateProfile(input, memorySessionToken);
+    const result =
+      res.kind === 'ok'
+        ? res.data
+        : staticBackend.updateProfile(input, memorySessionToken);
+    emitLocalRealtimeSync('users');
+    return result;
   },
 
   async bookShift(
@@ -735,6 +755,7 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify(options || {}),
       },
       'Failed to join shift',
@@ -746,13 +767,17 @@ export const apiService = {
         : staticBackend.bookShift(shift.id, options, memorySessionToken);
 
     const updatedShift = data.shift as ShiftSlot;
-    await upsertCloudShift(
+    emitLocalRealtimeSync('schedule');
+
+    void upsertCloudShift(
       updatedShift,
-      hasLiveCloudSchedule() ? undefined : staticBackend.getSchedule(memorySessionToken).shifts,
+      hasLiveCloudSchedule()
+        ? undefined
+        : staticBackend.getSchedule(memorySessionToken).shifts,
     ).catch(() => undefined);
 
     if (appsScriptUrl) {
-      await callAppsScriptPost(appsScriptUrl, {
+      void callAppsScriptPost(appsScriptUrl, {
         action: 'bookShift',
         shiftId: shift.id,
         category: shift.category,
@@ -796,6 +821,7 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify(options || {}),
       },
       'Cannot cancel shift',
@@ -809,7 +835,8 @@ export const apiService = {
           }
         : staticBackend.cancelShift(shift.id, options, memorySessionToken);
 
-    await upsertCloudShift(result.shift).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(result.shift).catch(() => undefined);
     return result;
   },
 
@@ -838,6 +865,7 @@ export const apiService = {
       {
         method: 'PATCH',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify(payload),
       },
       'Cannot update shift',
@@ -850,9 +878,10 @@ export const apiService = {
             payload,
             memorySessionToken,
           );
-    await upsertCloudShift(result.shift).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(result.shift).catch(() => undefined);
     if (result.sourceShift) {
-      await upsertCloudShift(result.sourceShift).catch(() => undefined);
+      void upsertCloudShift(result.sourceShift).catch(() => undefined);
     }
     return result;
   },
@@ -867,6 +896,7 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify({ completed, note }),
       },
       'Cannot confirm shift completion',
@@ -880,7 +910,8 @@ export const apiService = {
             note,
             memorySessionToken,
           );
-    await upsertCloudShift(updated).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(updated).catch(() => undefined);
     return updated;
   },
 
@@ -895,6 +926,7 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify({ decision, note }),
       },
       'Cannot verify shift completion',
@@ -909,7 +941,8 @@ export const apiService = {
             note,
             memorySessionToken,
           );
-    await upsertCloudShift(updated).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(updated).catch(() => undefined);
     return updated;
   },
 
@@ -924,6 +957,7 @@ export const apiService = {
       {
         method: 'PATCH',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify({ status, participantId }),
       },
       'Failed to update status',
@@ -939,10 +973,11 @@ export const apiService = {
             memorySessionToken,
           );
 
-    await upsertCloudShift(updatedShift).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(updatedShift).catch(() => undefined);
 
     if (appsScriptUrl) {
-      await callAppsScriptPost(appsScriptUrl, {
+      void callAppsScriptPost(appsScriptUrl, {
         action: 'updateShiftStatus',
         shiftId: shift.id,
         category: shift.category,
@@ -967,6 +1002,7 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify({ text, authorName }),
       },
       'Failed to add activity idea',
@@ -982,10 +1018,11 @@ export const apiService = {
             memorySessionToken,
           );
 
-    await upsertCloudShift(updatedShift).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(updatedShift).catch(() => undefined);
 
     if (appsScriptUrl) {
-      await callAppsScriptPost(appsScriptUrl, {
+      void callAppsScriptPost(appsScriptUrl, {
         action: 'addActivityIdea',
         shiftId: shift.id,
         category: shift.category,
@@ -1006,6 +1043,7 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify({ shifts }),
       },
       'Failed to save synced shifts',
@@ -1014,7 +1052,8 @@ export const apiService = {
       res.kind === 'ok'
         ? res.data.shifts
         : staticBackend.syncFromWorkspace(shifts, memorySessionToken);
-    await publishShiftsBatchToCloud(saved).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void publishShiftsBatchToCloud(saved).catch(() => undefined);
     return saved;
   },
 
@@ -1059,7 +1098,8 @@ export const apiService = {
       : (getCachedCloudShifts().length > 0
           ? getCachedCloudShifts()
           : staticBackend.getSchedule(memorySessionToken).shifts);
-    await upsertCloudShift(created, baseline).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(created, baseline).catch(() => undefined);
     return created;
   },
 
@@ -1072,6 +1112,7 @@ export const apiService = {
       {
         method: 'PATCH',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify(payload),
       },
       'Failed to update shift',
@@ -1083,7 +1124,8 @@ export const apiService = {
     const baseline = hasLiveCloudSchedule()
       ? undefined
       : staticBackend.getSchedule(memorySessionToken).shifts;
-    await upsertCloudShift(updated, baseline).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(updated, baseline).catch(() => undefined);
     return updated;
   },
 
@@ -1093,13 +1135,15 @@ export const apiService = {
       {
         method: 'DELETE',
         headers: authHeaders(),
+        credentials: 'include',
       },
       'Failed to delete shift',
     );
     if (res.kind === 'no_backend') {
       staticBackend.adminDeleteShift(shiftId, memorySessionToken);
     }
-    await deleteCloudShift(shiftId).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void deleteCloudShift(shiftId).catch(() => undefined);
   },
 
   async adminRestoreShifts(shifts: ShiftSlot[]): Promise<ShiftSlot[]> {
@@ -1108,6 +1152,7 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify({ shifts }),
       },
       'Failed to restore shifts',
@@ -1116,7 +1161,8 @@ export const apiService = {
       res.kind === 'ok'
         ? res.data.shifts
         : staticBackend.adminRestoreShifts(shifts, memorySessionToken);
-    await publishShiftsBatchToCloud(shifts).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void publishShiftsBatchToCloud(shifts).catch(() => undefined);
     return restored;
   },
 
@@ -1132,6 +1178,7 @@ export const apiService = {
       {
         method: 'DELETE',
         headers: authHeaders(),
+        credentials: 'include',
       },
       'Failed to remove calendar date',
     );
@@ -1143,7 +1190,8 @@ export const apiService = {
             scope,
             memorySessionToken,
           );
-    await deleteCloudShiftsBatch(result.removedShiftIds).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void deleteCloudShiftsBatch(result.removedShiftIds).catch(() => undefined);
     return result;
   },
 
@@ -1165,6 +1213,7 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify(payload),
       },
       'Failed to add volunteer',
@@ -1177,7 +1226,8 @@ export const apiService = {
             payload,
             memorySessionToken,
           );
-    await upsertCloudShift(updated).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(updated).catch(() => undefined);
     return updated;
   },
 
@@ -1200,6 +1250,7 @@ export const apiService = {
       {
         method: 'PATCH',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify(payload),
       },
       'Failed to update volunteer',
@@ -1213,7 +1264,8 @@ export const apiService = {
             payload,
             memorySessionToken,
           );
-    await upsertCloudShift(updated).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(updated).catch(() => undefined);
     return updated;
   },
 
@@ -1241,7 +1293,8 @@ export const apiService = {
             decision,
             memorySessionToken,
           );
-    await upsertCloudShift(updated).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(updated).catch(() => undefined);
     return updated;
   },
 
@@ -1271,7 +1324,8 @@ export const apiService = {
             note,
             memorySessionToken,
           );
-    await upsertCloudShift(updated).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(updated).catch(() => undefined);
     return updated;
   },
 
@@ -1289,6 +1343,7 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify(payload),
       },
       'Failed to record online volunteer',
@@ -1300,7 +1355,8 @@ export const apiService = {
             payload,
             memorySessionToken,
           );
-    await upsertCloudShift(updated).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(updated).catch(() => undefined);
     return updated;
   },
 
@@ -1313,6 +1369,7 @@ export const apiService = {
       {
         method: 'DELETE',
         headers: authHeaders(),
+        credentials: 'include',
       },
       'Failed to remove volunteer',
     );
@@ -1324,7 +1381,8 @@ export const apiService = {
             participantId,
             memorySessionToken,
           );
-    await upsertCloudShift(updated).catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    void upsertCloudShift(updated).catch(() => undefined);
     return updated;
   },
 
@@ -1336,6 +1394,7 @@ export const apiService = {
       {
         method: 'PATCH',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify(payload),
       },
       'Failed to update directory',
@@ -1344,7 +1403,8 @@ export const apiService = {
       res.kind === 'ok'
         ? res.data.directory
         : staticBackend.adminUpdateDirectory(payload, memorySessionToken);
-    await saveCloudDirectory(updated).catch(() => undefined);
+    emitLocalRealtimeSync('directory');
+    void saveCloudDirectory(updated).catch(() => undefined);
     return updated;
   },
 
@@ -1356,6 +1416,7 @@ export const apiService = {
       {
         method: 'PATCH',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify({ guidelines }),
       },
       'Failed to update guidelines',
@@ -1364,7 +1425,8 @@ export const apiService = {
       res.kind === 'ok'
         ? res.data.guidelines
         : staticBackend.adminUpdateGuidelines(guidelines, memorySessionToken);
-    await saveCloudGuidelines(updated).catch(() => undefined);
+    emitLocalRealtimeSync('guidelines');
+    void saveCloudGuidelines(updated).catch(() => undefined);
     return updated;
   },
 
@@ -1386,6 +1448,7 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify(payload),
       },
       'Failed to verify volunteer record',
@@ -1394,7 +1457,8 @@ export const apiService = {
       res.kind === 'ok'
         ? res.data
         : staticBackend.leadVerifyCertificateRecord(payload, memorySessionToken);
-    await saveCloudCertificateRecord(result.record).catch(() => undefined);
+    emitLocalRealtimeSync('certificates');
+    void saveCloudCertificateRecord(result.record).catch(() => undefined);
     return result;
   },
 
@@ -1413,6 +1477,7 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify(payload || {}),
       },
       'Failed to submit early certificate request',
@@ -1421,6 +1486,7 @@ export const apiService = {
       res.kind === 'ok'
         ? res.data
         : staticBackend.requestEarlyCertificate(payload, memorySessionToken);
+    emitLocalRealtimeSync('certificates');
     return result;
   },
 
@@ -1443,6 +1509,7 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify(payload),
       },
       'Failed to update certificate verification',
@@ -1451,7 +1518,8 @@ export const apiService = {
       res.kind === 'ok'
         ? res.data
         : staticBackend.adminVerifyCertificate(payload, memorySessionToken);
-    await saveCloudCertificateRecord(result.record).catch(() => undefined);
+    emitLocalRealtimeSync('certificates');
+    void saveCloudCertificateRecord(result.record).catch(() => undefined);
     return result;
   },
 
@@ -1501,6 +1569,7 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify(input),
       },
       'Failed to save Volunteer Leader access code',
@@ -1509,8 +1578,9 @@ export const apiService = {
       res.kind === 'ok'
         ? res.data
         : await staticBackend.adminSaveLeadGrant(input, memorySessionToken);
+    emitLocalRealtimeSync('directory');
     if (result.directory) {
-      await saveCloudDirectory(result.directory).catch(() => undefined);
+      void saveCloudDirectory(result.directory).catch(() => undefined);
     }
     return result;
   },
@@ -1527,6 +1597,7 @@ export const apiService = {
       {
         method: 'DELETE',
         headers: authHeaders(),
+        credentials: 'include',
       },
       'Failed to revoke Volunteer Leader access code',
     );
@@ -1537,8 +1608,9 @@ export const apiService = {
             directory: res.data.directory,
           }
         : staticBackend.adminDeleteLeadGrant(grantId, memorySessionToken);
+    emitLocalRealtimeSync('directory');
     if (result.directory) {
-      await saveCloudDirectory(result.directory).catch(() => undefined);
+      void saveCloudDirectory(result.directory).catch(() => undefined);
     }
     return result;
   },
@@ -1572,14 +1644,19 @@ export const apiService = {
       {
         method: 'DELETE',
         headers: authHeaders(),
+        credentials: 'include',
       },
       'Failed to remove certificate record',
     );
-    if (res.kind === 'ok') return res.data.certificateRecords;
-    return staticBackend.adminRevokeOrDeleteCertificate(
-      key,
-      memorySessionToken,
-    );
+    const records =
+      res.kind === 'ok'
+        ? res.data.certificateRecords
+        : staticBackend.adminRevokeOrDeleteCertificate(
+            key,
+            memorySessionToken,
+          );
+    emitLocalRealtimeSync('certificates');
+    return records;
   },
 
   async getNotifications(): Promise<{
