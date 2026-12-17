@@ -36,7 +36,6 @@ import {
   getSpokenLangLabel,
 } from '../utils/shiftHelpers.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
-import { AvatarPicker } from './ProfileAvatar.tsx';
 
 interface AccountAuthViewProps {
   lang: UILanguage;
@@ -76,7 +75,6 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
   const [preferredRole, setPreferredRole] = useState<VolunteerRole>('Volunteer');
   const [participationMode, setParticipationMode] =
     useState<ParticipationMode>('onsite');
-  const [avatarId, setAvatarId] = useState<string>('dog-doctor');
   const [leadAccessCode, setLeadAccessCode] = useState('');
 
   // Forgot password state
@@ -344,7 +342,6 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
           phone,
           password,
           email: email || undefined,
-          avatarId: avatarId || undefined,
           languages,
           preferredRole,
           participationMode,
@@ -384,7 +381,6 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
         nickname: nickname.trim() || undefined,
         phone: phone.trim() || undefined,
         email: email.trim() || undefined,
-        avatarId: avatarId || undefined,
         languages,
         preferredRole,
         participationMode,
@@ -1068,14 +1064,6 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
           </div>
         ) : (
           <form onSubmit={handleRegisterSubmit} className="mt-5 space-y-4">
-            <AvatarPicker
-              value={avatarId}
-              onChange={setAvatarId}
-              fullName={fullName}
-              nickname={nickname}
-              lang={lang}
-            />
-
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label
