@@ -5,6 +5,7 @@ import {
   Database,
   Edit3,
   ExternalLink,
+  Eye,
   FileSpreadsheet,
   FolderOpen,
   KeyRound,
@@ -59,6 +60,8 @@ interface SettingsModalProps {
   onFetchAppsScript: () => Promise<void>;
   onSignOut: () => Promise<void> | void;
   onClose: () => void;
+  isRolePreview?: boolean;
+  onExitRolePreview?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -75,6 +78,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onFetchAppsScript,
   onSignOut,
   onClose,
+  isRolePreview = false,
+  onExitRolePreview,
 }) => {
   const copy = UI_COPY[lang];
   const isLo = lang === 'lo';
@@ -129,6 +134,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isRolePreview) {
+      setErrorMsg(
+        isLo
+          ? 'ທ່ານກຳລັງເບິ່ງໃນໂໝດຈຳລອງບົດບາດ. ກະລຸນາກັບໄປທີ່ມຸມມອງ Admin ກ່ອນແກ້ໄຂໂປຣໄຟລ໌ຈິງ.'
+          : 'You are currently in Role Preview mode. Switch back to Admin View before editing your real Admin profile.',
+      );
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -434,6 +447,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <X className="h-5 w-5" />
             </button>
           </div>
+
+          {isRolePreview && currentUser && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FB5A0A]/30 bg-[#111111] px-4 py-3 text-xs text-white">
+              <div className="flex items-center gap-2">
+                <Eye className="h-4 w-4 shrink-0 text-[#FB5A0A]" />
+                <span>
+                  {isLo
+                    ? `ໂໝດຈຳລອງມຸມມອງ: ${getRoleLabel(currentUser.preferredRole, lang)}`
+                    : `Previewing Settings as ${getRoleLabel(currentUser.preferredRole, lang)}`}
+                </span>
+              </div>
+              {onExitRolePreview && (
+                <button
+                  type="button"
+                  onClick={onExitRolePreview}
+                  className="rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+                >
+                  {isLo ? 'ກັບໄປມຸມມອງ Admin' : 'Back to Admin View'}
+                </button>
+              )}
+            </div>
+          )}
 
           {statusMsg && (
             <div className="mt-4 rounded-xl bg-[#FB5A0A]/10 border border-[#FB5A0A]/30 px-4 py-3 text-sm text-[#111111]">

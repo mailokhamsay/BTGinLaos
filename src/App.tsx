@@ -9,12 +9,18 @@ import {
   Bell,
   BookOpen,
   CalendarDays,
+  Check,
   CheckCheck,
+  ChevronDown,
+  Eye,
   HelpCircle,
   LayoutDashboard,
   RefreshCw,
   RotateCcw,
   Settings,
+  ShieldCheck,
+  User as UserIcon,
+  UserCheck,
   UserCircle2,
   X,
 } from 'lucide-react';
@@ -56,6 +62,7 @@ import {
 import { subscribeLiveCloudState } from './services/firestoreSyncService.ts';
 import { getLatestProjectScheduleWindow } from './utils/autoNotifications.ts';
 import { initWorkspaceAuth } from './services/workspaceService.ts';
+import { normalizeLeaderName } from './data/initialSchedule.ts';
 import { GUIDELINE_SECTIONS, type GuidelineSection } from './data/guidelinesData.ts';
 import { UI_COPY } from './data/translations.ts';
 import { OverviewTab } from './components/OverviewTab.tsx';
@@ -69,6 +76,7 @@ import { AdminShiftModal } from './components/AdminShiftModal.tsx';
 import { ConfirmDialog } from './components/ConfirmDialog.tsx';
 
 type ActiveTab = 'overview' | 'schedule' | 'guidelines' | 'support' | 'account';
+type AdminPreviewRole = 'admin' | 'leader' | 'user';
 
 interface UndoToastState {
   id: string;
@@ -92,6 +100,10 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [currentUser, setCurrentUser] = useState<VolunteerUser | null>(null);
+  const [adminViewRole, setAdminViewRole] = useState<AdminPreviewRole>('admin');
+  const [previewLeaderName, setPreviewLeaderName] = useState<string>('');
+  const [roleMenuOpen, setRoleMenuOpen] = useState(false);
+  const roleMenuRef = useRef<HTMLDivElement | null>(null);
   const [config, setConfig] = useState<AppsScriptConfig>(() =>
     loadAppsScriptConfig(),
   );
@@ -385,6 +397,179 @@ export default function App() {
       return next;
     });
   };
+
+  useEffect(() => {
+    if (!currentUser || currentUser.preferredRole !== 'Admin') {
+      setAdminViewRole('admin');
+      setPreviewLeaderName('');
+      setRoleMenuOpen(false);
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!roleMenuOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (!roleMenuRef.current?.contains(event.target as Node)) {
+        setRoleMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setRoleMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [roleMenuOpen]);
+
+  const isActualAdmin = currentUser?.preferredRole === 'Admin';
+  const isRolePreview = Boolean(isActualAdmin && adminViewRole !== 'admin');
+
+  const previewLeaderOptions = useMemo(() => {
+    const seen = new Map<string, { name: string; label: string; phone?: string; nickname?: string }>();
+    for (const dir of directory?.leaders || []) {
+      const cleanName = dir.name.trim();
+      if (!cleanName) continue;
+      const key = normalizeLeaderName(cleanName).toLowerCase();
+      if (!seen.has(key)) {
+        seen.set(key, {
+          name: cleanName,
+          label: dir.nickname?.trim() ? `${dir.nickname.trim()} (${cleanName})` : cleanName,
+          phone: dir.phone,
+          nickname: dir.nickname,
+        });
+      }
+    }
+    for (const shift of shifts) {
+      for (const rawLead of shift.leaders) {
+        const clean = normalizeLeaderName(rawLead);
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (!seen.has(key)) {
+          seen.set(key, {
+            name: clean,
+            label: resolveLeaderDisplayName(clean, directory?.leaders),
+          });
+        }
+      }
+    }
+    return Array.from(seen.values());
+  }, [directory?.leaders, shifts]);
+
+  const effectiveUser = useMemo<VolunteerUser | null>(() => {
+    if (!currentUser || !isActualAdmin || adminViewRole === 'admin') {
+      return currentUser;
+    }
+    if (adminViewRole === 'user') {
+      return {
+        ...currentUser,
+        preferredRole: 'Volunteer',
+      };
+    }
+    if (previewLeaderName) {
+      const selectedLead = previewLeaderOptions.find(
+        (opt) => opt.name === previewLeaderName,
+      );
+      return {
+        ...currentUser,
+        fullName: selectedLead?.name || previewLeaderName,
+        nickname: selectedLead?.nickname,
+        phone: selectedLead?.phone || currentUser.phone,
+        preferredRole: 'Volunteer Lead',
+      };
+    }
+    return {
+      ...currentUser,
+      preferredRole: 'Volunteer Lead',
+    };
+  }, [
+    currentUser,
+    isActualAdmin,
+    adminViewRole,
+    previewLeaderName,
+    previewLeaderOptions,
+  ]);
+
+  const { visibleNotifications, visibleUnreadCount } = useMemo(() => {
+    if (!isRolePreview || !effectiveUser) {
+      return {
+        visibleNotifications: notifications,
+        visibleUnreadCount: unreadNotificationCount,
+      };
+    }
+    const phoneDigits = (raw?: string) => (raw || '').replace(/\D/g, '');
+    const viewerDigits = phoneDigits(effectiveUser.phone);
+    const viewerNameLower = effectiveUser.fullName.trim().toLowerCase();
+    const viewerNorm = normalizeLeaderName(effectiveUser.fullName).toLowerCase();
+    const viewerFirst = viewerNameLower.split(/\s+/)[0] || '';
+
+    const filtered = notifications.filter((n) => {
+      if (
+        n.action === 'admin_security_alert' ||
+        n.action === 'admin_post_project_approve_reminder'
+      ) {
+        return false;
+      }
+      const isDirect =
+        Boolean(n.targetUserIds?.includes(effectiveUser.id)) ||
+        (viewerDigits.length >= 7 &&
+          Boolean(n.targetUserPhones?.some((p) => phoneDigits(p) === viewerDigits))) ||
+        (Boolean(viewerNameLower) &&
+          Boolean(
+            n.targetUserNames?.some(
+              (name) => name.trim().toLowerCase() === viewerNameLower,
+            ),
+          )) ||
+        (viewerDigits.length >= 7 &&
+          phoneDigits(n.volunteerPhone) === viewerDigits) ||
+        (Boolean(viewerNameLower) &&
+          n.volunteerName.trim().toLowerCase() === viewerNameLower);
+
+      if (n.action === 'daily_completion_reminder') {
+        return isDirect;
+      }
+      if (effectiveUser.preferredRole === 'Volunteer Lead') {
+        const isAssigned = n.shiftLeaders.some((leaderName) => {
+          const leadLower = normalizeLeaderName(leaderName).toLowerCase();
+          if (leadLower === viewerNorm || (viewerFirst && leadLower === viewerFirst)) {
+            return true;
+          }
+          const dir = (directory?.leaders || []).find(
+            (l) => l.name.trim().toLowerCase() === leadLower,
+          );
+          return Boolean(
+            dir &&
+              viewerDigits.length >= 7 &&
+              phoneDigits(dir.phone) === viewerDigits,
+          );
+        });
+        if (n.action === 'lead_post_project_verify_reminder') {
+          return isAssigned;
+        }
+        return isAssigned || isDirect;
+      }
+      if (n.action === 'lead_post_project_verify_reminder') {
+        return false;
+      }
+      return isDirect;
+    });
+
+    const unread = filtered.filter(
+      (n) => !n.readByUserIds.includes(effectiveUser.id),
+    ).length;
+    return {
+      visibleNotifications: filtered,
+      visibleUnreadCount: unread,
+    };
+  }, [
+    isRolePreview,
+    effectiveUser,
+    notifications,
+    unreadNotificationCount,
+    directory?.leaders,
+  ]);
 
   useEffect(() => {
     if (!notifMenuOpen) return;
@@ -855,10 +1040,10 @@ export default function App() {
     },
     {
       id: 'account',
-      label: currentUser
-        ? currentUser.nickname?.trim() || currentUser.fullName.split(' ')[0]
+      label: effectiveUser
+        ? effectiveUser.nickname?.trim() || effectiveUser.fullName.split(' ')[0]
         : copy.tabs.account,
-      shortLabel: lang === 'lo' ? 'ບັນຊີ' : currentUser ? 'Profile' : 'Apply',
+      shortLabel: lang === 'lo' ? 'ບັນຊີ' : effectiveUser ? 'Profile' : 'Apply',
       icon: UserCircle2,
     },
   ];
@@ -869,20 +1054,20 @@ export default function App() {
   );
 
   const renderNotifSubtitle = () => {
-    if (!currentUser) return '';
+    if (!effectiveUser) return '';
     if (lang === 'lo') {
-      if (currentUser.preferredRole === 'Admin') {
+      if (effectiveUser.preferredRole === 'Admin') {
         return 'ທຸກການເຄື່ອນໄຫວ, ການຍົກເລີກ/ແກ້ໄຂ, ການຢືນຢັນຜູ້ນຳ ແລະ ອະນຸມັດໃບຢັ້ງຢືນ';
       }
-      if (currentUser.preferredRole === 'Volunteer Lead') {
+      if (effectiveUser.preferredRole === 'Volunteer Lead') {
         return 'ແຈ້ງເຕືອນຜູ້ນຳຮອບ, ການຍົກເລີກ/ແກ້ໄຂໃນຮອບ ແລະ ກວດສອບຫຼັງຈົບໂຄງການ (3-5 ມື້)';
       }
       return 'ເຕືອນ 22:00 ມື້ອາສາ, ການຍົກເລີກ/ອັບເດດຈາກໝູ່ຮ່ວມຮອບ ແລະ ການຢືນຢັນ';
     }
-    if (currentUser.preferredRole === 'Admin') {
+    if (effectiveUser.preferredRole === 'Admin') {
       return 'All shift movements, teammate cancels/updates, Lead verifications & approvals';
     }
-    if (currentUser.preferredRole === 'Volunteer Lead') {
+    if (effectiveUser.preferredRole === 'Volunteer Lead') {
       return 'Led shift changes, teammate cancels/updates & 3–5d post-project checks';
     }
     return '22:00 shift reminders, same-shift teammate cancels/updates & approvals';
@@ -890,22 +1075,22 @@ export default function App() {
 
   const isNotificationAboutSelf = useCallback(
     (n: ShiftNotification): boolean => {
-      if (!currentUser) return false;
-      const myName = currentUser.fullName.trim().toLowerCase();
+      if (!effectiveUser) return false;
+      const myName = effectiveUser.fullName.trim().toLowerCase();
       const notifName = (n.volunteerName || '').trim().toLowerCase();
       if (myName && notifName && myName === notifName) return true;
-      const myDigits = currentUser.phone.replace(/\D/g, '');
+      const myDigits = effectiveUser.phone.replace(/\D/g, '');
       const notifDigits = (n.volunteerPhone || '').replace(/\D/g, '');
       return myDigits.length >= 7 && notifDigits === myDigits;
     },
-    [currentUser],
+    [effectiveUser],
   );
 
   const getNotificationLinkLabel = useCallback(
     (n: ShiftNotification): string => {
       const isLeadViewer =
-        currentUser?.preferredRole === 'Admin' ||
-        currentUser?.preferredRole === 'Volunteer Lead';
+        effectiveUser?.preferredRole === 'Admin' ||
+        effectiveUser?.preferredRole === 'Volunteer Lead';
       const aboutSelf = isNotificationAboutSelf(n);
 
       switch (n.action) {
@@ -970,7 +1155,7 @@ export default function App() {
             ? 'ໄປທີ່ໂປຣໄຟລ໌ຜູ້ດູແລລະບົບ'
             : 'Open Admin Profile';
         case 'joined':
-          if (n.pendingAdminApproval && currentUser?.preferredRole === 'Admin') {
+          if (n.pendingAdminApproval && effectiveUser?.preferredRole === 'Admin') {
             return lang === 'lo'
               ? 'ໄປທີ່ຄິວອະນຸມັດອາສາຄົນທີ 6+'
               : 'Open Admin Approval Queue';
@@ -988,7 +1173,7 @@ export default function App() {
               : 'Open Shift in Schedule';
       }
     },
-    [currentUser, isNotificationAboutSelf, lang],
+    [effectiveUser, isNotificationAboutSelf, lang],
   );
 
   const handleNotificationClick = useCallback(
@@ -997,8 +1182,8 @@ export default function App() {
       setNotifMenuOpen(false);
 
       const isLeadViewer =
-        currentUser?.preferredRole === 'Admin' ||
-        currentUser?.preferredRole === 'Volunteer Lead';
+        effectiveUser?.preferredRole === 'Admin' ||
+        effectiveUser?.preferredRole === 'Volunteer Lead';
       const aboutSelf = isNotificationAboutSelf(n);
       const matchedShift =
         n.shiftId && n.shiftId !== 'certificate' && n.shiftId !== 'system'
@@ -1089,7 +1274,7 @@ export default function App() {
           return;
 
         case 'joined':
-          if (n.pendingAdminApproval && currentUser?.preferredRole === 'Admin') {
+          if (n.pendingAdminApproval && effectiveUser?.preferredRole === 'Admin') {
             handleOpenAccountSection('pending-approvals', {
               shiftId: matchedShift?.id,
               volunteerName: n.volunteerName,
@@ -1116,7 +1301,7 @@ export default function App() {
       }
     },
     [
-      currentUser,
+      effectiveUser,
       handleMarkNotificationsRead,
       handleOpenAccountSection,
       handleOpenShiftInSchedule,
@@ -1127,8 +1312,8 @@ export default function App() {
 
   const renderAutoScheduleStrip = () => {
     const isLeadViewer =
-      currentUser?.preferredRole === 'Admin' ||
-      currentUser?.preferredRole === 'Volunteer Lead';
+      effectiveUser?.preferredRole === 'Admin' ||
+      effectiveUser?.preferredRole === 'Volunteer Lead';
     const windowText =
       projectNotifWindow.lastScheduleDate &&
       projectNotifWindow.verifyStartDate &&
@@ -1298,11 +1483,11 @@ export default function App() {
                       title={copy.common.notificationsTitle}
                     >
                       <Bell className="h-4 w-4" />
-                      {unreadNotificationCount > 0 && (
+                      {visibleUnreadCount > 0 && (
                         <span className="absolute -right-1.5 -top-1.5 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[#FB5A0A] px-1 text-[10px] font-bold text-white">
-                          {unreadNotificationCount > 99
+                          {visibleUnreadCount > 99
                             ? '99+'
-                            : unreadNotificationCount}
+                            : visibleUnreadCount}
                         </span>
                       )}
                     </button>
@@ -1312,14 +1497,14 @@ export default function App() {
                         <div className="flex items-center justify-between gap-2 border-b border-neutral-200 px-4 py-3 bg-[#FCFCFA]">
                           <div>
                             <p className="text-xs font-bold text-[#111111]">
-                              {copy.common.notificationsTitle} ({unreadNotificationCount}{' '}
+                              {copy.common.notificationsTitle} ({visibleUnreadCount}{' '}
                               {copy.common.unreadSuffix})
                             </p>
                             <p className="text-[11px] text-neutral-600">
                               {renderNotifSubtitle()}
                             </p>
                           </div>
-                          {unreadNotificationCount > 0 && (
+                          {visibleUnreadCount > 0 && (
                             <button
                               type="button"
                               onClick={() => handleMarkNotificationsRead()}
@@ -1333,12 +1518,12 @@ export default function App() {
                         {renderAutoScheduleStrip()}
 
                         <div className="max-h-80 overflow-y-auto divide-y divide-neutral-100">
-                          {notifications.length === 0 ? (
+                          {visibleNotifications.length === 0 ? (
                             <p className="px-4 py-6 text-center text-xs text-neutral-600">
                               {copy.common.noNotifications}
                             </p>
                           ) : (
-                            notifications.slice(0, 25).map((n) => {
+                            visibleNotifications.slice(0, 25).map((n) => {
                               const isUnread = !n.readByUserIds.includes(currentUser.id);
                               const badge = getNotificationBadgeMeta(n, lang);
                               const linkLabel = getNotificationLinkLabel(n);
@@ -1461,8 +1646,143 @@ export default function App() {
               </button>
             </div>
 
+            {/* Admin Role View Switcher (Admin Only) */}
+            {isActualAdmin && (
+              <div ref={roleMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setRoleMenuOpen((v) => !v)}
+                  className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors shrink-0 ${
+                    isRolePreview
+                      ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A] hover:bg-[#FB5A0A]/15'
+                      : 'border-neutral-200 bg-white text-[#111111] hover:bg-[#FCFCFA] hover:border-[#FB5A0A]/50'
+                  }`}
+                  aria-haspopup="menu"
+                  aria-expanded={roleMenuOpen}
+                  title={
+                    lang === 'lo'
+                      ? 'ປ່ຽນມຸມມອງບົດບາດ (Admin / ຜູ້ນຳ / ຜູ້ໃຊ້)'
+                      : 'Switch role view (Admin / Leader / User)'
+                  }
+                >
+                  <Eye className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
+                  <span className="hidden sm:inline whitespace-nowrap">
+                    {adminViewRole === 'admin'
+                      ? lang === 'lo'
+                        ? 'ມຸມມອງ: Admin'
+                        : 'View: Admin'
+                      : adminViewRole === 'leader'
+                        ? lang === 'lo'
+                          ? 'ມຸມມອງ: ຜູ້ນຳ'
+                          : 'View: Leader'
+                        : lang === 'lo'
+                          ? 'ມຸມມອງ: ຜູ້ໃຊ້'
+                          : 'View: User'}
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-70 shrink-0" />
+                </button>
+
+                {roleMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 top-full mt-2 w-72 rounded-2xl border border-neutral-200 bg-white shadow-xl z-50 overflow-hidden"
+                  >
+                    <div className="border-b border-neutral-200 bg-[#FCFCFA] px-3.5 py-2.5">
+                      <p className="text-xs font-bold text-[#111111]">
+                        {lang === 'lo' ? 'ສະຫຼັບມຸມມອງແອັບ' : 'Switch Role View'}
+                      </p>
+                      <p className="text-[11px] text-neutral-600">
+                        {lang === 'lo'
+                          ? 'ເບິ່ງໜ້າຈໍແອັບຄືກັບທີ່ແຕ່ລະບົດບາດເຫັນ'
+                          : 'Preview the app exactly as each role sees it'}
+                      </p>
+                    </div>
+                    <div className="p-1.5 space-y-1">
+                      {(
+                        [
+                          {
+                            id: 'admin' as AdminPreviewRole,
+                            icon: ShieldCheck,
+                            title: lang === 'lo' ? 'ມຸມມອງ Admin' : 'Admin View',
+                            desc:
+                              lang === 'lo'
+                                ? 'ສິດເຕັມ: ອະນຸມັດ, ໃບຢັ້ງຢືນທັງໝົດ ແລະ ການຕັ້ງຄ່າ'
+                                : 'Full controls, all approvals, certificates & settings',
+                          },
+                          {
+                            id: 'leader' as AdminPreviewRole,
+                            icon: UserCheck,
+                            title: lang === 'lo' ? 'ມຸມມອງຜູ້ນຳ (Leader)' : 'Leader View',
+                            desc:
+                              lang === 'lo'
+                                ? 'ເຫັນສະເພາະຮອບທີ່ເປັນຜູ້ນຳ, ກວດສອບອາສາ ແລະ ແກ້ໄຂຄູ່ມື'
+                                : 'Led shifts only, verify completion & edit guidelines',
+                          },
+                          {
+                            id: 'user' as AdminPreviewRole,
+                            icon: UserIcon,
+                            title: lang === 'lo' ? 'ມຸມມອງຜູ້ໃຊ້ (User)' : 'User View',
+                            desc:
+                              lang === 'lo'
+                                ? 'ມຸມມອງອາສາສະໝັກທົ່ວໄປ: ຈອງຮອບ, ຮອບຂອງຂ້ອຍ & ໃບຢັ້ງຢືນ'
+                                : 'Standard volunteer view: join shifts, my shifts & certificate',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const Icon = opt.icon;
+                        const active = adminViewRole === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            onClick={() => {
+                              setAdminViewRole(opt.id);
+                              if (opt.id !== 'leader') {
+                                setPreviewLeaderName('');
+                              }
+                              setRoleMenuOpen(false);
+                            }}
+                            className={`w-full flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                              active
+                                ? 'bg-[#FB5A0A]/10 text-[#111111]'
+                                : 'hover:bg-[#FCFCFA] text-neutral-700'
+                            }`}
+                          >
+                            <Icon
+                              className={`mt-0.5 h-4 w-4 shrink-0 ${
+                                active ? 'text-[#FB5A0A]' : 'text-neutral-500'
+                              }`}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span
+                                  className={`text-xs font-bold ${
+                                    active ? 'text-[#FB5A0A]' : 'text-[#111111]'
+                                  }`}
+                                >
+                                  {opt.title}
+                                </span>
+                                {active && (
+                                  <Check className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
+                                )}
+                              </div>
+                              <p className="mt-0.5 text-[11px] leading-snug text-neutral-600">
+                                {opt.desc}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Explicit Reload Data button with confirmation popup (Admin Only) */}
-            {currentUser?.preferredRole === 'Admin' && (
+            {effectiveUser?.preferredRole === 'Admin' && (
               <button
                 type="button"
                 onClick={() => setReloadConfirmOpen(true)}
@@ -1497,11 +1817,11 @@ export default function App() {
                   title={copy.common.notificationsTitle}
                 >
                   <Bell className="h-4 w-4" />
-                  {unreadNotificationCount > 0 && (
+                  {visibleUnreadCount > 0 && (
                     <span className="absolute -right-1.5 -top-1.5 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[#FB5A0A] px-1 text-[10px] font-bold text-white">
-                      {unreadNotificationCount > 99
+                      {visibleUnreadCount > 99
                         ? '99+'
-                        : unreadNotificationCount}
+                        : visibleUnreadCount}
                     </span>
                   )}
                 </button>
@@ -1511,14 +1831,14 @@ export default function App() {
                     <div className="flex items-center justify-between gap-2 border-b border-neutral-200 px-4 py-3 bg-[#FCFCFA]">
                       <div>
                         <p className="text-xs font-bold text-[#111111]">
-                          {copy.common.notificationsTitle} ({unreadNotificationCount}{' '}
+                          {copy.common.notificationsTitle} ({visibleUnreadCount}{' '}
                           {copy.common.unreadSuffix})
                         </p>
                         <p className="text-[11px] text-neutral-600">
                           {renderNotifSubtitle()}
                         </p>
                       </div>
-                      {unreadNotificationCount > 0 && (
+                      {visibleUnreadCount > 0 && (
                         <button
                           type="button"
                           onClick={() => handleMarkNotificationsRead()}
@@ -1531,12 +1851,12 @@ export default function App() {
                     </div>
                     {renderAutoScheduleStrip()}
                     <div className="max-h-72 overflow-y-auto divide-y divide-neutral-100">
-                      {notifications.length === 0 ? (
+                      {visibleNotifications.length === 0 ? (
                         <p className="px-4 py-5 text-center text-xs text-neutral-600">
                           {copy.common.noNotifications}
                         </p>
                       ) : (
-                        notifications.slice(0, 20).map((n) => {
+                        visibleNotifications.slice(0, 20).map((n) => {
                           const isUnread = !n.readByUserIds.includes(currentUser.id);
                           const badge = getNotificationBadgeMeta(n, lang);
                           const linkLabel = getNotificationLinkLabel(n);
@@ -1624,6 +1944,104 @@ export default function App() {
         </div>
       </header>
 
+      {/* Admin Role Preview Banner */}
+      {isRolePreview && effectiveUser && (
+        <div
+          role="status"
+          className="border-b border-[#FB5A0A]/40 bg-[#111111] text-white"
+        >
+          <div className="mx-auto max-w-7xl px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-[#FB5A0A]/20 px-2 py-0.5 font-bold text-[#FB5A0A]">
+                <Eye className="h-3.5 w-3.5" />
+                {lang === 'lo' ? 'ໂໝດຈຳລອງມຸມມອງ' : 'Preview Mode'}
+              </span>
+              <span className="font-medium text-neutral-100">
+                {adminViewRole === 'leader'
+                  ? lang === 'lo'
+                    ? `ກຳລັງເບິ່ງໃນມຸມມອງ ຜູ້ນຳອາສາ (${effectiveUser.nickname?.trim() || effectiveUser.fullName})`
+                    : `Viewing as Volunteer Lead (${effectiveUser.nickname?.trim() || effectiveUser.fullName})`
+                  : lang === 'lo'
+                    ? 'ກຳລັງເບິ່ງໃນມຸມມອງ ຜູ້ໃຊ້ / ອາສາສະໝັກທົ່ວໄປ'
+                    : 'Viewing as Volunteer (User View)'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {adminViewRole === 'leader' && previewLeaderOptions.length > 0 && (
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-neutral-300">
+                  <span className="hidden sm:inline">
+                    {lang === 'lo' ? 'ຜູ້ນຳຮອບ:' : 'Shift Lead:'}
+                  </span>
+                  <select
+                    value={previewLeaderName}
+                    onChange={(e) => setPreviewLeaderName(e.target.value)}
+                    aria-label={
+                      lang === 'lo' ? 'ເລືອກຜູ້ນຳຮອບທີ່ຈະຈຳລອງ' : 'Choose shift lead to preview'
+                    }
+                    className="rounded-lg border border-neutral-700 bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white focus:border-[#FB5A0A] focus:outline-none"
+                  >
+                    <option value="">
+                      {lang === 'lo'
+                        ? `ບັນຊີຂອງຂ້ອຍ (${currentUser?.nickname?.trim() || currentUser?.fullName.split(' ')[0] || 'Admin'})`
+                        : `My Account (${currentUser?.nickname?.trim() || currentUser?.fullName.split(' ')[0] || 'Admin'})`}
+                    </option>
+                    {previewLeaderOptions.map((opt) => (
+                      <option key={opt.name} value={opt.name}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <div
+                className="inline-flex items-center rounded-lg border border-neutral-700 bg-neutral-900 p-0.5 text-[11px]"
+                role="group"
+                aria-label={lang === 'lo' ? 'ສະຫຼັບມຸມມອງ' : 'Quick role switch'}
+              >
+                <button
+                  type="button"
+                  onClick={() => setAdminViewRole('leader')}
+                  className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                    adminViewRole === 'leader'
+                      ? 'bg-white text-[#111111]'
+                      : 'text-neutral-300 hover:text-white'
+                  }`}
+                >
+                  {lang === 'lo' ? 'ຜູ້ນຳ' : 'Leader'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminViewRole('user');
+                    setPreviewLeaderName('');
+                  }}
+                  className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                    adminViewRole === 'user'
+                      ? 'bg-white text-[#111111]'
+                      : 'text-neutral-300 hover:text-white'
+                  }`}
+                >
+                  {lang === 'lo' ? 'ຜູ້ໃຊ້' : 'User'}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminViewRole('admin');
+                  setPreviewLeaderName('');
+                }}
+                className="rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-3 py-1.5 text-xs font-bold text-white transition-colors whitespace-nowrap"
+              >
+                {lang === 'lo' ? 'ກັບໄປມຸມມອງ Admin' : 'Back to Admin'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
       <main className="flex-1 mx-auto w-full max-w-7xl px-4 sm:px-6 py-6 sm:py-8">
         {loading && shifts.length === 0 ? (
@@ -1645,7 +2063,7 @@ export default function App() {
         ) : (
           <>
             {isFirebaseReady() &&
-              currentUser?.preferredRole === 'Admin' &&
+              effectiveUser?.preferredRole === 'Admin' &&
               (!firebaseUser || !cloudHasLiveShifts) && (
                 <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-orange-200 bg-orange-50/80 px-4 py-3 text-xs">
                   <p className="text-slate-700 font-medium">
@@ -1683,7 +2101,7 @@ export default function App() {
                 lang={lang}
                 shifts={shifts}
                 certificateRecords={certificateRecords}
-                currentUser={currentUser}
+                currentUser={effectiveUser}
                 directoryLeaders={directory?.leaders}
                 followedShiftIds={followedShiftIds}
                 onToggleFollowShift={handleToggleFollowShift}
@@ -1711,14 +2129,14 @@ export default function App() {
               <ScheduleTab
                 lang={lang}
                 shifts={shifts}
-                currentUser={currentUser}
+                currentUser={effectiveUser}
                 directoryLeaders={directory?.leaders}
                 followedShiftIds={followedShiftIds}
                 onToggleFollowShift={handleToggleFollowShift}
                 focusedShift={focusedScheduleShift}
                 onClearFocusedShift={() => setFocusedScheduleShift(null)}
-                notifications={notifications}
-                unreadNotificationCount={unreadNotificationCount}
+                notifications={visibleNotifications}
+                unreadNotificationCount={visibleUnreadCount}
                 onMarkNotificationsRead={handleMarkNotificationsRead}
                 onJoinShift={handleJoinShift}
                 onLeaveShift={handleLeaveShift}
@@ -1747,7 +2165,7 @@ export default function App() {
             {activeTab === 'guidelines' && (
               <GuidelinesTab
                 lang={lang}
-                currentUser={currentUser}
+                currentUser={effectiveUser}
                 guidelines={guidelines}
                 directory={directory}
                 workspaceToken={workspaceToken}
@@ -1761,7 +2179,7 @@ export default function App() {
               <SupportTab
                 lang={lang}
                 shifts={shifts}
-                currentUser={currentUser}
+                currentUser={effectiveUser}
                 directory={directory}
                 onSaveDirectory={handleSaveDirectory}
                 onOpenShiftInSchedule={handleOpenShiftInSchedule}
@@ -1771,7 +2189,7 @@ export default function App() {
             {activeTab === 'account' && (
               <AccountTab
                 lang={lang}
-                currentUser={currentUser}
+                currentUser={effectiveUser}
                 shifts={shifts}
                 directoryLeaders={directory?.leaders}
                 certificateRecords={certificateRecords}
@@ -1901,11 +2319,16 @@ export default function App() {
         open={Boolean(currentUser) && settingsOpen}
         initialEditProfile={settingsEditProfile}
         lang={lang}
-        currentUser={currentUser}
+        currentUser={effectiveUser}
         config={config}
         shifts={shifts}
         workspaceUser={workspaceUser}
         workspaceToken={workspaceToken}
+        isRolePreview={isRolePreview}
+        onExitRolePreview={() => {
+          setAdminViewRole('admin');
+          setPreviewLeaderName('');
+        }}
         onAdminSessionLinked={handleAuthSuccess}
         onSaveConfig={handleSaveConfig}
         onFetchAppsScript={() => fetchSchedule(true)}
@@ -1931,7 +2354,7 @@ export default function App() {
         shifts={shifts}
         defaultDate={defaultShiftDate}
         defaultIsPrepWindow={defaultShiftPrep}
-        isAdmin={currentUser?.preferredRole === 'Admin'}
+        isAdmin={effectiveUser?.preferredRole === 'Admin'}
         onDirtyChange={handleDirtyChange}
         onSaved={(updated, prevSnapshot) => {
           replaceShiftInState(updated);
