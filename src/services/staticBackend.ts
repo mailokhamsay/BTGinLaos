@@ -1242,6 +1242,7 @@ export const staticBackend = {
       nickname?: string;
       phone?: string;
       email?: string;
+      avatarId?: string;
       languages?: SpokenLanguages;
       preferredRole?: VolunteerRole;
       participationMode?: ParticipationMode;
@@ -1339,6 +1340,14 @@ export const staticBackend = {
     }
     if (typeof input.email === 'string' && input.email.trim().length > 0) {
       target.email = input.email.trim().slice(0, 120);
+    }
+    if (typeof input.avatarId === 'string') {
+      const cleanAvatar = input.avatarId.trim().slice(0, 40);
+      if (cleanAvatar && /^[a-z0-9-]+$/.test(cleanAvatar)) {
+        target.avatarId = cleanAvatar;
+      } else if (cleanAvatar === '') {
+        target.avatarId = undefined;
+      }
     }
     if (
       input.languages === 'LA' ||
@@ -1446,6 +1455,7 @@ export const staticBackend = {
     phone: string;
     password: string;
     email?: string;
+    avatarId?: string;
     languages: SpokenLanguages;
     preferredRole: VolunteerRole;
     participationMode?: ParticipationMode;
@@ -1458,6 +1468,7 @@ export const staticBackend = {
       phone,
       password,
       email,
+      avatarId,
       languages,
       preferredRole,
       participationMode,
@@ -1569,6 +1580,10 @@ export const staticBackend = {
       typeof nickname === 'string' && nickname.trim()
         ? nickname.trim().replace(/\s+/g, ' ').slice(0, 60)
         : undefined;
+    const cleanAvatarId =
+      typeof avatarId === 'string' && /^[a-z0-9-]{1,40}$/.test(avatarId.trim())
+        ? avatarId.trim()
+        : undefined;
     const nowIso = new Date().toISOString();
     const user: StoredStaticUser = {
       id: makeId('vol-'),
@@ -1579,6 +1594,7 @@ export const staticBackend = {
         typeof email === 'string' && email.trim()
           ? email.trim().slice(0, 120)
           : undefined,
+      avatarId: cleanAvatarId,
       languages: validLang,
       preferredRole: assignedRole,
       participationMode: validMode,
@@ -1789,6 +1805,7 @@ export const staticBackend = {
       nickname?: string;
       phone?: string;
       email?: string;
+      avatarId?: string;
       languages?: SpokenLanguages;
       preferredRole?: VolunteerRole;
       participationMode?: ParticipationMode;
@@ -1813,6 +1830,13 @@ export const staticBackend = {
     }
     if (typeof input.email === 'string') {
       user.email = input.email.trim() ? input.email.trim().slice(0, 120) : undefined;
+    }
+    if (typeof input.avatarId === 'string') {
+      const cleanAvatar = input.avatarId.trim().slice(0, 40);
+      user.avatarId =
+        cleanAvatar && /^[a-z0-9-]+$/.test(cleanAvatar)
+          ? cleanAvatar
+          : undefined;
     }
     if (
       input.languages === 'LA' ||

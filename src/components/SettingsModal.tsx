@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
   Database,
+  Edit3,
   ExternalLink,
   FileSpreadsheet,
   FolderOpen,
@@ -10,15 +11,17 @@ import {
   LogOut,
   RefreshCw,
   UploadCloud,
-  UserCircle2,
   X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
   AppsScriptConfig,
   DriveFileItem,
+  ParticipationMode,
   ShiftSlot,
+  SpokenLanguages,
   UILanguage,
+  VolunteerRole,
   VolunteerUser,
 } from '../types/volunteer.ts';
 import { apiService, APPS_SCRIPT_TEMPLATE } from '../services/apiService.ts';
@@ -32,11 +35,19 @@ import {
 } from '../services/workspaceService.ts';
 import { formatFirebaseAuthError } from '../firebase.ts';
 import { UI_COPY } from '../data/translations.ts';
-import { getDisplayName, getRoleLabel } from '../utils/shiftHelpers.ts';
+import {
+  getDisplayName,
+  getModeLabel,
+  getRoleLabel,
+  getSpokenLangLabel,
+  isLeadOrAdminRole,
+} from '../utils/shiftHelpers.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
+import { AvatarPicker, ProfileAvatar } from './ProfileAvatar.tsx';
 
 interface SettingsModalProps {
   open: boolean;
+  initialEditProfile?: boolean;
   lang: UILanguage;
   currentUser: VolunteerUser | null;
   config: AppsScriptConfig;
@@ -52,6 +63,7 @@ interface SettingsModalProps {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
+  initialEditProfile = false,
   lang,
   currentUser,
   config,
@@ -67,6 +79,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const copy = UI_COPY[lang];
   const isLo = lang === 'lo';
   const isAdmin = currentUser?.preferredRole === 'Admin';
+  const isLead = isLeadOrAdminRole(currentUser?.preferredRole);
   const [webAppUrl, setWebAppUrl] = useState(config.webAppUrl);
   const [spreadsheetId, setSpreadsheetId] = useState(config.spreadsheetId);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -76,13 +89,80 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [driveFiles, setDriveFiles] = useState<DriveFileItem[]>([]);
   const [driveQuery, setDriveQuery] = useState('');
   const [confirmPushOpen, setConfirmPushOpen] = useState(false);
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [editAvatarId, setEditAvatarId] = useState('');
+  const [editName, setEditName] = useState('');
+  const [editNickname, setEditNickname] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editLang, setEditLang] = useState<SpokenLanguages>('LA+EN');
+  const [editRole, setEditRole] = useState<VolunteerRole>('Volunteer');
+  const [editMode, setEditMode] = useState<ParticipationMode>('onsite');
+  const [editLeadCode, setEditLeadCode] = useState('');
   const [changingPassword, setChangingPassword] = useState(false);
   const [currentPasswordInput, setCurrentPasswordInput] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [confirmNewPasswordInput, setConfirmNewPasswordInput] = useState('');
   const [signingOut, setSigningOut] = useState(false);
 
+  useEffect(() => {
+    if (open && currentUser) {
+      setEditAvatarId(currentUser.avatarId || '');
+      setEditName(currentUser.fullName);
+      setEditNickname(currentUser.nickname || '');
+      setEditPhone(currentUser.phone);
+      setEditEmail(currentUser.email || '');
+      setEditLang(currentUser.languages);
+      setEditRole(currentUser.preferredRole);
+      setEditMode(currentUser.participationMode || 'onsite');
+      setEditLeadCode('');
+      setEditingProfile(Boolean(initialEditProfile));
+      if (initialEditProfile) {
+        setChangingPassword(false);
+      }
+      setErrorMsg(null);
+      setStatusMsg(null);
+    }
+  }, [open, currentUser, initialEditProfile]);
+
   if (!open) return null;
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await apiService.updateProfile({
+        fullName: editName,
+        nickname: editNickname.trim(),
+        phone: editPhone,
+        email: editEmail,
+        avatarId: editAvatarId,
+        languages: editLang,
+        preferredRole: editRole,
+        participationMode: editMode,
+        leadAccessCode:
+          editRole === 'Volunteer Lead' || editRole === 'Admin'
+            ? editLeadCode
+            : undefined,
+      });
+      onAdminSessionLinked(res.user);
+      setEditingProfile(false);
+      setEditLeadCode('');
+      setStatusMsg(isLo ? 'ອັບເດດຂໍ້ມູນສ່ວນຕົວແລ້ວ.' : 'Profile updated.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ອັບເດດຂໍ້ມູນສ່ວນຕົວບໍ່ສຳເລັດ.'
+            : 'Profile update failed.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleChangePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -338,11 +418,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <p className="mt-1 text-sm text-neutral-700">
                 {isAdmin
                   ? isLo
-                    ? 'ຈັດການລະຫັດຜ່ານ, ອອກຈາກລະບົບ, ແລະ ການເຊື່ອມຕໍ່ Google Sheets / Drive.'
-                    : 'Manage your password, sign out, and configure Google Sheets & Drive sync.'
+                    ? 'ແກ້ໄຂໂປຣໄຟລ໌, ປ່ຽນຮູບ Avatar, ລະຫັດຜ່ານ, ອອກຈາກລະບົບ, ແລະ ການເຊື່ອມຕໍ່ Google Sheets / Drive.'
+                    : 'Edit your profile & avatar, update password, sign out, and configure Google Sheets & Drive sync.'
                   : isLo
-                    ? 'ປ່ຽນລະຫັດຜ່ານ ຫຼື ອອກຈາກລະບົບບັນຊີຂອງທ່ານ.'
-                    : 'Update your password or log out of your account.'}
+                    ? 'ແກ້ໄຂໂປຣໄຟລ໌, ປ່ຽນຮູບ Avatar, ລະຫັດຜ່ານ ຫຼື ອອກຈາກລະບົບບັນຊີຂອງທ່ານ.'
+                    : 'Edit your profile & avatar, update your password, or log out of your account.'}
               </p>
             </div>
             <button
@@ -371,9 +451,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="mt-5 rounded-xl border border-neutral-200 bg-[#FCFCFA] p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FB5A0A]/10 text-[#FB5A0A]">
-                    <UserCircle2 className="h-5 w-5" />
-                  </div>
+                  <ProfileAvatar
+                    avatarId={editingProfile ? editAvatarId || undefined : currentUser.avatarId}
+                    fullName={currentUser.fullName}
+                    nickname={currentUser.nickname}
+                    size="md"
+                  />
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-[#111111] truncate">
                       {getDisplayName(currentUser)}
@@ -390,7 +473,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setChangingPassword((v) => !v);
+                      setEditingProfile((v) => {
+                        const next = !v;
+                        if (next) setChangingPassword(false);
+                        return next;
+                      });
+                      setErrorMsg(null);
+                      setStatusMsg(null);
+                    }}
+                    className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                      editingProfile
+                        ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A]'
+                        : 'border-neutral-300 bg-white text-[#111111] hover:border-[#FB5A0A] hover:text-[#FB5A0A]'
+                    }`}
+                  >
+                    <Edit3 className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                    {copy.account.editProfile}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChangingPassword((v) => {
+                        const next = !v;
+                        if (next) setEditingProfile(false);
+                        return next;
+                      });
                       setErrorMsg(null);
                       setStatusMsg(null);
                     }}
@@ -414,6 +521,205 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              {editingProfile && (
+                <form
+                  onSubmit={handleSaveProfile}
+                  className="pt-4 border-t border-neutral-200 grid gap-4 sm:grid-cols-2"
+                >
+                  <div className="sm:col-span-2">
+                    <AvatarPicker
+                      value={editAvatarId}
+                      onChange={setEditAvatarId}
+                      fullName={editName || currentUser.fullName}
+                      nickname={editNickname || currentUser.nickname}
+                      lang={lang}
+                      compact
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {copy.account.fullNameLabel}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      className="w-full min-h-[42px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {copy.account.nicknameLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={editNickname}
+                      onChange={(e) => setEditNickname(e.target.value)}
+                      placeholder={isLo ? 'ຕົວຢ່າງ: Som' : 'e.g. Som'}
+                      className="w-full min-h-[42px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {copy.account.phoneLabel}
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      value={editPhone}
+                      onChange={(e) => setEditPhone(e.target.value)}
+                      className="w-full min-h-[42px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm font-mono-tabular text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {copy.account.emailLabel}
+                    </label>
+                    <input
+                      type="email"
+                      value={editEmail}
+                      onChange={(e) => setEditEmail(e.target.value)}
+                      className="w-full min-h-[42px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {copy.account.languagesLabel}
+                    </label>
+                    <select
+                      value={editLang}
+                      onChange={(e) =>
+                        setEditLang(e.target.value as SpokenLanguages)
+                      }
+                      className="w-full min-h-[42px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111]"
+                    >
+                      <option value="LA">{getSpokenLangLabel('LA', lang)}</option>
+                      <option value="EN">{getSpokenLangLabel('EN', lang)}</option>
+                      <option value="LA+EN">
+                        {getSpokenLangLabel('LA+EN', lang)}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {copy.account.roleLabel}
+                    </label>
+                    <select
+                      value={editRole}
+                      onChange={(e) =>
+                        setEditRole(e.target.value as VolunteerRole)
+                      }
+                      className="w-full min-h-[42px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111]"
+                    >
+                      <option value="Volunteer">
+                        {getRoleLabel('Volunteer', lang)}
+                      </option>
+                      <option value="Registration/Translation">
+                        {getRoleLabel('Registration/Translation', lang)}
+                      </option>
+                      <option value="Donation">
+                        {getRoleLabel('Donation', lang)}
+                      </option>
+                      <option value="Fundraising">
+                        {getRoleLabel('Fundraising', lang)}
+                      </option>
+                      <option value="Volunteer Lead">
+                        {getRoleLabel('Volunteer Lead', lang)}
+                      </option>
+                      <option value="Admin">
+                        {getRoleLabel('Admin', lang)}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {copy.account.modeLabel}
+                    </label>
+                    <select
+                      value={editMode}
+                      onChange={(e) =>
+                        setEditMode(e.target.value as ParticipationMode)
+                      }
+                      className="w-full min-h-[42px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-[#111111]"
+                    >
+                      <option value="onsite">{copy.account.modeOnsite}</option>
+                      <option value="online">{copy.account.modeOnline}</option>
+                      <option value="core_team">
+                        {getModeLabel('core_team', lang)}
+                      </option>
+                    </select>
+                  </div>
+
+                  {(editRole === 'Volunteer Lead' || editRole === 'Admin') &&
+                    !isLead && (
+                      <div className="sm:col-span-2 rounded-xl bg-orange-50/70 border border-orange-200 p-4 space-y-2">
+                        <div>
+                          <label className="block text-xs font-semibold text-[#111111] mb-1">
+                            {isLo
+                              ? 'ລະຫັດຜູ້ປະສານງານ / ຜູ້ດູແລລະບົບ'
+                              : 'Coordinator / Admin Access Code'}
+                          </label>
+                          {editRole === 'Admin' && (
+                            <p className="text-xs text-slate-700 leading-relaxed mb-2">
+                              {isLo
+                                ? 'ການປ່ຽນເປັນຜູ້ດູແລລະບົບຕ້ອງໃຫ້ຂໍ້ມູນທັງ 3 ຢ່າງກົງກັນ: ໜ້າທີ່ (ຜູ້ດູແລລະບົບ), ຮູບແບບການເຂົ້າຮ່ວມ (ທີມຫຼັກ BtG), ແລະ ລະຫັດຜູ້ປະສານງານ.'
+                                : 'Upgrading to Admin requires all 3 to match: Preferred Role (Admin), Participation Mode (BTG Core Team), and the Coordinator / Admin Access Code.'}
+                            </p>
+                          )}
+                          {editRole === 'Volunteer Lead' && (
+                            <p className="text-xs text-slate-700 leading-relaxed mb-2">
+                              {isLo
+                                ? 'ການປ່ຽນເປັນຜູ້ນຳອາສາຕ້ອງໃຫ້ຜູ້ດູແລລະບົບສ້າງລະຫັດສ່ວນບຸກຄົນໃຫ້ທ່ານກ່ອນ ໂດຍຂໍ້ມູນທັງ 4 ຢ່າງຕ້ອງກົງກັນ.'
+                                : 'Upgrading to Volunteer Leader requires an Admin-issued individual code matching all 4: Full Name, Phone Number, Preferred Role (Volunteer Lead), and your Access Code.'}
+                            </p>
+                          )}
+                          <input
+                            type="password"
+                            required
+                            value={editLeadCode}
+                            onChange={(e) => setEditLeadCode(e.target.value)}
+                            placeholder={
+                              isLo
+                                ? 'ປ້ອນລະຫັດຜູ້ປະສານງານ / ຜູ້ດູແລລະບົບ'
+                                : 'Enter Coordinator / Admin Access Code'
+                            }
+                            className="w-full min-h-[42px] rounded-lg border border-orange-300 bg-white px-3 py-2 text-sm text-[#111111]"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                  <div className="sm:col-span-2 flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingProfile(false)}
+                      className="min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-neutral-700 hover:bg-neutral-50"
+                    >
+                      {copy.common.cancel}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="min-h-[38px] rounded-lg bg-[#FB5A0A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#E04D05] disabled:opacity-50"
+                    >
+                      {busy
+                        ? isLo
+                          ? 'ກຳລັງບັນທຶກ...'
+                          : 'Saving...'
+                        : copy.account.saveProfile}
+                    </button>
+                  </div>
+                </form>
+              )}
 
               {changingPassword && (
                 <form

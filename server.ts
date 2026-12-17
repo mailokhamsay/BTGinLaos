@@ -1441,6 +1441,7 @@ async function createServer() {
       nickname,
       phone,
       email,
+      avatarId,
       languages,
       preferredRole,
       participationMode,
@@ -1454,6 +1455,7 @@ async function createServer() {
       nickname?: string;
       phone?: string;
       email?: string;
+      avatarId?: string;
       languages?: SpokenLanguages;
       preferredRole?: VolunteerRole;
       participationMode?: ParticipationMode;
@@ -1541,6 +1543,14 @@ async function createServer() {
     }
     if (typeof email === 'string' && email.trim().length > 0) {
       target.email = email.trim().slice(0, 120);
+    }
+    if (typeof avatarId === 'string') {
+      const cleanAvatar = avatarId.trim().slice(0, 40);
+      if (cleanAvatar && /^[a-z0-9-]+$/.test(cleanAvatar)) {
+        target.avatarId = cleanAvatar;
+      } else if (cleanAvatar === '') {
+        target.avatarId = undefined;
+      }
     }
     if (languages === 'LA' || languages === 'EN' || languages === 'LA+EN') {
       target.languages = languages;
@@ -1645,6 +1655,7 @@ async function createServer() {
       phone,
       password,
       email,
+      avatarId,
       languages,
       preferredRole,
       participationMode,
@@ -1655,6 +1666,7 @@ async function createServer() {
       phone?: string;
       password?: string;
       email?: string;
+      avatarId?: string;
       languages?: SpokenLanguages;
       preferredRole?: VolunteerRole;
       participationMode?: ParticipationMode;
@@ -1748,6 +1760,10 @@ async function createServer() {
       typeof nickname === 'string' && nickname.trim()
         ? nickname.trim().replace(/\s+/g, ' ').slice(0, 60)
         : undefined;
+    const cleanAvatarId =
+      typeof avatarId === 'string' && /^[a-z0-9-]{1,40}$/.test(avatarId.trim())
+        ? avatarId.trim()
+        : undefined;
     const nowIso = new Date().toISOString();
     const user: StoredUser = {
       id: `vol-${crypto.randomUUID()}`,
@@ -1758,6 +1774,7 @@ async function createServer() {
         typeof email === 'string' && email.trim()
           ? email.trim().slice(0, 120)
           : undefined,
+      avatarId: cleanAvatarId,
       languages: validLang,
       preferredRole: assignedRole,
       participationMode: validMode,
@@ -2055,6 +2072,7 @@ async function createServer() {
       nickname,
       phone,
       email,
+      avatarId,
       languages,
       preferredRole,
       participationMode,
@@ -2064,6 +2082,7 @@ async function createServer() {
       nickname?: string;
       phone?: string;
       email?: string;
+      avatarId?: string;
       languages?: SpokenLanguages;
       preferredRole?: VolunteerRole;
       participationMode?: ParticipationMode;
@@ -2144,6 +2163,13 @@ async function createServer() {
     }
     if (typeof email === 'string') {
       user.email = email.trim() ? email.trim().slice(0, 120) : undefined;
+    }
+    if (typeof avatarId === 'string') {
+      const cleanAvatar = avatarId.trim().slice(0, 40);
+      user.avatarId =
+        cleanAvatar && /^[a-z0-9-]+$/.test(cleanAvatar)
+          ? cleanAvatar
+          : undefined;
     }
     if (languages === 'LA' || languages === 'EN' || languages === 'LA+EN') {
       user.languages = languages;

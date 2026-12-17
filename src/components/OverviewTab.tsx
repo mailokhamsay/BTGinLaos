@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   Edit3,
+  ExternalLink,
   Eye,
   EyeOff,
   Lock,
@@ -500,34 +501,50 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               : 'Join us in bringing joy, comfort, and smiles to young patients at Mahosot Hospital with Bridge the Gap in Laos, running in January 2027.'}
           </p>
 
-          {isAdmin && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              {(yearFilter !== 'ALL' || cycleFilter !== 'ALL') && (
-                <span className="rounded bg-[#FB5A0A]/10 border border-[#FB5A0A]/30 px-1.5 py-0.5 text-[10px] font-semibold text-[#111111]">
-                  {yearFilter !== 'ALL' ? yearFilter : copy.common.allYears} ·{' '}
-                  {cycleFilter !== 'ALL'
-                    ? formatCycleLabel(cycleFilter, lang)
-                    : copy.common.allCycles}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowFilterBar((prev) => !prev)}
-                aria-expanded={showFilterBar}
-                className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-[#FCFCFA] px-2 py-1 text-[11px] font-medium text-neutral-600 hover:border-[#FB5A0A] hover:text-[#FB5A0A] transition-colors whitespace-nowrap"
-              >
-                <CalendarIcon className="h-3 w-3 text-[#FB5A0A]" />
-                <span>
-                  {lang === 'lo' ? 'ປີ / ຮອບ' : 'Year / Cycle'}
-                </span>
-                {showFilterBar ? (
-                  <EyeOff className="h-3 w-3" />
-                ) : (
-                  <Eye className="h-3 w-3" />
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <a
+              href="https://sites.google.com/view/bridge-the-gap-2027/about-us?authuser=0"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#FB5A0A]/30 bg-[#FB5A0A]/5 px-2.5 py-1 text-xs font-semibold text-[#FB5A0A] hover:bg-[#FB5A0A] hover:text-white transition-colors whitespace-nowrap"
+            >
+              <span>
+                {lang === 'lo'
+                  ? 'ຮຽນຮູ້ເພີ່ມເຕີມກ່ຽວກັບ BTG ໃນລາວ'
+                  : 'Learn more about BTG in Laos'}
+              </span>
+              <ExternalLink className="h-3 w-3 shrink-0" />
+            </a>
+
+            {isAdmin && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                {(yearFilter !== 'ALL' || cycleFilter !== 'ALL') && (
+                  <span className="rounded bg-[#FB5A0A]/10 border border-[#FB5A0A]/30 px-1.5 py-0.5 text-[10px] font-semibold text-[#111111]">
+                    {yearFilter !== 'ALL' ? yearFilter : copy.common.allYears} ·{' '}
+                    {cycleFilter !== 'ALL'
+                      ? formatCycleLabel(cycleFilter, lang)
+                      : copy.common.allCycles}
+                  </span>
                 )}
-              </button>
-            </div>
-          )}
+                <button
+                  type="button"
+                  onClick={() => setShowFilterBar((prev) => !prev)}
+                  aria-expanded={showFilterBar}
+                  className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-[#FCFCFA] px-2 py-1 text-[11px] font-medium text-neutral-600 hover:border-[#FB5A0A] hover:text-[#FB5A0A] transition-colors whitespace-nowrap"
+                >
+                  <CalendarIcon className="h-3 w-3 text-[#FB5A0A]" />
+                  <span>
+                    {lang === 'lo' ? 'ປີ / ຮອບ' : 'Year / Cycle'}
+                  </span>
+                  {showFilterBar ? (
+                    <EyeOff className="h-3 w-3" />
+                  ) : (
+                    <Eye className="h-3 w-3" />
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {isAdmin && showFilterBar && (
@@ -578,24 +595,24 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       </div>
 
       {/* Compact KPI Summary Bar (Directly below Year / Cycle) */}
-      <div className="rounded-2xl bg-white border border-neutral-200 px-5 py-4 grid grid-cols-2 sm:grid-cols-4 gap-4 items-center">
+      <div className="rounded-2xl bg-[#FB5A0A] border border-[#E04D05] px-5 py-4 grid grid-cols-2 sm:grid-cols-4 gap-4 items-center text-white shadow-sm">
         <div>
-          <p className="text-xs font-bold text-neutral-700">{copy.banner.slotsFilled}</p>
-          <p className="mt-0.5 font-mono-tabular text-2xl font-extrabold text-[#111111]">
+          <p className="text-xs font-bold text-white/85">{copy.banner.slotsFilled}</p>
+          <p className="mt-0.5 font-mono-tabular text-2xl font-extrabold text-white">
             {totalStats.filled}
           </p>
         </div>
         <div>
-          <p className="text-xs font-bold text-neutral-700">{copy.banner.slotsNeeded}</p>
-          <p className="mt-0.5 font-mono-tabular text-2xl font-extrabold text-[#FB5A0A]">
+          <p className="text-xs font-bold text-white/85">{copy.banner.slotsNeeded}</p>
+          <p className="mt-0.5 font-mono-tabular text-2xl font-extrabold text-white">
             {totalStats.needed}
           </p>
         </div>
         <div>
-          <p className="text-xs font-bold text-neutral-700">
+          <p className="text-xs font-bold text-white/85">
             {lang === 'lo' ? 'ໃບຢັ້ງຢືນພ້ອມອອກ' : 'Certificates Ready'}
           </p>
-          <p className="mt-0.5 font-mono-tabular text-2xl font-extrabold text-emerald-800">
+          <p className="mt-0.5 font-mono-tabular text-2xl font-extrabold text-white">
             {totalStats.eligibleCertificates}
           </p>
         </div>
@@ -603,7 +620,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           <button
             type="button"
             onClick={() => onNavigateTab('account')}
-            className="min-h-[42px] w-full sm:w-auto rounded-lg bg-[#FB5A0A] px-4 py-2 text-sm font-semibold text-white hover:bg-[#E04D05] transition-colors whitespace-nowrap shrink-0"
+            className="min-h-[42px] w-full sm:w-auto rounded-lg bg-white px-4 py-2 text-sm font-bold text-[#FB5A0A] hover:bg-orange-50 transition-colors whitespace-nowrap shrink-0 shadow-xs"
           >
             {currentUser
               ? copy.account.myShiftsTitle

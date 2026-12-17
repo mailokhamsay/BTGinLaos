@@ -485,6 +485,7 @@ export const apiService = {
     nickname?: string;
     phone?: string;
     email?: string;
+    avatarId?: string;
     languages?: SpokenLanguages;
     preferredRole?: VolunteerRole;
     participationMode?: ParticipationMode;
@@ -530,6 +531,7 @@ export const apiService = {
       phone: string;
       password: string;
       email?: string;
+      avatarId?: string;
       languages: SpokenLanguages;
       preferredRole: VolunteerRole;
       participationMode?: ParticipationMode;
@@ -696,6 +698,7 @@ export const apiService = {
     nickname?: string;
     phone?: string;
     email?: string;
+    avatarId?: string;
     languages?: SpokenLanguages;
     preferredRole?: VolunteerRole;
     participationMode?: ParticipationMode;

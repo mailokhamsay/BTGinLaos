@@ -258,6 +258,10 @@
           "type": "string",
           "maxLength": 160
         },
+        "avatarId": {
+          "type": "string",
+          "maxLength": 40
+        },
         "languages": {
           "type": "string",
           "enum": ["LA", "EN", "LA+EN"]

@@ -31,6 +31,7 @@ export interface VolunteerUser {
   nickname?: string;
   phone: string; // e.g., 020 22054619
   email?: string;
+  avatarId?: string;
   languages: SpokenLanguages;
   preferredRole: VolunteerRole;
   participationMode?: ParticipationMode;

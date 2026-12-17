@@ -200,6 +200,7 @@ service cloud.firestore {
         'nickname',
         'phone',
         'email',
+        'avatarId',
         'languages',
         'preferredRole',
         'participationMode',
@@ -212,6 +213,7 @@ service cloud.firestore {
       (!('nickname' in data) || (data.nickname is string && data.nickname.size() <= 80)) &&
       data.phone is string && data.phone.size() <= 40 &&
       (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+      (!('avatarId' in data) || (data.avatarId is string && data.avatarId.size() <= 40)) &&
       data.languages in ['LA', 'EN', 'LA+EN'] &&
       data.preferredRole in ['Volunteer Lead', 'Volunteer', 'Registration/Translation', 'Donation', 'Fundraising', 'Admin'] &&
       data.participationMode in ['onsite', 'online', 'core_team'] &&
@@ -306,6 +308,7 @@ service cloud.firestore {
               'nickname',
               'phone',
               'email',
+              'avatarId',
               'languages',
               'participationMode',
               'updatedAt'

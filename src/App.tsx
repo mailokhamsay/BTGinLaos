@@ -93,6 +93,7 @@ export default function App() {
     loadAppsScriptConfig(),
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsEditProfile, setSettingsEditProfile] = useState(false);
   const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
   const [focusedScheduleShift, setFocusedScheduleShift] = useState<{
     id: string;
@@ -1477,6 +1478,10 @@ export default function App() {
                 onDirectoryUpdated={setDirectory}
                 onNavigateSchedule={() => setActiveTab('schedule')}
                 onOpenShiftInSchedule={handleOpenShiftInSchedule}
+                onOpenSettings={(editProfile?: boolean) => {
+                  setSettingsEditProfile(Boolean(editProfile));
+                  setSettingsOpen(true);
+                }}
                 onDirtyChange={handleDirtyChange}
                 onPushUndo={pushUndoAction}
                 onRestoreShiftsState={(restored) => {
@@ -1574,6 +1579,7 @@ export default function App() {
 
       <SettingsModal
         open={Boolean(currentUser) && settingsOpen}
+        initialEditProfile={settingsEditProfile}
         lang={lang}
         currentUser={currentUser}
         config={config}
@@ -1585,9 +1591,13 @@ export default function App() {
         onFetchAppsScript={() => fetchSchedule(true)}
         onSignOut={async () => {
           setSettingsOpen(false);
+          setSettingsEditProfile(false);
           await handleSignOut();
         }}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsEditProfile(false);
+        }}
       />
 
       <AdminShiftModal

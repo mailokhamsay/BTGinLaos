@@ -77,6 +77,7 @@ import { AccountAuthView } from './AccountAuthView.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { CancelShiftRequestModal } from './CancelShiftRequestModal.tsx';
 import { CertificateModal } from './CertificateModal.tsx';
+import { ProfileAvatar } from './ProfileAvatar.tsx';
 
 interface AccountTabProps {
   lang: UILanguage;
@@ -133,6 +134,7 @@ interface AccountTabProps {
   onDirectoryUpdated?: (directory: SupportDirectoryState) => void;
   onNavigateSchedule: () => void;
   onOpenShiftInSchedule?: (shift: ShiftSlot) => void;
+  onOpenSettings?: (editProfile?: boolean) => void;
   onDirtyChange?: (sourceKey: string, isDirty: boolean) => void;
   onPushUndo?: (label: string, undo: () => Promise<void>) => void;
   onRestoreShiftsState?: (restored: ShiftSlot[]) => void;
@@ -158,6 +160,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   onDirectoryUpdated,
   onNavigateSchedule,
   onOpenShiftInSchedule,
+  onOpenSettings,
   onDirtyChange,
   onPushUndo,
   onRestoreShiftsState,
@@ -177,17 +180,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     shift: ShiftSlot;
     pendingAdminApproval?: boolean;
   } | null>(null);
-
-  // Edit profile & change password state
-  const [editingProfile, setEditingProfile] = useState(false);
-  const [editName, setEditName] = useState('');
-  const [editNickname, setEditNickname] = useState('');
-  const [editPhone, setEditPhone] = useState('');
-  const [editEmail, setEditEmail] = useState('');
-  const [editLang, setEditLang] = useState<SpokenLanguages>('LA+EN');
-  const [editRole, setEditRole] = useState<VolunteerRole>('Volunteer');
-  const [editMode, setEditMode] = useState<ParticipationMode>('onsite');
-  const [editLeadCode, setEditLeadCode] = useState('');
 
   // Admin / Lead reset code, Volunteer Leader grants & recorded users state
   const [adminNewResetCode, setAdminNewResetCode] = useState('');
@@ -294,22 +286,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     }
   }, [currentUser]);
 
-  useEffect(() => {
-    if (currentUser) {
-      setEditName(currentUser.fullName);
-      setEditNickname(currentUser.nickname || '');
-      setEditPhone(currentUser.phone);
-      setEditEmail(currentUser.email || '');
-      setEditLang(currentUser.languages);
-      setEditRole(currentUser.preferredRole);
-      setEditMode(currentUser.participationMode || 'onsite');
-    }
-  }, [currentUser]);
-
   // Track unsaved form edits for Reload / Leave guard
-  useEffect(() => {
-    onDirtyChange?.('account-edit-profile', editingProfile);
-  }, [editingProfile, onDirtyChange]);
 
   useEffect(() => {
     onDirtyChange?.(
@@ -390,17 +367,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       cancelOrNoShow,
     };
   }, [currentUser, myShifts]);
-
-  const profileInitials = useMemo(() => {
-    if (!currentUser) return 'BT';
-    const parts = (currentUser.fullName || currentUser.nickname || '')
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean);
-    if (parts.length === 0) return 'BT';
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-  }, [currentUser]);
 
   const allScheduleYears = useMemo(() => getAvailableYears(shifts), [shifts]);
   const myShiftYears = useMemo(() => getAvailableYears(myShifts), [myShifts]);
@@ -768,42 +734,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     defaultProjectPeriod,
   ]);
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    try {
-      const res = await apiService.updateProfile({
-        fullName: editName,
-        nickname: editNickname.trim(),
-        phone: editPhone,
-        email: editEmail,
-        languages: editLang,
-        preferredRole: editRole,
-        participationMode: editMode,
-        leadAccessCode:
-          editRole === 'Volunteer Lead' || editRole === 'Admin'
-            ? editLeadCode
-            : undefined,
-      });
-      onAuthSuccess(res.user);
-      setEditingProfile(false);
-      setEditLeadCode('');
-      setSuccessMsg(isLo ? 'ອັບເດດຂໍ້ມູນສ່ວນຕົວແລ້ວ.' : 'Profile updated.');
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : isLo
-            ? 'ອັບເດດຂໍ້ມູນສ່ວນຕົວບໍ່ສຳເລັດ.'
-            : 'Profile update failed.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleAdminUpdateResetCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (adminNewResetCode.trim().length < 4) return;
@@ -1081,12 +1011,12 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     );
     if (isSelf) {
       setInspectedProfile(null);
-      setEditingProfile(true);
+      onOpenSettings?.(true);
     } else {
       setInspectedProfile({ summary, profile: matchedProfile });
       setCertSearch(summary.fullName);
+      scrollToProfileSection();
     }
-    scrollToProfileSection();
   };
 
   const handleConfirmCancelShift = async () => {
@@ -1574,12 +1504,32 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         <div className="space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="flex items-start gap-4 min-w-0">
-              <div
-                aria-hidden="true"
-                className="flex h-14 w-14 sm:h-16 sm:w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#FB5A0A] to-[#D94602] text-white text-lg sm:text-xl font-extrabold tracking-tight shadow-md shadow-[#FB5A0A]/20 ring-4 ring-[#FB5A0A]/10 select-none"
+              <button
+                type="button"
+                onClick={() => onOpenSettings?.(true)}
+                title={
+                  isLo
+                    ? 'ຄລິກເພື່ອປ່ຽນຮູບ Avatar ຫຼື ແກ້ໄຂໂປຣໄຟລ໌ໃນການຕັ້ງຄ່າ'
+                    : 'Click to change avatar or edit profile in Settings'
+                }
+                aria-label={
+                  isLo
+                    ? 'ປ່ຽນຮູບ Avatar ຫຼື ແກ້ໄຂໂປຣໄຟລ໌'
+                    : 'Change avatar or edit profile'
+                }
+                className="group relative shrink-0 rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FB5A0A]"
               >
-                {profileInitials}
-              </div>
+                <ProfileAvatar
+                  avatarId={currentUser.avatarId}
+                  fullName={currentUser.fullName}
+                  nickname={currentUser.nickname}
+                  size="lg"
+                  className="transition-transform group-hover:scale-[1.03]"
+                />
+                <span className="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-[#FB5A0A] text-white shadow-sm transition-transform group-hover:scale-110">
+                  <Edit3 className="h-3 w-3" />
+                </span>
+              </button>
 
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-[#FB5A0A]">
@@ -1611,19 +1561,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   {currentUser.email ? ` · ${currentUser.email}` : ''}
                 </p>
               </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingProfile((v) => !v);
-                }}
-                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-[#111111] transition-colors hover:border-[#FB5A0A] hover:text-[#FB5A0A] whitespace-nowrap shrink-0"
-              >
-                <Edit3 className="h-3.5 w-3.5" />
-                {copy.account.editProfile}
-              </button>
             </div>
           </div>
 
@@ -1712,184 +1649,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             )}
           </div>
         </div>
-
-        {editingProfile && (
-          <form
-            onSubmit={handleSaveProfile}
-            className="mt-6 pt-5 border-t border-slate-100 grid gap-4 sm:grid-cols-2"
-          >
-            <div>
-              <label className="block text-xs font-semibold text-[#111111] mb-1">
-                {copy.account.fullNameLabel}
-              </label>
-              <input
-                type="text"
-                required
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#111111]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#111111] mb-1">
-                {copy.account.nicknameLabel}
-              </label>
-              <input
-                type="text"
-                value={editNickname}
-                onChange={(e) => setEditNickname(e.target.value)}
-                placeholder={isLo ? 'ຕົວຢ່າງ: Som' : 'e.g. Som'}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#111111]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#111111] mb-1">
-                {copy.account.phoneLabel}
-              </label>
-              <input
-                type="tel"
-                required
-                value={editPhone}
-                onChange={(e) => setEditPhone(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-tabular text-[#111111]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#111111] mb-1">
-                {copy.account.emailLabel}
-              </label>
-              <input
-                type="email"
-                value={editEmail}
-                onChange={(e) => setEditEmail(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 py-2 text-sm text-[#111111]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#111111] mb-1">
-                {copy.account.languagesLabel}
-              </label>
-              <select
-                value={editLang}
-                onChange={(e) => setEditLang(e.target.value as SpokenLanguages)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#111111]"
-              >
-                <option value="LA">{getSpokenLangLabel('LA', lang)}</option>
-                <option value="EN">{getSpokenLangLabel('EN', lang)}</option>
-                <option value="LA+EN">
-                  {getSpokenLangLabel('LA+EN', lang)}
-                </option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#111111] mb-1">
-                {copy.account.roleLabel}
-              </label>
-              <select
-                value={editRole}
-                onChange={(e) => setEditRole(e.target.value as VolunteerRole)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#111111]"
-              >
-                <option value="Volunteer">
-                  {getRoleLabel('Volunteer', lang)}
-                </option>
-                <option value="Registration/Translation">
-                  {getRoleLabel('Registration/Translation', lang)}
-                </option>
-                <option value="Donation">
-                  {getRoleLabel('Donation', lang)}
-                </option>
-                <option value="Fundraising">
-                  {getRoleLabel('Fundraising', lang)}
-                </option>
-                <option value="Volunteer Lead">
-                  {getRoleLabel('Volunteer Lead', lang)}
-                </option>
-                <option value="Admin">{getRoleLabel('Admin', lang)}</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#111111] mb-1">
-                {copy.account.modeLabel}
-              </label>
-              <select
-                value={editMode}
-                onChange={(e) =>
-                  setEditMode(e.target.value as ParticipationMode)
-                }
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#111111]"
-              >
-                <option value="onsite">{copy.account.modeOnsite}</option>
-                <option value="online">{copy.account.modeOnline}</option>
-                <option value="core_team">
-                  {getModeLabel('core_team', lang)}
-                </option>
-              </select>
-            </div>
-
-            {(editRole === 'Volunteer Lead' || editRole === 'Admin') &&
-              !isLead && (
-                <div className="sm:col-span-2 rounded-xl bg-orange-50/70 border border-orange-200 p-4 space-y-2">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#111111] mb-1">
-                      {isLo
-                        ? 'ລະຫັດຜູ້ປະສານງານ / ຜູ້ດູແລລະບົບ'
-                        : 'Coordinator / Admin Access Code'}
-                    </label>
-                    {editRole === 'Admin' && (
-                      <p className="text-xs text-slate-700 leading-relaxed mb-2">
-                        {isLo
-                          ? 'ການປ່ຽນເປັນຜູ້ດູແລລະບົບຕ້ອງໃຫ້ຂໍ້ມູນທັງ 3 ຢ່າງກົງກັນ: ໜ້າທີ່ (ຜູ້ດູແລລະບົບ), ຮູບແບບການເຂົ້າຮ່ວມ (ທີມຫຼັກ BtG), ແລະ ລະຫັດຜູ້ປະສານງານ.'
-                          : 'Upgrading to Admin requires all 3 to match: Preferred Role (Admin), Participation Mode (BTG Core Team), and the Coordinator / Admin Access Code.'}
-                      </p>
-                    )}
-                    {editRole === 'Volunteer Lead' && (
-                      <p className="text-xs text-slate-700 leading-relaxed mb-2">
-                        {isLo
-                          ? 'ການປ່ຽນເປັນຜູ້ນຳອາສາຕ້ອງໃຫ້ຜູ້ດູແລລະບົບສ້າງລະຫັດສ່ວນບຸກຄົນໃຫ້ທ່ານກ່ອນ ໂດຍຂໍ້ມູນທັງ 4 ຢ່າງຕ້ອງກົງກັນ.'
-                          : 'Upgrading to Volunteer Leader requires an Admin-issued individual code matching all 4: Full Name, Phone Number, Preferred Role (Volunteer Lead), and your Access Code.'}
-                      </p>
-                    )}
-                    <input
-                      type="password"
-                      required
-                      value={editLeadCode}
-                      onChange={(e) => setEditLeadCode(e.target.value)}
-                      placeholder={
-                        isLo
-                          ? 'ປ້ອນລະຫັດຜູ້ປະສານງານ / ຜູ້ດູແລລະບົບ'
-                          : 'Enter Coordinator / Admin Access Code'
-                      }
-                      className="w-full min-h-[42px] rounded-lg border border-orange-300 bg-white px-3 py-2 text-sm text-[#111111]"
-                    />
-                  </div>
-                </div>
-              )}
-
-            <div className="sm:col-span-2 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingProfile(false)}
-                className="min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                {copy.common.cancel}
-              </button>
-              <button
-                type="submit"
-                disabled={busy}
-                className="min-h-[40px] rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05] disabled:opacity-50"
-              >
-                {copy.account.saveProfile}
-              </button>
-            </div>
-          </form>
-        )}
 
         {/* Admin-Only Volunteer Password Reset Code Box inside Admin Profile */}
         {isAdmin && (
@@ -2066,8 +1825,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   type="button"
                   onClick={() => {
                     setInspectedProfile(null);
-                    setEditingProfile(true);
-                    scrollToProfileSection();
+                    onOpenSettings?.(true);
                   }}
                   className={`min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
                     hasCompletedShift

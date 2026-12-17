@@ -798,6 +798,9 @@ export async function syncVolunteerProfileToCloud(
           user.email || auth.currentUser.email || '',
         ).slice(0, 160);
       }
+      if (typeof user.avatarId === 'string') {
+        updatePayload.avatarId = user.avatarId.trim().slice(0, 40);
+      }
       if (isAdmin && safeRole !== existingRole) {
         updatePayload.preferredRole = safeRole;
       }
@@ -822,6 +825,9 @@ export async function syncVolunteerProfileToCloud(
       createPayload.email = String(
         user.email || auth.currentUser.email || '',
       ).slice(0, 160);
+    }
+    if (user.avatarId) {
+      createPayload.avatarId = String(user.avatarId).trim().slice(0, 40);
     }
     await setDoc(userRef, createPayload);
     return true;
