@@ -31,17 +31,17 @@ class RootErrorBoundary extends React.Component<
         <div className="min-h-screen flex items-center justify-center bg-[#FCFCFA] p-6 text-[#111111]">
           <div className="max-w-lg w-full rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
             <h1 className="text-lg font-bold">
-              Bridge the Gap (BtG) Laos — Mahosot Hospital
+              Bridge the Gap in Laos Volunteer
             </h1>
             <p className="text-sm leading-relaxed text-slate-600">
-              That page is on vacation — check our{' '}
+              This page is on vacation — check our{' '}
               <a
                 href={fbUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="font-semibold text-[#FB5A0A] underline break-words hover:text-[#E04D05]"
+                className="font-semibold text-[#FB5A0A] underline hover:text-[#E04D05]"
               >
-                Facebook ({fbUrl})
+                Facebook
               </a>{' '}
               to catch up.
             </p>

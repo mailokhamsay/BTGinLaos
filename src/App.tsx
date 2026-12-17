@@ -1424,20 +1424,21 @@ export default function App() {
       {/* Top Bar */}
       <header className="sticky top-0 z-30 border-b border-neutral-200 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex min-h-24 sm:min-h-28 py-2 max-w-7xl items-center justify-between gap-4 md:gap-8 px-4 sm:px-6">
-          {/* Zone 1: Official Bridge the Gap Volunteer Team Logo */}
+          {/* Zone 1: Official Bridge the Gap in Laos Volunteer Logo */}
           <button
             type="button"
             onClick={() => setActiveTab('overview')}
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left focus-visible:outline-2 focus-visible:outline-[#FB5A0A] rounded-lg"
             aria-label={
               lang === 'lo'
-                ? 'ໜ້າຫຼັກ Bridge the Gap ລາວ'
-                : 'Bridge the Gap Volunteer Team Home'
+                ? 'ໜ້າຫຼັກ ອາສາສະໝັກ Bridge the Gap ໃນລາວ'
+                : 'Bridge the Gap in Laos Volunteer'
             }
+            title="Bridge the Gap in Laos Volunteer"
           >
             <img
               src="./assets/aistudio/WhatsApp_Image_2026-11-27_at_17.37.42_a76e6123.jpeg"
-              alt="Bridge the Gap Volunteer Team"
+              alt="Bridge the Gap in Laos Volunteer"
               className="h-20 sm:h-24 w-auto object-contain"
             />
           </button>
@@ -2050,15 +2051,39 @@ export default function App() {
             <div className="h-64 rounded-2xl bg-white border border-neutral-200 animate-pulse" />
           </div>
         ) : loadError ? (
-          <div className="rounded-2xl bg-white border border-rose-200 p-6 text-center">
-            <p className="text-sm text-rose-800">{loadError}</p>
-            <button
-              type="button"
-              onClick={() => fetchSchedule()}
-              className="mt-3 min-h-[40px] rounded-lg bg-[#FB5A0A] hover:bg-[#E04D05] px-4 py-2 text-xs font-semibold text-white"
-            >
-              {copy.common.retry}
-            </button>
+          <div className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
+            <h1 className="text-lg font-bold text-[#111111]">
+              Bridge the Gap in Laos Volunteer
+            </h1>
+            <p className="text-sm leading-relaxed text-slate-600">
+              This page is on vacation — check our{' '}
+              <a
+                href="https://www.facebook.com/bridgethegapinlaos"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-[#FB5A0A] underline hover:text-[#E04D05]"
+              >
+                Facebook
+              </a>{' '}
+              to catch up.
+            </p>
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <a
+                href="https://www.facebook.com/bridgethegapinlaos"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[40px] items-center justify-center rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
+              >
+                Visit Facebook
+              </a>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Reload Page
+              </button>
+            </div>
           </div>
         ) : (
           <>
