@@ -6,6 +6,7 @@ import {
   ExternalLink,
   FileText,
   Lock,
+  MessageCircle,
   Printer,
   ShieldCheck,
   UserCheck,
@@ -20,6 +21,7 @@ import {
 import { apiService } from '../services/apiService.ts';
 import { UI_COPY } from '../data/translations.ts';
 import {
+  buildCertificateApprovedWhatsAppPayload,
   getCertificateCitationParts,
   getCertificateTypeLabel,
   getModeLabel,
@@ -61,6 +63,10 @@ interface CertificateModalProps {
     summary: VolunteerCertificateSummary,
     matchedProfile: VolunteerUser | null,
   ) => void;
+  onApprovedNotifyWhatsApp?: (target: {
+    volunteerName: string;
+    volunteerPhone?: string;
+  }) => void;
   onClose: () => void;
 }
 
@@ -475,6 +481,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   onLeaderVerifyChange,
   onRequestEarlyCertificate,
   onGoToProfile,
+  onApprovedNotifyWhatsApp,
   onClose,
 }) => {
   const copy = UI_COPY[lang];
@@ -581,6 +588,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
     setVerifyError(null);
     setVerifyFeedback(null);
     try {
+      const wasVerifiedBefore = isVerified;
       await onVerifyChange({
         fullName: summary.fullName,
         certificateType: selectedType,
@@ -598,6 +606,12 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
             ? 'ຍົກເລີກການອະນຸມັດແລ້ວ.'
             : 'Approval revoked.',
       );
+      if (verified && !wasVerifiedBefore) {
+        onApprovedNotifyWhatsApp?.({
+          volunteerName: summary.fullName,
+          volunteerPhone: resolvedProfile?.phone || summary.phones?.[0],
+        });
+      }
     } catch (err) {
       setVerifyError(
         err instanceof Error
@@ -1211,6 +1225,23 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                     </button>
                   ) : (
                     <>
+                      <a
+                        href={
+                          buildCertificateApprovedWhatsAppPayload({
+                            volunteerName: summary.fullName,
+                            volunteerPhone:
+                              resolvedProfile?.phone || summary.phones?.[0],
+                            adminName: currentUser?.fullName,
+                            adminPhone: currentUser?.phone,
+                          }).whatsappUrl
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        {isLo ? 'ສົ່ງ WhatsApp' : 'Send WhatsApp'}
+                      </a>
                       <button
                         type="button"
                         disabled={savingVerify}

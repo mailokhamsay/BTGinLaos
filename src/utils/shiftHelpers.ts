@@ -1421,6 +1421,66 @@ export function buildShiftLeadAndAdminWhatsAppLinks(
   return { adminLink, leadLinks };
 }
 
+export function getCertificateSectionLink(): string {
+  if (typeof window === 'undefined') {
+    return 'https://mailokhamsay.github.io/BTGinLaos/?tab=account&section=my-certificate#certificate';
+  }
+  const url = new URL(window.location.href);
+  url.search = '?tab=account&section=my-certificate';
+  url.hash = 'certificate';
+  return url.toString();
+}
+
+export interface CertificateApprovedWhatsAppPayload {
+  volunteerName: string;
+  recipientPhone: string;
+  hasRecipientPhone: boolean;
+  senderAdminName: string;
+  senderAdminPhone: string;
+  certificateUrl: string;
+  message: string;
+  whatsappUrl: string;
+}
+
+export function buildCertificateApprovedWhatsAppPayload(params: {
+  volunteerName: string;
+  volunteerPhone?: string;
+  adminName?: string;
+  adminPhone?: string;
+  certificateUrl?: string;
+}): CertificateApprovedWhatsAppPayload {
+  const cleanName = params.volunteerName.trim() || 'Volunteer';
+  const certificateUrl = params.certificateUrl || getCertificateSectionLink();
+  const recipientPhone = (params.volunteerPhone || '').trim();
+  const recipientDigits = recipientPhone.replace(/\D/g, '');
+  const hasRecipientPhone = recipientDigits.length >= 7;
+
+  const senderAdminName = (params.adminName || 'Admin').trim();
+  const senderAdminPhone = (params.adminPhone || '02098007890').trim();
+
+  const message =
+    `Dear ${cleanName},\n` +
+    `On behalf of the Bridge the Gap in Laos team, I really appreciate the effort you have contributed to the project. Thanks a lot!\n\n` +
+    `As a big thank you, we made a certificate for you; please click here to see and download: ${certificateUrl}\n\n` +
+    `(ຕ່າງໜ້າໂຄງການ BTG ພວກເຮົາຂໍຂອບໃຈສຳລັບຜົນສຳເລັດທີ່ໄດ້ຈາກການປະກອບສວ່ນຂອງທ່ານ ແລະ ພວກເຮົາຄົງບໍ່ມີຫຍັງມອບໃຫ້ນອກຈາກຄຳຂອບໃຈ ແລະ ໃບຢັ້ງຢືນການເປັນອາສາສະໝັກຂອງທ່ານ ທີ່ຊ່ວຍເຮັດໃຫ້ໂຄງການນີ້ປະສົບຜົນສຳເລັດຢ່າງຈົບງາມ. ທ່ານສາມາດເບິ່ງ ແລະ ດາວໂຫຼດໄດ້ທີ່ລິ້ງຂ້າງເທິງ.)`;
+
+  const encoded = encodeURIComponent(message);
+  const whatsappUrl = hasRecipientPhone
+    ? `https://wa.me/${formatWhatsAppNumber(recipientPhone)}?text=${encoded}`
+    : `https://wa.me/?text=${encoded}`;
+
+  return {
+    volunteerName: cleanName,
+    recipientPhone,
+    hasRecipientPhone,
+    senderAdminName,
+    senderAdminPhone,
+    certificateUrl,
+    message,
+    whatsappUrl,
+  };
+}
+
 export function getShiftCapacityState(shift: ShiftSlot): {
   count: number;
   regularCount: number;

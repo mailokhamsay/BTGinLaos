@@ -82,7 +82,34 @@ interface UndoToastState {
 
 export default function App() {
   const [lang, setLang] = useState<UILanguage>('en');
-  const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    if (typeof window === 'undefined') return 'overview';
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    const sectionParam = params.get('section');
+    if (
+      tabParam === 'account' ||
+      sectionParam === 'my-certificate' ||
+      window.location.hash === '#certificate'
+    ) {
+      return 'account';
+    }
+    if (
+      tabParam === 'schedule' ||
+      tabParam === 'guidelines' ||
+      tabParam === 'support' ||
+      tabParam === 'overview'
+    ) {
+      return tabParam;
+    }
+    return 'overview';
+  });
+  const pendingUrlCertificateDeepLinkRef = useRef<boolean>(
+    typeof window !== 'undefined' &&
+      (new URLSearchParams(window.location.search).get('section') ===
+        'my-certificate' ||
+        window.location.hash === '#certificate'),
+  );
   const [shifts, setShifts] = useState<ShiftSlot[]>([]);
   const [directory, setDirectory] = useState<SupportDirectoryState | undefined>(
     undefined,
@@ -143,6 +170,24 @@ export default function App() {
     },
     [],
   );
+
+  // When a volunteer opens the direct Certificate link from WhatsApp, jump straight to their certificate once signed in
+  useEffect(() => {
+    if (!pendingUrlCertificateDeepLinkRef.current || !currentUser) return;
+    pendingUrlCertificateDeepLinkRef.current = false;
+    handleOpenAccountSection('my-certificate');
+    try {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('tab');
+      cleanUrl.searchParams.delete('section');
+      if (cleanUrl.hash === '#certificate') {
+        cleanUrl.hash = '';
+      }
+      window.history.replaceState({}, '', cleanUrl.toString());
+    } catch {
+      // Ignore history API restrictions
+    }
+  }, [currentUser, handleOpenAccountSection]);
 
   // Unsaved-changes guard across forms & modals
   const [dirtySources, setDirtySources] = useState<Record<string, boolean>>({});

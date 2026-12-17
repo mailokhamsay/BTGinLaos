@@ -80,6 +80,10 @@ import { AccountAuthView } from './AccountAuthView.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { CancelShiftRequestModal } from './CancelShiftRequestModal.tsx';
 import { CertificateModal } from './CertificateModal.tsx';
+import {
+  CertificateWhatsAppPromptModal,
+  type CertificateWhatsAppTarget,
+} from './CertificateWhatsAppPromptModal.tsx';
 import { ProfileAvatar } from './ProfileAvatar.tsx';
 
 interface AccountTabProps {
@@ -264,6 +268,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [certSearch, setCertSearch] = useState('');
   const [selectedCertificate, setSelectedCertificate] =
     useState<VolunteerCertificateSummary | null>(null);
+  const [whatsappCertTarget, setWhatsappCertTarget] =
+    useState<CertificateWhatsAppTarget | null>(null);
   const [inspectedProfile, setInspectedProfile] = useState<{
     summary: VolunteerCertificateSummary;
     profile: VolunteerUser | null;
@@ -1180,6 +1186,12 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       );
       setCustomCertName('');
       setCustomCertNote('');
+      setWhatsappCertTarget({
+        volunteerName: cleanName,
+        volunteerPhone: resolveVolunteerPhoneForCertificate(cleanName),
+        adminName: currentUser?.fullName,
+        adminPhone: currentUser?.phone,
+      });
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -1191,6 +1203,30 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     } finally {
       setBusy(false);
     }
+  };
+
+  const resolveVolunteerPhoneForCertificate = (
+    fullName: string,
+    fallbackPhones?: string[],
+  ): string | undefined => {
+    const targetKey = normalizeCertificateNameKey(fullName);
+    const matchedUser = recordedUsers.find(
+      (u) => normalizeCertificateNameKey(u.fullName) === targetKey && u.phone?.trim(),
+    );
+    if (matchedUser?.phone?.trim()) return matchedUser.phone.trim();
+    const firstSummaryPhone = (fallbackPhones || []).find((p) => p?.trim());
+    if (firstSummaryPhone) return firstSummaryPhone.trim();
+    for (const s of shifts) {
+      for (const p of s.participants) {
+        if (
+          normalizeCertificateNameKey(p.name) === targetKey &&
+          p.phone?.trim()
+        ) {
+          return p.phone.trim();
+        }
+      }
+    }
+    return undefined;
   };
 
   const handleQuickToggleVerify = async (
@@ -1218,6 +1254,17 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             ? `ຍົກເລີກການອະນຸມັດສຳລັບ "${c.fullName}" ແລ້ວ.`
             : `Approval revoked for "${c.fullName}".`,
       );
+      if (nextVerified) {
+        setWhatsappCertTarget({
+          volunteerName: c.fullName,
+          volunteerPhone: resolveVolunteerPhoneForCertificate(
+            c.fullName,
+            c.phones,
+          ),
+          adminName: currentUser?.fullName,
+          adminPhone: currentUser?.phone,
+        });
+      }
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -4236,6 +4283,33 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                                     : 'Approve'}
                             </button>
                           )}
+                          {isAdmin && c.verified && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setWhatsappCertTarget({
+                                  volunteerName: c.fullName,
+                                  volunteerPhone:
+                                    matchedRecordedProfile?.phone ||
+                                    resolveVolunteerPhoneForCertificate(
+                                      c.fullName,
+                                      c.phones,
+                                    ),
+                                  adminName: currentUser?.fullName,
+                                  adminPhone: currentUser?.phone,
+                                })
+                              }
+                              className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                              title={
+                                isLo
+                                  ? 'ສົ່ງຂໍ້ຄວາມ WhatsApp ແຈ້ງໃບຢັ້ງຢືນ'
+                                  : 'Send Certificate WhatsApp Message'
+                              }
+                            >
+                              <MessageCircle className="h-3.5 w-3.5" />
+                              WhatsApp
+                            </button>
+                          )}
                           {!isAdmin && firstPendingLedEntry && (
                             <button
                               type="button"
@@ -4688,7 +4762,27 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         onLeaderVerifyChange={onLeaderVerifyCertificate}
         onRequestEarlyCertificate={onRequestEarlyCertificate}
         onGoToProfile={handleGoToProfileFromCertificate}
+        onApprovedNotifyWhatsApp={({ volunteerName, volunteerPhone }) =>
+          setWhatsappCertTarget({
+            volunteerName,
+            volunteerPhone:
+              volunteerPhone ||
+              resolveVolunteerPhoneForCertificate(
+                volunteerName,
+                activeSelectedCertificate?.phones,
+              ),
+            adminName: currentUser?.fullName,
+            adminPhone: currentUser?.phone,
+          })
+        }
         onClose={() => setSelectedCertificate(null)}
+      />
+
+      <CertificateWhatsAppPromptModal
+        open={Boolean(whatsappCertTarget)}
+        lang={lang}
+        target={whatsappCertTarget}
+        onClose={() => setWhatsappCertTarget(null)}
       />
 
       <ConfirmDialog
