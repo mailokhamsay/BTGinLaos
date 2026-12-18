@@ -9,6 +9,10 @@ import {
   normalizeLeaderName,
   WHATSAPP_GROUP_INVITE_URL,
 } from '../data/initialSchedule.ts';
+import {
+  normalizePhoneDisplay,
+  normalizePhoneKey,
+} from '../utils/phoneAuth.ts';
 import type {
   CertificateType,
   CertificateVerificationRecord,
@@ -124,22 +128,11 @@ function makeId(prefix = ''): string {
 }
 
 function normalizePhone(raw: string): string {
-  return raw.replace(/\s+/g, ' ').trim();
+  return normalizePhoneDisplay(raw);
 }
 
 function phoneLookupKey(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
-  if (digits.startsWith('856') && digits.length >= 10) {
-    return `0${digits.slice(3)}`;
-  }
-  if (
-    (digits.startsWith('20') || digits.startsWith('30')) &&
-    digits.length >= 9 &&
-    digits.length <= 10
-  ) {
-    return `0${digits}`;
-  }
-  return digits;
+  return normalizePhoneKey(raw);
 }
 
 function normalizeNameKey(raw: string): string {
@@ -1698,6 +1691,52 @@ export const staticBackend = {
     saveStore(store);
     const token = saveStaticSessionToken(user.id) || `static:${user.id}`;
     return { token, user: sanitizeUser(user) };
+  },
+
+  /**
+   * Remembers the active cloud-verified user session locally in this browser
+   * (localStorage is used ONLY for session persistence, never as master user DB).
+   */
+  hydrateCloudSession(
+    cloudUser: VolunteerUser,
+    passwordHash?: string,
+  ): { token: string; user: VolunteerUser } {
+    const store = loadStore();
+    const pKey = phoneLookupKey(cloudUser.phone);
+    const nowIso = new Date().toISOString();
+    const existing = store.users.find(
+      (u) => u.id === cloudUser.id || (pKey.length >= 7 && phoneLookupKey(u.phone) === pKey),
+    );
+    let target: StoredStaticUser;
+    if (existing) {
+      existing.fullName = cloudUser.fullName;
+      existing.nickname = cloudUser.nickname;
+      existing.phone = normalizePhone(cloudUser.phone);
+      existing.email = cloudUser.email;
+      existing.avatarId = cloudUser.avatarId;
+      existing.languages = cloudUser.languages;
+      existing.preferredRole = cloudUser.preferredRole;
+      existing.participationMode = cloudUser.participationMode;
+      existing.isMainAdmin = cloudUser.isMainAdmin;
+      existing.lastLoginAt = nowIso;
+      if (passwordHash) {
+        existing.passwordHash = passwordHash;
+      }
+      target = existing;
+    } else {
+      target = {
+        ...cloudUser,
+        id: cloudUser.id || makeId('vol-'),
+        phone: normalizePhone(cloudUser.phone),
+        createdAt: cloudUser.createdAt || nowIso,
+        lastLoginAt: nowIso,
+        passwordHash: passwordHash || '',
+      };
+      store.users.push(target);
+    }
+    saveStore(store);
+    const token = saveStaticSessionToken(target.id) || `static:${target.id}`;
+    return { token, user: sanitizeUser(target) };
   },
 
   getResetCodeStatus(): { resetCodeConfigured: boolean; hasEnvResetCode: boolean } {

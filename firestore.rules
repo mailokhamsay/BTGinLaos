@@ -12,6 +12,14 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidPhoneAccountKey(key) {
+      return key is string && key.size() == 43 && key.matches('^ph_[a-f0-9]{40}$');
+    }
+
+    function isValidEmailIndexKey(key) {
+      return key is string && key.size() == 43 && key.matches('^em_[a-f0-9]{40}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -255,6 +263,95 @@ service cloud.firestore {
       data.createdAt is timestamp;
     }
 
+    function isValidVolunteerAccount(data, accountKey) {
+      return data.keys().hasAll([
+        'id',
+        'accountKey',
+        'fullName',
+        'phone',
+        'phoneNormalized',
+        'languages',
+        'preferredRole',
+        'participationMode',
+        'passwordHash',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'accountKey',
+        'fullName',
+        'nickname',
+        'phone',
+        'phoneNormalized',
+        'email',
+        'avatarId',
+        'languages',
+        'preferredRole',
+        'participationMode',
+        'passwordHash',
+        'lastLoginAt',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidPhoneAccountKey(accountKey) &&
+      data.accountKey == accountKey &&
+      data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+      (!('nickname' in data) || (data.nickname is string && data.nickname.size() <= 80)) &&
+      data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 40 &&
+      data.phoneNormalized is string && data.phoneNormalized.size() >= 7 && data.phoneNormalized.size() <= 24 &&
+      data.phoneNormalized.matches('^[0-9]+$') &&
+      (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+      (!('avatarId' in data) || (data.avatarId is string && data.avatarId.size() <= 40)) &&
+      data.languages in ['LA', 'EN', 'LA+EN'] &&
+      data.preferredRole in ['Volunteer Lead', 'Volunteer', 'Registration/Translation', 'Donation', 'Fundraising', 'Admin'] &&
+      data.participationMode in ['onsite', 'online', 'core_team'] &&
+      data.passwordHash is string && data.passwordHash.size() >= 16 && data.passwordHash.size() <= 256 &&
+      (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidVolunteerEmailIndex(data, emailKey) {
+      return data.keys().hasAll(['emailKey', 'accountKey', 'updatedAt']) &&
+      data.keys().hasOnly(['emailKey', 'accountKey', 'updatedAt']) &&
+      isValidEmailIndexKey(emailKey) &&
+      data.emailKey == emailKey &&
+      isValidPhoneAccountKey(data.accountKey) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidLeadAccessGrant(data, accountKey) {
+      return data.keys().hasAll([
+        'accountKey',
+        'fullName',
+        'phoneNormalized',
+        'accessCodeHash',
+        'createdBy',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'accountKey',
+        'fullName',
+        'phoneNormalized',
+        'accessCodeHash',
+        'createdBy',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidPhoneAccountKey(accountKey) &&
+      data.accountKey == accountKey &&
+      data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+      data.phoneNormalized is string && data.phoneNormalized.size() >= 7 && data.phoneNormalized.size() <= 24 &&
+      data.phoneNormalized.matches('^[0-9]+$') &&
+      data.accessCodeHash is string && data.accessCodeHash.size() >= 16 && data.accessCodeHash.size() <= 256 &&
+      data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // 1. Public Schedule Slots (PII-free)
     match /shifts/{shiftId} {
       allow get: if isValidId(shiftId);
@@ -353,6 +450,82 @@ service cloud.firestore {
         isAdmin();
       allow update: if false;
       allow delete: if isVerifiedUser() && isValidId(adminUid) && isAdmin();
+    }
+
+    // 6. Cross-Device Volunteer Accounts (keyed by non-PII SHA-256 hash of normalized phone; non-listable by non-admins)
+    match /volunteerAccounts/{accountKey} {
+      allow get: if isValidPhoneAccountKey(accountKey);
+      allow list: if isVerifiedUser() && isAdmin();
+      allow create: if isValidPhoneAccountKey(accountKey) &&
+        isValidVolunteerAccount(incoming(), accountKey) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().preferredRole in ['Volunteer', 'Registration/Translation', 'Donation', 'Fundraising'] ||
+          (
+            incoming().preferredRole == 'Volunteer Lead' &&
+            exists(/databases/$(database)/documents/leadGrants/$(accountKey))
+          )
+        );
+      allow update: if isValidPhoneAccountKey(accountKey) &&
+        isValidVolunteerAccount(incoming(), accountKey) &&
+        incoming().id == existing().id &&
+        incoming().accountKey == existing().accountKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            incoming().preferredRole == existing().preferredRole &&
+            incoming().phoneNormalized == existing().phoneNormalized &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName',
+              'nickname',
+              'phone',
+              'email',
+              'avatarId',
+              'languages',
+              'participationMode',
+              'passwordHash',
+              'lastLoginAt',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isBootstrappedAdmin() && isValidPhoneAccountKey(accountKey);
+    }
+
+    // 7. PII-Free Hashed Email Lookup Index (for cross-device email login)
+    match /volunteerAccountEmails/{emailKey} {
+      allow get: if isValidEmailIndexKey(emailKey);
+      allow list: if isVerifiedUser() && isAdmin();
+      allow create: if isValidEmailIndexKey(emailKey) &&
+        isValidVolunteerEmailIndex(incoming(), emailKey) &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/volunteerAccounts/$(incoming().accountKey));
+      allow update: if isVerifiedUser() &&
+        isAdmin() &&
+        isValidEmailIndexKey(emailKey) &&
+        isValidVolunteerEmailIndex(incoming(), emailKey) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isBootstrappedAdmin() && isValidEmailIndexKey(emailKey);
+    }
+
+    // 8. Admin-Authorized Volunteer Leader Grants (for cross-device Leader registration)
+    match /leadGrants/{accountKey} {
+      allow get: if isValidPhoneAccountKey(accountKey);
+      allow list: if isVerifiedUser() && isAdmin();
+      allow create: if isVerifiedUser() &&
+        isAdmin() &&
+        isValidPhoneAccountKey(accountKey) &&
+        isValidLeadAccessGrant(incoming(), accountKey) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isAdmin() &&
+        isValidPhoneAccountKey(accountKey) &&
+        isValidLeadAccessGrant(incoming(), accountKey) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser() && isAdmin() && isValidPhoneAccountKey(accountKey);
     }
   }
 }

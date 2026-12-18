@@ -13,6 +13,10 @@ import {
   WHATSAPP_GROUP_INVITE_URL,
 } from './src/data/initialSchedule.ts';
 import {
+  normalizePhoneDisplay,
+  normalizePhoneKey,
+} from './src/utils/phoneAuth.ts';
+import {
   GUIDELINE_SECTIONS,
   REGISTRATION_TASK_BRIEFS,
   type GuidelineSection,
@@ -201,22 +205,11 @@ function isMainAdminUser(user?: StoredUser | null): boolean {
 }
 
 function normalizePhone(raw: string): string {
-  return raw.replace(/\s+/g, ' ').trim();
+  return normalizePhoneDisplay(raw);
 }
 
 function phoneLookupKey(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
-  if (digits.startsWith('856') && digits.length >= 10) {
-    return `0${digits.slice(3)}`;
-  }
-  if (
-    (digits.startsWith('20') || digits.startsWith('30')) &&
-    digits.length >= 9 &&
-    digits.length <= 10
-  ) {
-    return `0${digits}`;
-  }
-  return digits;
+  return normalizePhoneKey(raw);
 }
 
 // Connected Server-Sent Events (SSE) clients for real-time cross-device updates
@@ -1973,6 +1966,163 @@ async function createServer() {
     }
 
     user.lastLoginAt = new Date().toISOString();
+    saveStoreToDisk('users');
+
+    const token = signToken({
+      userId: user.id,
+      role: user.preferredRole,
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    });
+    setSessionCookie(req, res, token);
+
+    res.json({
+      token,
+      user: sanitizeUser(user),
+    });
+  });
+
+  // Hydrate a Firestore-verified cross-browser volunteer login into this container instance
+  app.post('/api/auth/cloud-login', (req: Request, res: Response) => {
+    const {
+      id,
+      fullName,
+      nickname,
+      phone,
+      password,
+      email,
+      avatarId,
+      languages,
+      preferredRole,
+      participationMode,
+      createdAt,
+    } = req.body as {
+      id?: string;
+      fullName?: string;
+      nickname?: string;
+      phone?: string;
+      password?: string;
+      email?: string;
+      avatarId?: string;
+      languages?: SpokenLanguages;
+      preferredRole?: VolunteerRole;
+      participationMode?: ParticipationMode;
+      createdAt?: string;
+    };
+
+    if (
+      typeof fullName !== 'string' ||
+      fullName.trim().length < 2 ||
+      typeof phone !== 'string' ||
+      phoneLookupKey(phone).length < 7 ||
+      typeof password !== 'string' ||
+      password.length < 4
+    ) {
+      res.status(400).json({
+        error: 'Valid volunteer account details and password are required.',
+      });
+      return;
+    }
+
+    const key = phoneLookupKey(phone);
+    const existing = usersByPhone.get(key);
+    const nowIso = new Date().toISOString();
+
+    if (existing) {
+      // Never allow cloud-login to overwrite an existing Admin's password or role
+      if (existing.preferredRole === 'Admin' || isMainAdminUser(existing)) {
+        if (!existing.passwordHash || !verifySecret(password, existing.passwordHash)) {
+          res.status(401).json({ error: 'Invalid phone number or password.' });
+          return;
+        }
+      } else {
+        existing.fullName = fullName.trim().slice(0, 100);
+        if (typeof nickname === 'string' && nickname.trim()) {
+          existing.nickname = nickname.trim().replace(/\s+/g, ' ').slice(0, 60);
+        }
+        if (typeof email === 'string' && email.trim()) {
+          existing.email = email.trim().slice(0, 120);
+        }
+        if (typeof avatarId === 'string' && /^[a-z0-9-]{1,40}$/.test(avatarId.trim())) {
+          existing.avatarId = avatarId.trim();
+        }
+        if (languages === 'LA' || languages === 'EN' || languages === 'LA+EN') {
+          existing.languages = languages;
+        }
+        if (
+          participationMode === 'onsite' ||
+          participationMode === 'online' ||
+          participationMode === 'core_team'
+        ) {
+          existing.participationMode = participationMode;
+        }
+        existing.passwordHash = hashSecret(password);
+      }
+      existing.lastLoginAt = nowIso;
+      saveStoreToDisk('users');
+
+      const token = signToken({
+        userId: existing.id,
+        role: existing.preferredRole,
+        exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+      });
+      setSessionCookie(req, res, token);
+      res.json({ token, user: sanitizeUser(existing) });
+      return;
+    }
+
+    // Security invariant: never allow self-escalating to Admin via cloud-login;
+    // Volunteer Lead is only preserved if a matching server lead grant exists for this phone.
+    let safeRole: VolunteerRole =
+      preferredRole === 'Registration/Translation' ||
+      preferredRole === 'Donation' ||
+      preferredRole === 'Fundraising'
+        ? preferredRole
+        : 'Volunteer';
+    if (
+      preferredRole === 'Volunteer Lead' &&
+      volunteerLeadGrantsStore.some((g) => phoneLookupKey(g.phone) === key)
+    ) {
+      safeRole = 'Volunteer Lead';
+    }
+
+    const validLang: SpokenLanguages =
+      languages === 'LA+EN' || languages === 'EN' ? languages : 'LA';
+    const validMode: ParticipationMode =
+      participationMode === 'online' || participationMode === 'core_team'
+        ? participationMode
+        : 'onsite';
+    const cleanId =
+      typeof id === 'string' && /^[a-zA-Z0-9_\-]{3,120}$/.test(id.trim()) && !usersById.has(id.trim())
+        ? id.trim()
+        : `vol-${crypto.randomUUID()}`;
+
+    const user: StoredUser = {
+      id: cleanId,
+      fullName: fullName.trim().slice(0, 100),
+      nickname:
+        typeof nickname === 'string' && nickname.trim()
+          ? nickname.trim().replace(/\s+/g, ' ').slice(0, 60)
+          : undefined,
+      phone: normalizePhone(phone),
+      email:
+        typeof email === 'string' && email.trim()
+          ? email.trim().slice(0, 120)
+          : undefined,
+      avatarId:
+        typeof avatarId === 'string' && /^[a-z0-9-]{1,40}$/.test(avatarId.trim())
+          ? avatarId.trim()
+          : undefined,
+      languages: validLang,
+      preferredRole: safeRole,
+      participationMode: validMode,
+      createdAt:
+        typeof createdAt === 'string' && createdAt.trim() ? createdAt.trim() : nowIso,
+      lastLoginAt: nowIso,
+      passwordHash: hashSecret(password),
+    };
+
+    usersByPhone.set(key, user);
+    usersById.set(user.id, user);
     saveStoreToDisk('users');
 
     const token = signToken({

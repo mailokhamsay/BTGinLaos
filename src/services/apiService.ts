@@ -19,23 +19,37 @@ import {
 } from '../types/volunteer.ts';
 import { type GuidelineSection, type TaskBrief } from '../data/guidelinesData.ts';
 import { staticBackend } from './staticBackend.ts';
-import { auth, getLastFirebaseGoogleAccessToken } from '../firebase.ts';
+import { auth, getLastFirebaseGoogleAccessToken, isFirebaseReady } from '../firebase.ts';
 import {
+  checkCloudVolunteerPhoneExists,
+  CloudAuthError,
   deleteAllCloudUsers,
+  deleteCloudLeadGrant,
   deleteCloudShift,
   deleteCloudShiftsBatch,
   fetchLiveCloudSnapshot,
   getCachedCloudShifts,
   hasLiveCloudSchedule,
+  listCloudVolunteerAccounts,
   publishAllStateToCloud,
   publishShiftsBatchToCloud,
+  registerCloudVolunteerAccount,
   saveCloudCertificateRecord,
   saveCloudDirectory,
   saveCloudGuidelines,
+  saveCloudLeadGrant,
   syncVolunteerProfileToCloud,
   upsertCloudShift,
+  upsertCloudVolunteerAccount,
+  verifyCloudLeadGrant,
+  verifyCloudVolunteerLogin,
 } from './firestoreSyncService.ts';
 import { emitLocalRealtimeSync } from '../utils/realtimeSync.ts';
+import {
+  hashPasswordPortable,
+  normalizePhoneDisplay,
+  normalizePhoneKey,
+} from '../utils/phoneAuth.ts';
 
 /**
  * ============================================================================
@@ -178,14 +192,23 @@ type BackendResult<T> =
 class BackendApiError extends Error {
   code?: string;
   needsLeadSetup?: boolean;
+  status?: number;
+  isConnectionError?: boolean;
 
   constructor(
     message: string,
-    options?: { code?: string; needsLeadSetup?: boolean },
+    options?: {
+      code?: string;
+      needsLeadSetup?: boolean;
+      status?: number;
+      isConnectionError?: boolean;
+    },
   ) {
     super(message);
     this.code = options?.code;
     this.needsLeadSetup = options?.needsLeadSetup;
+    this.status = options?.status;
+    this.isConnectionError = options?.isConnectionError;
   }
 }
 
@@ -208,7 +231,8 @@ async function tryBackendJson<T>(
     if (backendVerifiedLive) {
       console.error(`[API] Network error calling ${url}:`, err);
       throw new BackendApiError(
-        'Cannot reach the server right now. Please check your connection and try again.',
+        'Cannot reach the server right now. Please check your internet connection and try again.',
+        { isConnectionError: true },
       );
     }
     // Probe /api/health once before deciding whether this is a static host (e.g. GitHub Pages)
@@ -218,7 +242,10 @@ async function tryBackendJson<T>(
       if (health.ok && healthCt.includes('application/json')) {
         backendVerifiedLive = true;
         console.error(`[API] Transient request failure on ${url}:`, err);
-        throw new BackendApiError(fallbackError);
+        throw new BackendApiError(
+          'Unable to connect to the server. Please check your internet connection and try again.',
+          { isConnectionError: true },
+        );
       }
     } catch (healthErr) {
       if (healthErr instanceof BackendApiError) throw healthErr;
@@ -242,6 +269,7 @@ async function tryBackendJson<T>(
       res.status >= 500
         ? 'Server is temporarily restarting. Please try again in a moment.'
         : fallbackError,
+      { status: res.status, isConnectionError: res.status >= 500 },
     );
   }
 
@@ -253,7 +281,10 @@ async function tryBackendJson<T>(
     parsed = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
   } catch (parseErr) {
     console.error(`[API] Failed to parse JSON from ${url}:`, parseErr);
-    throw new BackendApiError(fallbackError);
+    throw new BackendApiError(fallbackError, {
+      status: res.status,
+      isConnectionError: true,
+    });
   }
 
   if (!res.ok) {
@@ -262,6 +293,8 @@ async function tryBackendJson<T>(
       {
         code: typeof parsed.code === 'string' ? parsed.code : undefined,
         needsLeadSetup: Boolean(parsed.needsLeadSetup),
+        status: res.status,
+        isConnectionError: res.status >= 500,
       },
     );
   }
@@ -586,14 +619,43 @@ export const apiService = {
     },
     appsScriptUrl?: string,
   ): Promise<{ token: string; user: VolunteerUser }> {
+    const cleanPhone = normalizePhoneDisplay(input.phone);
+    const phoneNormalized = normalizePhoneKey(cleanPhone);
+    if (
+      !input.fullName.trim() ||
+      input.fullName.trim().length < 2 ||
+      phoneNormalized.length < 7 ||
+      input.password.length < 4
+    ) {
+      throw new BackendApiError(
+        'Full name, valid Lao phone/WhatsApp number, and password (min 4 characters) are required.',
+      );
+    }
+
     const sanitizedInput = {
       ...input,
       fullName: input.fullName.trim(),
       nickname: input.nickname?.trim() || undefined,
-      phone: input.phone.trim(),
+      phone: cleanPhone,
       email: input.email?.trim() || undefined,
       leadAccessCode: input.leadAccessCode?.trim() || undefined,
     };
+
+    // Pre-check shared cloud DB so accounts already registered on another browser aren't duplicated
+    if (isFirebaseReady()) {
+      const cloudExisting = await checkCloudVolunteerPhoneExists(cleanPhone);
+      if (cloudExisting.exists) {
+        throw new BackendApiError(
+          'An account with this phone number already exists. Please sign in.',
+          { status: 409 },
+        );
+      }
+    }
+
+    // Compute strong PBKDF2-SHA256 hash once so browser & server cloud records match identically
+    const portablePasswordHash = await hashPasswordPortable(
+      sanitizedInput.password,
+    );
 
     const res = await tryBackendJson<{ token: string; user: VolunteerUser }>(
       '/api/auth/register',
@@ -606,16 +668,120 @@ export const apiService = {
       'Registration failed',
     );
 
-    const data =
-      res.kind === 'ok'
-        ? res.data
-        : await staticBackend.registerVolunteer(sanitizedInput);
+    let data: { token: string; user: VolunteerUser };
 
-    if (!data?.user?.id || !data?.token) {
-      console.error('[API] Registration response missing user or session token:', data);
-      throw new BackendApiError(
-        'Registration did not return a valid saved account. Please try again.',
-      );
+    if (res.kind === 'ok') {
+      data = res.data;
+      if (!data?.user?.id || !data?.token) {
+        console.error('[API] Registration response missing user or session token:', data);
+        throw new BackendApiError(
+          'Registration did not return a valid saved account. Please try again.',
+        );
+      }
+
+      // Persist account to shared Firestore cloud database so login works across ALL browsers & devices
+      if (isFirebaseReady()) {
+        try {
+          await registerCloudVolunteerAccount(data.user, portablePasswordHash);
+        } catch (cloudErr) {
+          if (cloudErr instanceof CloudAuthError) {
+            if (cloudErr.code === 'already_exists') {
+              throw new BackendApiError(cloudErr.message, { status: 409 });
+            }
+            // Admin accounts registered with Admin Access Code (without Google Auth) may not have Firestore Admin write permission;
+            // non-admin volunteers must persist cleanly to Firestore for cross-browser login.
+            if (
+              cloudErr.code === 'permission' &&
+              (data.user.preferredRole === 'Admin' ||
+                data.user.preferredRole === 'Volunteer Lead')
+            ) {
+              console.warn(
+                '[API] Privileged role cloud mirror deferred until Google Admin session:',
+                cloudErr.message,
+              );
+            } else {
+              console.error('[API] Cloud account save failed:', cloudErr);
+              throw new BackendApiError(cloudErr.message, {
+                isConnectionError: cloudErr.code === 'connection',
+              });
+            }
+          } else {
+            console.error('[API] Unexpected cloud save error:', cloudErr);
+          }
+        }
+      }
+    } else {
+      // Static host mode: Cloud Firestore is the master user database (localStorage only stores active session!)
+      let assignedRole: VolunteerRole =
+        sanitizedInput.preferredRole === 'Registration/Translation' ||
+        sanitizedInput.preferredRole === 'Donation' ||
+        sanitizedInput.preferredRole === 'Fundraising'
+          ? sanitizedInput.preferredRole
+          : 'Volunteer';
+
+      if (sanitizedInput.preferredRole === 'Volunteer Lead') {
+        const cloudLeadOk = await verifyCloudLeadGrant(
+          sanitizedInput.fullName,
+          cleanPhone,
+          sanitizedInput.leadAccessCode,
+        );
+        if (cloudLeadOk) {
+          assignedRole = 'Volunteer Lead';
+        } else {
+          // Fall back to staticBackend validation (throws helpful error if grant doesn't match)
+          const staticRes = await staticBackend.registerVolunteer(sanitizedInput);
+          assignedRole = staticRes.user.preferredRole;
+          if (isFirebaseReady()) {
+            await registerCloudVolunteerAccount(
+              staticRes.user,
+              portablePasswordHash,
+            ).catch((err) => {
+              if (err instanceof CloudAuthError && err.code === 'connection') {
+                throw new BackendApiError(err.message, { isConnectionError: true });
+              }
+            });
+          }
+          setMemorySessionToken(staticRes.token);
+          emitLocalRealtimeSync('users');
+          return staticRes;
+        }
+      } else if (sanitizedInput.preferredRole === 'Admin') {
+        const staticRes = await staticBackend.registerVolunteer(sanitizedInput);
+        setMemorySessionToken(staticRes.token);
+        emitLocalRealtimeSync('users');
+        return staticRes;
+      }
+
+      const nowIso = new Date().toISOString();
+      const newUser: VolunteerUser = {
+        id:
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? `vol-${crypto.randomUUID().slice(0, 12)}`
+            : `vol-${Date.now().toString(36)}`,
+        fullName: sanitizedInput.fullName.slice(0, 100),
+        nickname: sanitizedInput.nickname?.slice(0, 60),
+        phone: cleanPhone,
+        email: sanitizedInput.email?.slice(0, 120),
+        avatarId: sanitizedInput.avatarId,
+        languages:
+          sanitizedInput.languages === 'LA+EN' || sanitizedInput.languages === 'EN'
+            ? sanitizedInput.languages
+            : 'LA',
+        preferredRole: assignedRole,
+        participationMode:
+          sanitizedInput.participationMode === 'online' ||
+          sanitizedInput.participationMode === 'core_team'
+            ? sanitizedInput.participationMode
+            : 'onsite',
+        createdAt: nowIso,
+        lastLoginAt: nowIso,
+      };
+
+      // Write to shared Cloud Firestore FIRST (throws clear connection error if offline!)
+      await registerCloudVolunteerAccount(newUser, portablePasswordHash);
+
+      // Remember only the currently logged-in session locally
+      data = staticBackend.hydrateCloudSession(newUser, portablePasswordHash);
     }
 
     setMemorySessionToken(data.token);
@@ -643,21 +809,138 @@ export const apiService = {
     input: { phone: string; password: string },
     appsScriptUrl?: string,
   ): Promise<{ token: string; user: VolunteerUser }> {
-    const res = await tryBackendJson<{ token: string; user: VolunteerUser }>(
-      '/api/auth/login',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(input),
-      },
-      'Invalid credentials',
-    );
+    const rawIdentifier = String(input.phone || '').trim();
+    const isEmail = rawIdentifier.includes('@');
+    const normalizedIdentifier = isEmail
+      ? rawIdentifier.toLowerCase()
+      : normalizePhoneDisplay(rawIdentifier);
 
-    const data =
-      res.kind === 'ok'
-        ? res.data
-        : await staticBackend.loginVolunteer(input);
+    if (!normalizedIdentifier || !input.password) {
+      throw new BackendApiError(
+        'Phone number (or email) and password are required.',
+        { status: 400 },
+      );
+    }
+
+    const payload = {
+      phone: normalizedIdentifier,
+      password: input.password,
+    };
+
+    let data: { token: string; user: VolunteerUser } | null = null;
+    let backendRes: BackendResult<{ token: string; user: VolunteerUser }> | null =
+      null;
+    let backendAuthFailed = false;
+
+    try {
+      backendRes = await tryBackendJson<{ token: string; user: VolunteerUser }>(
+        '/api/auth/login',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify(payload),
+        },
+        'Invalid phone number or password.',
+      );
+    } catch (err) {
+      if (err instanceof BackendApiError) {
+        // Connection/network/5xx errors must NEVER be shown as "Invalid phone number or password."
+        if (err.isConnectionError || (err.status && err.status >= 500)) {
+          throw err;
+        }
+        if (err.status === 401 || err.status === 404) {
+          backendAuthFailed = true;
+        } else {
+          throw err;
+        }
+      } else {
+        throw new BackendApiError(
+          'Unable to connect to the server to sign in. Please check your internet connection and try again.',
+          { isConnectionError: true },
+        );
+      }
+    }
+
+    if (backendRes?.kind === 'ok') {
+      data = backendRes.data;
+      // Auto-backfill pre-existing server-only accounts into Cloud Firestore so other browsers can sign in too
+      if (isFirebaseReady()) {
+        void hashPasswordPortable(input.password)
+          .then((hash) => upsertCloudVolunteerAccount(data!.user, hash))
+          .catch(() => undefined);
+      }
+    } else if (backendAuthFailed) {
+      // User was not found on this container's local disk (or password was changed on another browser).
+      // Verify directly against the shared Cloud Firestore database!
+      if (!isFirebaseReady()) {
+        throw new BackendApiError('Invalid phone number or password.', {
+          status: 401,
+        });
+      }
+
+      const cloudResult = await verifyCloudVolunteerLogin(
+        normalizedIdentifier,
+        input.password,
+      );
+
+      if (cloudResult.status === 'ok') {
+        // Hydrate the cloud-verified account into this live Express instance & set its Partitioned session cookie
+        const syncRes = await tryBackendJson<{
+          token: string;
+          user: VolunteerUser;
+        }>(
+          '/api/auth/cloud-login',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({
+              ...cloudResult.user,
+              password: input.password,
+            }),
+          },
+          'Unable to complete cloud sign-in on server.',
+        );
+        if (syncRes.kind === 'ok') {
+          data = syncRes.data;
+        } else {
+          data = staticBackend.hydrateCloudSession(cloudResult.user);
+        }
+      } else {
+        throw new BackendApiError('Invalid phone number or password.', {
+          status: 401,
+        });
+      }
+    } else {
+      // Static host mode (no Express server): ALWAYS verify directly against Cloud Firestore first!
+      const cloudResult = await verifyCloudVolunteerLogin(
+        normalizedIdentifier,
+        input.password,
+      );
+
+      if (cloudResult.status === 'ok') {
+        const hash = await hashPasswordPortable(input.password);
+        data = staticBackend.hydrateCloudSession(cloudResult.user, hash);
+      } else if (cloudResult.status === 'invalid_password') {
+        throw new BackendApiError('Invalid phone number or password.', {
+          status: 401,
+        });
+      } else {
+        // Cloud returned not_found: check legacy local-only account ONLY to auto-migrate it to Cloud Firestore
+        try {
+          const localLegacy = await staticBackend.loginVolunteer(payload);
+          data = localLegacy;
+          void hashPasswordPortable(input.password)
+            .then((hash) => upsertCloudVolunteerAccount(localLegacy.user, hash))
+            .catch(() => undefined);
+        } catch {
+          throw new BackendApiError('Invalid phone number or password.', {
+            status: 401,
+          });
+        }
+      }
+    }
 
     setMemorySessionToken(data.token);
     emitLocalRealtimeSync('auth');
@@ -665,7 +948,7 @@ export const apiService = {
     if (appsScriptUrl) {
       void callAppsScriptPost(appsScriptUrl, {
         action: 'loginVolunteer',
-        phone: input.phone,
+        phone: data.user.phone,
       }).catch(() => undefined);
     }
 
@@ -735,6 +1018,11 @@ export const apiService = {
         ? res.data
         : await staticBackend.resetPasswordWithCode(input);
     setMemorySessionToken(data.token);
+    if (isFirebaseReady() && data.user) {
+      void hashPasswordPortable(input.newPassword)
+        .then((hash) => upsertCloudVolunteerAccount(data.user, hash))
+        .catch(() => undefined);
+    }
     return data;
   },
 
@@ -752,12 +1040,25 @@ export const apiService = {
       {
         method: 'POST',
         headers: authHeaders(),
+        credentials: 'include',
         body: JSON.stringify(input),
       },
       'Failed to change password',
     );
-    if (res.kind === 'ok') return res.data;
-    return staticBackend.changePassword(input, memorySessionToken);
+    const result =
+      res.kind === 'ok'
+        ? res.data
+        : await staticBackend.changePassword(input, memorySessionToken);
+
+    if (result.ok && isFirebaseReady()) {
+      const currentMe = await this.getCurrentSession().catch(() => null);
+      if (currentMe) {
+        void hashPasswordPortable(input.newPassword)
+          .then((hash) => upsertCloudVolunteerAccount(currentMe, hash))
+          .catch(() => undefined);
+      }
+    }
+    return result;
   },
 
   async updateProfile(input: {
@@ -771,20 +1072,28 @@ export const apiService = {
     participationMode?: ParticipationMode;
     leadAccessCode?: string;
   }): Promise<{ user: VolunteerUser }> {
+    const sanitized = {
+      ...input,
+      phone: input.phone ? normalizePhoneDisplay(input.phone) : undefined,
+    };
     const res = await tryBackendJson<{ user: VolunteerUser }>(
       '/api/auth/profile',
       {
         method: 'PATCH',
         headers: authHeaders(),
-        body: JSON.stringify(input),
+        credentials: 'include',
+        body: JSON.stringify(sanitized),
       },
       'Failed to update profile',
     );
     const result =
       res.kind === 'ok'
         ? res.data
-        : staticBackend.updateProfile(input, memorySessionToken);
+        : await staticBackend.updateProfile(sanitized, memorySessionToken);
     emitLocalRealtimeSync('users');
+    if (isFirebaseReady() && result.user) {
+      void upsertCloudVolunteerAccount(result.user).catch(() => undefined);
+    }
     return result;
   },
 
@@ -1583,8 +1892,37 @@ export const apiService = {
       },
       'Failed to load registered users',
     );
-    if (res.kind === 'ok') return res.data.users || [];
-    return staticBackend.adminGetRegisteredUsers(memorySessionToken);
+    const localUsers =
+      res.kind === 'ok'
+        ? res.data.users || []
+        : staticBackend.adminGetRegisteredUsers(memorySessionToken);
+
+    // Merge with Cloud Firestore volunteerAccounts so Admin sees users registered on ANY browser/device
+    const cloudUsers = await listCloudVolunteerAccounts().catch(() => []);
+    if (cloudUsers.length === 0) return localUsers;
+
+    const mergedByPhone = new Map<string, VolunteerUser>();
+    for (const u of cloudUsers) {
+      const pKey = normalizePhoneKey(u.phone) || u.id;
+      mergedByPhone.set(pKey, u);
+    }
+    for (const u of localUsers) {
+      const pKey = normalizePhoneKey(u.phone) || u.id;
+      const existing = mergedByPhone.get(pKey);
+      if (!existing) {
+        mergedByPhone.set(pKey, u);
+      } else {
+        // Keep most recent lastLoginAt across local & cloud
+        const existingTs = existing.lastLoginAt || existing.createdAt || '';
+        const localTs = u.lastLoginAt || u.createdAt || '';
+        mergedByPhone.set(pKey, localTs >= existingTs ? u : existing);
+      }
+    }
+    return Array.from(mergedByPhone.values()).sort((a, b) =>
+      (b.lastLoginAt || b.createdAt || '').localeCompare(
+        a.lastLoginAt || a.createdAt || '',
+      ),
+    );
   },
 
   async adminDeleteAllUsers(): Promise<{
@@ -1615,7 +1953,7 @@ export const apiService = {
         : staticBackend.adminDeleteAllUsers(memorySessionToken);
 
     emitLocalRealtimeSync('users');
-    void deleteAllCloudUsers().catch(() => undefined);
+    await deleteAllCloudUsers().catch(() => undefined);
     return result;
   },
 
@@ -1665,6 +2003,13 @@ export const apiService = {
     if (result.directory) {
       void saveCloudDirectory(result.directory).catch(() => undefined);
     }
+    if (input.accessCode?.trim()) {
+      void saveCloudLeadGrant({
+        fullName: input.fullName,
+        phone: input.phone,
+        accessCode: input.accessCode,
+      }).catch(() => undefined);
+    }
     return result;
   },
 
@@ -1672,6 +2017,8 @@ export const apiService = {
     grants: VolunteerLeadGrant[];
     directory?: SupportDirectoryState;
   }> {
+    const existingGrants = await this.adminGetLeadGrants().catch(() => []);
+    const targetGrant = existingGrants.find((g) => g.id === grantId);
     const res = await tryBackendJson<{
       grants: VolunteerLeadGrant[];
       directory?: SupportDirectoryState;
@@ -1694,6 +2041,9 @@ export const apiService = {
     emitLocalRealtimeSync('directory');
     if (result.directory) {
       void saveCloudDirectory(result.directory).catch(() => undefined);
+    }
+    if (targetGrant?.phone) {
+      void deleteCloudLeadGrant(targetGrant.phone).catch(() => undefined);
     }
     return result;
   },

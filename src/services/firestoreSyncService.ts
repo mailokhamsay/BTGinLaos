@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -32,6 +33,14 @@ import type {
 import type { GuidelineSection } from '../data/guidelinesData.ts';
 import type { SupportDirectoryState } from './apiService.ts';
 import { maskEmailAddress, maskPhoneNumber } from '../utils/shiftHelpers.ts';
+import {
+  computeEmailIndexKey,
+  computePhoneAccountKey,
+  hashPasswordPortable,
+  normalizePhoneDisplay,
+  normalizePhoneKey,
+  verifyPasswordPortable,
+} from '../utils/phoneAuth.ts';
 
 const ADMIN_EMAIL = 'mailokhamsay@gmail.com';
 
@@ -938,7 +947,10 @@ export async function deleteAllCloudUsers(): Promise<number> {
   }
 
   const currentUid = auth.currentUser.uid;
+  let totalDeleted = 0;
+
   try {
+    // 1. Delete non-admin Firebase-linked user profiles
     const snap = await getDocs(query(collection(db, 'users'), limit(500)));
     const targets = snap.docs.filter((d) => {
       if (d.id === currentUid) return false;
@@ -948,8 +960,6 @@ export async function deleteAllCloudUsers(): Promise<number> {
       if (email === ADMIN_EMAIL) return false;
       return true;
     });
-    if (targets.length === 0) return 0;
-
     const chunkSize = 400;
     for (let i = 0; i < targets.length; i += chunkSize) {
       const chunk = targets.slice(i, i + chunkSize);
@@ -958,10 +968,462 @@ export async function deleteAllCloudUsers(): Promise<number> {
         batch.delete(doc(db, 'users', docSnap.id));
       }
       await batch.commit();
+      totalDeleted += chunk.length;
     }
-    return targets.length;
+
+    // 2. Delete cross-device volunteerAccounts & email lookup docs (preserving Main Admin if present)
+    const accountsSnap = await getDocs(
+      query(collection(db, 'volunteerAccounts'), limit(500)),
+    );
+    const accountTargets = accountsSnap.docs.filter((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const email = String(data.email || '').trim().toLowerCase();
+      const phoneNorm = String(data.phoneNormalized || '');
+      if (email === ADMIN_EMAIL || phoneNorm === '02098007890') return false;
+      return true;
+    });
+    for (let i = 0; i < accountTargets.length; i += chunkSize) {
+      const chunk = accountTargets.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+      for (const docSnap of chunk) {
+        batch.delete(doc(db, 'volunteerAccounts', docSnap.id));
+      }
+      await batch.commit();
+      totalDeleted += chunk.length;
+    }
+
+    const emailIdxSnap = await getDocs(
+      query(collection(db, 'volunteerAccountEmails'), limit(500)),
+    );
+    for (let i = 0; i < emailIdxSnap.docs.length; i += chunkSize) {
+      const chunk = emailIdxSnap.docs.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+      for (const docSnap of chunk) {
+        batch.delete(doc(db, 'volunteerAccountEmails', docSnap.id));
+      }
+      await batch.commit();
+    }
+
+    return totalDeleted;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'users');
+  }
+}
+
+export type CloudAuthErrorCode =
+  | 'connection'
+  | 'already_exists'
+  | 'permission'
+  | 'invalid_input';
+
+export class CloudAuthError extends Error {
+  code: CloudAuthErrorCode;
+
+  constructor(message: string, code: CloudAuthErrorCode) {
+    super(message);
+    this.name = 'CloudAuthError';
+    this.code = code;
+  }
+}
+
+function classifyCloudError(error: unknown): CloudAuthErrorCode {
+  if (error instanceof CloudAuthError) return error.code;
+  const rawCode =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const rawMsg = (
+    error instanceof Error ? error.message : String(error || '')
+  ).toLowerCase();
+  if (
+    rawCode.includes('permission-denied') ||
+    rawMsg.includes('missing or insufficient permissions') ||
+    rawMsg.includes('permission-denied')
+  ) {
+    return 'permission';
+  }
+  return 'connection';
+}
+
+function docToVolunteerUser(data: Record<string, unknown>): VolunteerUser {
+  const createdAtRaw = data.createdAt as
+    | { toDate?: () => Date }
+    | string
+    | undefined;
+  const createdAt =
+    typeof createdAtRaw === 'string'
+      ? createdAtRaw
+      : createdAtRaw && typeof createdAtRaw.toDate === 'function'
+        ? createdAtRaw.toDate().toISOString()
+        : new Date().toISOString();
+
+  const role =
+    data.preferredRole === 'Volunteer Lead' ||
+    data.preferredRole === 'Registration/Translation' ||
+    data.preferredRole === 'Donation' ||
+    data.preferredRole === 'Fundraising' ||
+    data.preferredRole === 'Admin'
+      ? data.preferredRole
+      : 'Volunteer';
+  const mode =
+    data.participationMode === 'online' || data.participationMode === 'core_team'
+      ? data.participationMode
+      : 'onsite';
+  const lang =
+    data.languages === 'LA+EN' || data.languages === 'EN' ? data.languages : 'LA';
+
+  return {
+    id: String(data.id || ''),
+    fullName: String(data.fullName || 'Volunteer'),
+    nickname: typeof data.nickname === 'string' && data.nickname ? data.nickname : undefined,
+    phone: String(data.phone || ''),
+    email: typeof data.email === 'string' && data.email ? data.email : undefined,
+    avatarId: typeof data.avatarId === 'string' && data.avatarId ? data.avatarId : undefined,
+    languages: lang,
+    preferredRole: role,
+    participationMode: mode,
+    isMainAdmin:
+      (typeof data.email === 'string' &&
+        data.email.trim().toLowerCase() === ADMIN_EMAIL) ||
+      String(data.phoneNormalized || '') === '02098007890'
+        ? true
+        : undefined,
+    createdAt,
+    lastLoginAt:
+      typeof data.lastLoginAt === 'string' && data.lastLoginAt
+        ? data.lastLoginAt
+        : undefined,
+  };
+}
+
+export async function registerCloudVolunteerAccount(
+  user: VolunteerUser,
+  passwordHash: string,
+): Promise<{ saved: boolean; accountKey: string }> {
+  if (!isFirebaseReady() || !db) {
+    throw new CloudAuthError(
+      'Unable to connect to the cloud database right now. Please check your internet connection and try again.',
+      'connection',
+    );
+  }
+
+  const phoneNormalized = normalizePhoneKey(user.phone);
+  const accountKey = await computePhoneAccountKey(user.phone);
+  if (phoneNormalized.length < 7 || !accountKey) {
+    throw new CloudAuthError(
+      'Please enter a valid Lao phone / WhatsApp number (at least 7 digits).',
+      'invalid_input',
+    );
+  }
+
+  const accountRef = doc(db, 'volunteerAccounts', accountKey);
+
+  try {
+    const existingSnap = await getDocFromServer(accountRef);
+    if (existingSnap.exists()) {
+      throw new CloudAuthError(
+        'An account with this phone number already exists. Please sign in.',
+        'already_exists',
+      );
+    }
+
+    const mode =
+      user.participationMode === 'online' || user.participationMode === 'core_team'
+        ? user.participationMode
+        : 'onsite';
+    const lang =
+      user.languages === 'LA+EN' || user.languages === 'EN' ? user.languages : 'LA';
+    const safeId = sanitizeFirestoreId(user.id || `vol_${Date.now()}`, 'vol');
+
+    const payload: Record<string, unknown> = {
+      id: safeId,
+      accountKey,
+      fullName: String(user.fullName || 'Volunteer').trim().slice(0, 120),
+      phone: normalizePhoneDisplay(user.phone).slice(0, 40),
+      phoneNormalized,
+      languages: lang,
+      preferredRole: user.preferredRole || 'Volunteer',
+      participationMode: mode,
+      passwordHash: String(passwordHash).slice(0, 256),
+      lastLoginAt: user.lastLoginAt || new Date().toISOString(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (user.nickname && user.nickname.trim()) {
+      payload.nickname = user.nickname.trim().slice(0, 80);
+    }
+    if (user.email && user.email.trim()) {
+      payload.email = user.email.trim().slice(0, 160);
+    }
+    if (user.avatarId && user.avatarId.trim()) {
+      payload.avatarId = user.avatarId.trim().slice(0, 40);
+    }
+
+    await setDoc(accountRef, payload);
+
+    // Also index hashed email -> accountKey for cross-browser email login (PII-free)
+    if (user.email && user.email.trim().includes('@')) {
+      const emailKey = await computeEmailIndexKey(user.email);
+      if (emailKey) {
+        await setDoc(doc(db, 'volunteerAccountEmails', emailKey), {
+          emailKey,
+          accountKey,
+          updatedAt: serverTimestamp(),
+        }).catch((err) => {
+          console.warn('[CloudAuth] Email index write skipped:', err);
+        });
+      }
+    }
+
+    return { saved: true, accountKey };
+  } catch (error) {
+    if (error instanceof CloudAuthError) throw error;
+    const code = classifyCloudError(error);
+    console.error('[CloudAuth] Failed to register account in Firestore:', error);
+    if (code === 'permission') {
+      throw new CloudAuthError(
+        'Cloud account registration was rejected by security rules. Volunteer Leader or Admin roles require Admin authorization first.',
+        'permission',
+      );
+    }
+    throw new CloudAuthError(
+      'Unable to connect to the cloud database to save your account. Please check your internet connection and try again.',
+      'connection',
+    );
+  }
+}
+
+export type CloudLoginVerificationResult =
+  | { status: 'ok'; user: VolunteerUser; accountKey: string }
+  | { status: 'not_found' }
+  | { status: 'invalid_password' };
+
+export async function verifyCloudVolunteerLogin(
+  identifier: string,
+  password: string,
+): Promise<CloudLoginVerificationResult> {
+  if (!isFirebaseReady() || !db) {
+    throw new CloudAuthError(
+      'Unable to connect to the cloud database to verify your login. Please check your internet connection and try again.',
+      'connection',
+    );
+  }
+
+  const trimmed = String(identifier || '').trim();
+  if (!trimmed) return { status: 'not_found' };
+
+  try {
+    let accountKey = '';
+    if (trimmed.includes('@')) {
+      const emailKey = await computeEmailIndexKey(trimmed);
+      if (!emailKey) return { status: 'not_found' };
+      const idxSnap = await getDocFromServer(
+        doc(db, 'volunteerAccountEmails', emailKey),
+      );
+      if (!idxSnap.exists()) return { status: 'not_found' };
+      accountKey = String(
+        (idxSnap.data() as Record<string, unknown>).accountKey || '',
+      );
+      if (!accountKey) return { status: 'not_found' };
+    } else {
+      accountKey = await computePhoneAccountKey(trimmed);
+      if (!accountKey) return { status: 'not_found' };
+    }
+
+    const accountRef = doc(db, 'volunteerAccounts', accountKey);
+    const snap = await getDocFromServer(accountRef);
+    if (!snap.exists()) {
+      return { status: 'not_found' };
+    }
+
+    const data = snap.data() as Record<string, unknown>;
+    const storedHash =
+      typeof data.passwordHash === 'string' ? data.passwordHash : '';
+    const passwordMatches = await verifyPasswordPortable(password, storedHash);
+    if (!passwordMatches) {
+      return { status: 'invalid_password' };
+    }
+
+    const nowIso = new Date().toISOString();
+    void updateDoc(accountRef, {
+      lastLoginAt: nowIso,
+      updatedAt: serverTimestamp(),
+    }).catch(() => undefined);
+
+    const user = docToVolunteerUser({ ...data, lastLoginAt: nowIso });
+    return { status: 'ok', user, accountKey };
+  } catch (error) {
+    if (error instanceof CloudAuthError) throw error;
+    console.error('[CloudAuth] Failed to verify login against Firestore:', error);
+    throw new CloudAuthError(
+      'Unable to connect to the cloud database to sign in. Please check your internet connection and try again.',
+      'connection',
+    );
+  }
+}
+
+export async function upsertCloudVolunteerAccount(
+  user: VolunteerUser,
+  newPasswordHash?: string,
+): Promise<boolean> {
+  if (!isFirebaseReady() || !db) return false;
+  const phoneNormalized = normalizePhoneKey(user.phone);
+  const accountKey = await computePhoneAccountKey(user.phone);
+  if (phoneNormalized.length < 7 || !accountKey) return false;
+
+  const accountRef = doc(db, 'volunteerAccounts', accountKey);
+  try {
+    const existingSnap = await getDocFromServer(accountRef);
+    const mode =
+      user.participationMode === 'online' || user.participationMode === 'core_team'
+        ? user.participationMode
+        : 'onsite';
+    const lang =
+      user.languages === 'LA+EN' || user.languages === 'EN' ? user.languages : 'LA';
+
+    if (existingSnap.exists()) {
+      const patch: Record<string, unknown> = {
+        fullName: String(user.fullName || 'Volunteer').trim().slice(0, 120),
+        phone: normalizePhoneDisplay(user.phone).slice(0, 40),
+        languages: lang,
+        participationMode: mode,
+        lastLoginAt: user.lastLoginAt || new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      };
+      if (user.nickname !== undefined) {
+        patch.nickname = String(user.nickname || '').trim().slice(0, 80);
+      }
+      if (user.email !== undefined) {
+        patch.email = String(user.email || '').trim().slice(0, 160);
+      }
+      if (user.avatarId !== undefined) {
+        patch.avatarId = String(user.avatarId || '').trim().slice(0, 40);
+      }
+      if (newPasswordHash) {
+        patch.passwordHash = String(newPasswordHash).slice(0, 256);
+      }
+      if (isFirebaseAdminUser() && user.preferredRole) {
+        patch.preferredRole = user.preferredRole;
+      }
+      await updateDoc(accountRef, patch);
+      return true;
+    }
+
+    if (!newPasswordHash) {
+      return false;
+    }
+
+    await registerCloudVolunteerAccount(user, newPasswordHash);
+    return true;
+  } catch (error) {
+    console.warn('[CloudAuth] Non-fatal cloud profile sync error:', error);
+    return false;
+  }
+}
+
+export async function checkCloudVolunteerPhoneExists(
+  phone: string,
+): Promise<{ exists: boolean; fullName?: string; nickname?: string }> {
+  if (!isFirebaseReady() || !db) return { exists: false };
+  const accountKey = await computePhoneAccountKey(phone);
+  if (!accountKey) return { exists: false };
+  try {
+    const snap = await getDocFromServer(
+      doc(db, 'volunteerAccounts', accountKey),
+    );
+    if (!snap.exists()) return { exists: false };
+    const data = snap.data() as Record<string, unknown>;
+    return {
+      exists: true,
+      fullName: typeof data.fullName === 'string' ? data.fullName : undefined,
+      nickname: typeof data.nickname === 'string' ? data.nickname : undefined,
+    };
+  } catch {
+    return { exists: false };
+  }
+}
+
+export async function listCloudVolunteerAccounts(): Promise<VolunteerUser[]> {
+  if (!isFirebaseReady() || !db || !isFirebaseAdminUser()) return [];
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'volunteerAccounts'), limit(500)),
+    );
+    return snap.docs.map((d) =>
+      docToVolunteerUser(d.data() as Record<string, unknown>),
+    );
+  } catch (error) {
+    console.warn('[CloudAuth] Failed to list cloud volunteer accounts:', error);
+    return [];
+  }
+}
+
+export async function saveCloudLeadGrant(input: {
+  fullName: string;
+  phone: string;
+  accessCode: string;
+}): Promise<boolean> {
+  if (!isFirebaseReady() || !db || !isFirebaseAdminUser()) return false;
+  const phoneNormalized = normalizePhoneKey(input.phone);
+  const accountKey = await computePhoneAccountKey(input.phone);
+  if (phoneNormalized.length < 7 || !accountKey) return false;
+  try {
+    const accessCodeHash = await hashPasswordPortable(input.accessCode.trim());
+    const grantRef = doc(db, 'leadGrants', accountKey);
+    const existing = await getDoc(grantRef);
+    await setDoc(grantRef, {
+      accountKey,
+      fullName: input.fullName.trim().slice(0, 120),
+      phoneNormalized,
+      accessCodeHash,
+      createdBy: String(auth?.currentUser?.email || 'Admin').slice(0, 128),
+      createdAt: existing.exists()
+        ? (existing.data() as Record<string, unknown>).createdAt ||
+          serverTimestamp()
+        : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    console.warn('[CloudAuth] Failed to save cloud lead grant:', error);
+    return false;
+  }
+}
+
+export async function deleteCloudLeadGrant(phone: string): Promise<boolean> {
+  if (!isFirebaseReady() || !db || !isFirebaseAdminUser()) return false;
+  const accountKey = await computePhoneAccountKey(phone);
+  if (!accountKey) return false;
+  try {
+    await deleteDoc(doc(db, 'leadGrants', accountKey));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function verifyCloudLeadGrant(
+  fullName: string,
+  phone: string,
+  accessCode?: string,
+): Promise<boolean> {
+  if (!isFirebaseReady() || !db || !accessCode?.trim()) return false;
+  const accountKey = await computePhoneAccountKey(phone);
+  if (!accountKey) return false;
+  try {
+    const snap = await getDocFromServer(doc(db, 'leadGrants', accountKey));
+    if (!snap.exists()) return false;
+    const data = snap.data() as Record<string, unknown>;
+    const grantName = String(data.fullName || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toLowerCase();
+    const inputName = fullName.trim().replace(/\s+/g, ' ').toLowerCase();
+    if (!grantName || grantName !== inputName) return false;
+    const hash = String(data.accessCodeHash || '');
+    return await verifyPasswordPortable(accessCode.trim(), hash);
+  } catch {
+    return false;
   }
 }
 

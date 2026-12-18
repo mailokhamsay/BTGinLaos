@@ -365,6 +365,177 @@
         }
       },
       "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "VolunteerAccount": {
+      "title": "VolunteerAccount",
+      "description": "Cross-browser volunteer account record keyed by non-PII SHA-256 hash of normalized phone number, storing salted PBKDF2 password hash (never plaintext).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "accountKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 128,
+          "pattern": "^ph_[a-f0-9]{40}$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "nickname": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 40
+        },
+        "phoneNormalized": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 24,
+          "pattern": "^[0-9]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "avatarId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "languages": {
+          "type": "string",
+          "enum": ["LA", "EN", "LA+EN"]
+        },
+        "preferredRole": {
+          "type": "string",
+          "enum": [
+            "Volunteer Lead",
+            "Volunteer",
+            "Registration/Translation",
+            "Donation",
+            "Fundraising",
+            "Admin"
+          ]
+        },
+        "participationMode": {
+          "type": "string",
+          "enum": ["onsite", "online", "core_team"]
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 256
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "accountKey",
+        "fullName",
+        "phone",
+        "phoneNormalized",
+        "languages",
+        "preferredRole",
+        "participationMode",
+        "passwordHash",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VolunteerEmailIndex": {
+      "title": "VolunteerEmailIndex",
+      "description": "PII-free lookup mapping hashed email address to hashed phone accountKey for cross-browser email login.",
+      "type": "object",
+      "properties": {
+        "emailKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 128,
+          "pattern": "^em_[a-f0-9]{40}$"
+        },
+        "accountKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 128,
+          "pattern": "^ph_[a-f0-9]{40}$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["emailKey", "accountKey", "updatedAt"]
+    },
+    "LeadAccessGrant": {
+      "title": "LeadAccessGrant",
+      "description": "Admin-issued individual Volunteer Leader authorization keyed by hashed phone number for cross-device Leader registration.",
+      "type": "object",
+      "properties": {
+        "accountKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 128,
+          "pattern": "^ph_[a-f0-9]{40}$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "phoneNormalized": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 24,
+          "pattern": "^[0-9]+$"
+        },
+        "accessCodeHash": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 256
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "accountKey",
+        "fullName",
+        "phoneNormalized",
+        "accessCodeHash",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -387,6 +558,18 @@
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminGrant" },
       "description": "Admin RBAC registry documents."
+    },
+    "/volunteerAccounts/{accountKey}": {
+      "schema": { "$ref": "#/entities/VolunteerAccount" },
+      "description": "Cross-device phone+password volunteer accounts keyed by SHA-256 hash of normalized phone number (non-listable by non-admins)."
+    },
+    "/volunteerAccountEmails/{emailKey}": {
+      "schema": { "$ref": "#/entities/VolunteerEmailIndex" },
+      "description": "PII-free hashed-email to hashed-phone account key lookup for cross-browser email login."
+    },
+    "/leadGrants/{accountKey}": {
+      "schema": { "$ref": "#/entities/LeadAccessGrant" },
+      "description": "Admin-authorized Volunteer Leader access grants keyed by hashed phone number."
     }
   }
 }

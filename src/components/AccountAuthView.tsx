@@ -5,11 +5,16 @@ import {
   CheckCircle2,
   GitMerge,
   KeyRound,
+  Loader2,
   LogIn,
   MessageCircle,
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
+import {
+  normalizePhoneDisplay,
+  normalizePhoneKey,
+} from '../utils/phoneAuth.ts';
 import {
   DuplicateMatchCandidate,
   DuplicateMatchReason,
@@ -283,12 +288,24 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanIdentifier = phone.includes('@')
+      ? phone.trim().toLowerCase()
+      : normalizePhoneDisplay(phone);
+    if (!cleanIdentifier || !password) {
+      setErrorMsg(
+        isLo
+          ? 'ກະລຸນາປ້ອນເບີໂທ (ຫຼື ອີເມວ) ແລະ ລະຫັດຜ່ານ.'
+          : 'Please enter your phone number (or email) and password.',
+      );
+      return;
+    }
+
     setBusy(true);
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
       const res = await apiService.loginVolunteer(
-        { phone, password },
+        { phone: cleanIdentifier, password },
         appsScriptUrl,
       );
       onAuthSuccess(res.user);
@@ -311,8 +328,8 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
     e.preventDefault();
     const cleanFullName = fullName.trim();
     const cleanNickname = nickname.trim();
-    const cleanPhone = phone.trim();
-    const phoneDigits = cleanPhone.replace(/\D/g, '');
+    const cleanPhone = normalizePhoneDisplay(phone);
+    const phoneDigits = normalizePhoneKey(cleanPhone);
     const cleanEmail = email.trim();
 
     if (cleanFullName.length < 2) {
@@ -1013,16 +1030,31 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
                 />
               </div>
 
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 flex items-start gap-2"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-red-600" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={busy}
-                className="min-h-[46px] w-full rounded-xl bg-[#FB5A0A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#E04D05] disabled:opacity-60"
+                className="min-h-[46px] w-full rounded-xl bg-[#FB5A0A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#E04D05] disabled:opacity-60 flex items-center justify-center gap-2"
               >
-                {busy
-                  ? isLo
-                    ? 'ກຳລັງເຂົ້າລະບົບ...'
-                    : 'Signing in...'
-                  : copy.account.loginBtn}
+                {busy ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>
+                      {isLo ? 'ກຳລັງເຂົ້າລະບົບ...' : 'Signing in...'}
+                    </span>
+                  </>
+                ) : (
+                  copy.account.loginBtn
+                )}
               </button>
             </form>
 
