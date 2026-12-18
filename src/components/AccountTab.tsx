@@ -153,6 +153,11 @@ interface AccountTabProps {
     periodLabel?: string;
   }) => Promise<void>;
   onDirectoryUpdated?: (directory: SupportDirectoryState) => void;
+  onUsersCascadeDeleted?: (payload: {
+    shifts?: ShiftSlot[];
+    directory?: SupportDirectoryState;
+    certificateRecords?: CertificateVerificationRecord[];
+  }) => void;
   onNavigateSchedule: () => void;
   onOpenShiftInSchedule?: (shift: ShiftSlot) => void;
   onOpenSettings?: (editProfile?: boolean) => void;
@@ -184,6 +189,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   onLeaderVerifyCertificate,
   onRequestEarlyCertificate,
   onDirectoryUpdated,
+  onUsersCascadeDeleted,
   onNavigateSchedule,
   onOpenShiftInSchedule,
   onOpenSettings,
@@ -219,6 +225,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [confirmDeleteAllUsersOpen, setConfirmDeleteAllUsersOpen] =
     useState(false);
   const [deletingAllUsers, setDeletingAllUsers] = useState(false);
+  const [deleteUserTarget, setDeleteUserTarget] =
+    useState<VolunteerUser | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [leadGrants, setLeadGrants] = useState<VolunteerLeadGrant[]>([]);
   const [editingGrantId, setEditingGrantId] = useState<string | null>(null);
   const [leadGrantName, setLeadGrantName] = useState('');
@@ -1830,8 +1839,54 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     return u.id === currentUser.id;
   });
   const deletableUsersCount = visibleRecordedUsers.filter(
-    (u) => u.id !== currentUser.id,
+    (u) => u.id !== currentUser.id && !isMainAdminEmail(u.email),
   ).length;
+
+  const handleConfirmDeleteSingleUser = async () => {
+    const target = deleteUserTarget;
+    if (!isAdmin || !target || deletingUserId || deletingAllUsers) return;
+    if (target.id === currentUser.id || isMainAdminEmail(target.email)) {
+      setDeleteUserTarget(null);
+      return;
+    }
+
+    setDeletingUserId(target.id);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await apiService.adminDeleteUser(target);
+      setRecordedUsers(res.users);
+      if (res.leadGrants) {
+        setLeadGrants(res.leadGrants);
+      }
+      if (res.directory) {
+        onDirectoryUpdated?.(res.directory);
+      }
+      onUsersCascadeDeleted?.({
+        shifts: res.shifts,
+        directory: res.directory,
+        certificateRecords: res.certificateRecords,
+      });
+      setDeleteUserTarget(null);
+      const deletedLabel = getDisplayName(target);
+      setSuccessMsg(
+        isLo
+          ? `ລຶບບັນຊີ "${deletedLabel}" ພ້ອມຂໍ້ມູນຮອບອາສາ, ການເຂົ້າຮ່ວມ, ການອະນຸຍາດຜູ້ນຳອາສາ, ການແຈ້ງເຕືອນ ແລະ ໃບຢັ້ງຢືນທັງໝົດສຳເລັດແລ້ວ.`
+          : `Permanently deleted "${deletedLabel}" and removed all associated shift sign-ups, attendance records, leader entries, notifications, and certificates.`,
+      );
+    } catch (err) {
+      setDeleteUserTarget(null);
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ບໍ່ສາມາດລຶບບັນຊີຜູ້ໃຊ້ນີ້ໄດ້. ກະລຸນາລອງໃໝ່.'
+            : 'Failed to delete this user account. Please try again.',
+      );
+    } finally {
+      setDeletingUserId(null);
+    }
+  };
 
   const handleConfirmDeleteAllUsers = async () => {
     if (!isMainAdminGoogle || deletingAllUsers) return;
@@ -1841,11 +1896,20 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     try {
       const res = await apiService.adminDeleteAllUsers();
       setRecordedUsers(res.users);
+      setLeadGrants(res.leadGrants || []);
+      if (res.directory) {
+        onDirectoryUpdated?.(res.directory);
+      }
+      onUsersCascadeDeleted?.({
+        shifts: res.shifts,
+        directory: res.directory,
+        certificateRecords: res.certificateRecords,
+      });
       setConfirmDeleteAllUsersOpen(false);
       setSuccessMsg(
         isLo
-          ? `ລຶບບັນຊີຜູ້ໃຊ້ທັງໝົດ ${res.deletedCount} ບັນຊີສຳເລັດແລ້ວ (ຮັກສາບັນຊີ Main Admin ${MAIN_ADMIN_EMAIL} ໄວ້).`
-          : `Deleted ${res.deletedCount} user account${res.deletedCount === 1 ? '' : 's'}. Main Admin (${MAIN_ADMIN_EMAIL}) was kept.`,
+          ? `ລຶບບັນຊີຜູ້ໃຊ້ທັງໝົດ ${res.deletedCount} ບັນຊີ ພ້ອມຮອບອາສາ, ຂໍ້ມູນການເຂົ້າຮ່ວມ, ຜູ້ນຳອາສາ ແລະ ໃບຢັ້ງຢືນທັງໝົດສຳເລັດແລ້ວ (ຮັກສາບັນຊີ Main Admin ${MAIN_ADMIN_EMAIL} ໄວ້).`
+          : `Deleted ${res.deletedCount} user account${res.deletedCount === 1 ? '' : 's'} along with all associated shift rosters, attendance records, leader contacts, notifications, and certificates. Main Admin (${MAIN_ADMIN_EMAIL}) was kept.`,
       );
     } catch (err) {
       setConfirmDeleteAllUsersOpen(false);
@@ -4577,43 +4641,90 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       <th className="px-3 py-2">
                         {isLo ? 'ເຂົ້າລະບົບຫຼ້າສຸດ' : 'Last Login'}
                       </th>
+                      {isAdmin && (
+                        <th className="px-3 py-2 text-right whitespace-nowrap">
+                          {isLo ? 'ການຈັດການ' : 'Actions'}
+                        </th>
+                      )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {visibleRecordedUsers.map((u) => (
-                      <tr key={u.id}>
-                        <td className="px-3 py-2 font-semibold text-[#111111]">
-                          <div>
-                            {getDisplayName(u)}
-                            {u.id === currentUser.id && (
-                              <span className="ml-1.5 inline-flex items-center rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#FB5A0A]">
-                                {isLo ? 'ຂ້ອຍ' : 'You'}
-                              </span>
-                            )}
-                          </div>
-                          {u.nickname?.trim() && (
-                            <div className="text-[11px] font-normal text-slate-500">
-                              {u.fullName}
+                    {visibleRecordedUsers.map((u) => {
+                      const isOwnOrMainAdmin =
+                        u.id === currentUser.id || isMainAdminEmail(u.email);
+                      const isRowDeleting = deletingUserId === u.id;
+                      return (
+                        <tr key={u.id}>
+                          <td className="px-3 py-2 font-semibold text-[#111111]">
+                            <div>
+                              {getDisplayName(u)}
+                              {u.id === currentUser.id && (
+                                <span className="ml-1.5 inline-flex items-center rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#FB5A0A]">
+                                  {isLo ? 'ຂ້ອຍ' : 'You'}
+                                </span>
+                              )}
                             </div>
+                            {u.nickname?.trim() && (
+                              <div className="text-[11px] font-normal text-slate-500">
+                                {u.fullName}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 font-mono-tabular text-slate-600">
+                            {u.phone}
+                            {u.email ? ` · ${u.email}` : ''}
+                          </td>
+                          <td className="px-3 py-2 text-slate-700">
+                            {getRoleLabel(u.preferredRole, lang)} ·{' '}
+                            {getModeLabel(u.participationMode || 'onsite', lang)}{' '}
+                            · {getSpokenLangLabel(u.languages, lang)}
+                          </td>
+                          <td className="px-3 py-2 font-mono-tabular text-slate-500 whitespace-nowrap">
+                            {formatDateTimeWithYear(
+                              u.lastLoginAt || u.createdAt,
+                              lang,
+                            )}
+                          </td>
+                          {isAdmin && (
+                            <td className="px-3 py-2 text-right whitespace-nowrap">
+                              {isOwnOrMainAdmin ? (
+                                <span
+                                  className="text-[11px] text-slate-400 select-none"
+                                  title={
+                                    isLo
+                                      ? 'ບໍ່ສາມາດລຶບບັນຊີຜູ້ດູແລລະບົບທີ່ກຳລັງໃຊ້ງານຢູ່ໄດ້'
+                                      : 'Active Admin session cannot be deleted'
+                                  }
+                                >
+                                  —
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(deletingUserId) || deletingAllUsers}
+                                  onClick={() => setDeleteUserTarget(u)}
+                                  className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 hover:border-rose-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                                  title={
+                                    isLo
+                                      ? `ລຶບບັນຊີ ${getDisplayName(u)} ແລະ ຂໍ້ມູນທັງໝົດ`
+                                      : `Delete ${getDisplayName(u)} and all related records`
+                                  }
+                                >
+                                  <Trash2 className="h-3 w-3 shrink-0" />
+                                  {isRowDeleting
+                                    ? isLo
+                                      ? 'ກຳລັງລຶບ...'
+                                      : 'Deleting...'
+                                    : isLo
+                                      ? 'ລຶບ'
+                                      : 'Delete'}
+                                </button>
+                              )}
+                            </td>
                           )}
-                        </td>
-                        <td className="px-3 py-2 font-mono-tabular text-slate-600">
-                          {u.phone}
-                          {u.email ? ` · ${u.email}` : ''}
-                        </td>
-                        <td className="px-3 py-2 text-slate-700">
-                          {getRoleLabel(u.preferredRole, lang)} ·{' '}
-                          {getModeLabel(u.participationMode || 'onsite', lang)}{' '}
-                          · {getSpokenLangLabel(u.languages, lang)}
-                        </td>
-                        <td className="px-3 py-2 font-mono-tabular text-slate-500">
-                          {formatDateTimeWithYear(
-                            u.lastLoginAt || u.createdAt,
-                            lang,
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -4649,26 +4760,26 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         }
         description={
           isLo
-            ? `ທ່ານແນ່ໃຈບໍ່ວ່າຕ້ອງການລຶບບັນຊີຜູ້ໃຊ້ທັງໝົດ ${deletableUsersCount} ບັນຊີ? ການດຳເນີນການນີ້ບໍ່ສາມາດຍ້ອນກັບໄດ້.`
-            : `Are you sure you want to permanently delete all ${deletableUsersCount} registered user account${deletableUsersCount === 1 ? '' : 's'}? This action cannot be undone.`
+            ? `ທ່ານແນ່ໃຈບໍ່ວ່າຕ້ອງການລຶບບັນຊີຜູ້ໃຊ້ທັງໝົດ ${deletableUsersCount} ບັນຊີ? ຂໍ້ມູນບັນຊີ, ການສະໝັກຮອບອາສາ, ສະຖິຕິການເຂົ້າຮ່ວມ, ຜູ້ນຳອາສາ, ການແຈ້ງເຕືອນ ແລະ ໃບຢັ້ງຢືນທັງໝົດຂອງພວກເຂົາຈະຖືກລຶບຖາວອນ.`
+            : `Are you sure you want to permanently delete all ${deletableUsersCount} registered user account${deletableUsersCount === 1 ? '' : 's'}? All account info, shift sign-ups, attendance records, leader authorizations/contacts, notifications, and certificates for those users will be permanently removed.`
         }
         details={
           isLo
             ? [
                 `ສະເພາະ Main Admin ທີ່ເຂົ້າລະບົບດ້ວຍ Google (${MAIN_ADMIN_EMAIL}) ເທົ່ານັ້ນຈຶ່ງມີສິດລຶບ.`,
                 `ບັນຊີ Main Admin (${MAIN_ADMIN_EMAIL}) ຂອງທ່ານຈະຖືກຮັກສາໄວ້ເພື່ອໃຫ້ທ່ານຍັງຄົງເຂົ້າລະບົບຢູ່.`,
-                'ອາສາສະໝັກ, ຜູ້ນຳອາສາ ແລະ ຜູ້ດູແລລະບົບອື່ນໆທັງໝົດຈະຖືກລຶບອອກຈາກລະບົບ.',
+                'ລຶບຜູ້ໃຊ້ອອກຈາກທຸກຮອບອາສາ, ຄຳນວນຈຳນວນອາສາໃໝ່, ລຶບການອະນຸຍາດຜູ້ນຳອາສາ, ຂໍ້ມູນຕິດຕໍ່ໂດຍກົງ, ການແຈ້ງເຕືອນ ແລະ ໃບຢັ້ງຢືນທັງໝົດ.',
               ]
             : [
                 `Restricted strictly to Main Admin Google Sign-In (${MAIN_ADMIN_EMAIL}).`,
                 `Your Main Admin account (${MAIN_ADMIN_EMAIL}) will be kept so you stay signed in.`,
-                'All other Volunteer, Volunteer Leader, and Admin user accounts will be permanently removed.',
+                'Removes all other users from every shift roster (recalculating headcount badges), Volunteer Leader grants & direct contacts, attendance/certificate records, and user notifications.',
               ]
         }
         requireAcknowledgeLabel={
           isLo
-            ? `ຂ້ອຍເຂົ້າໃຈ ແລະ ຢືນຢັນວ່າຕ້ອງການລຶບບັນຊີຜູ້ໃຊ້ທັງໝົດ (${deletableUsersCount} ບັນຊີ).`
-            : `I understand this is permanent and confirm deleting all ${deletableUsersCount} user account${deletableUsersCount === 1 ? '' : 's'}.`
+            ? `ຂ້ອຍເຂົ້າໃຈ ແລະ ຢືນຢັນວ່າຕ້ອງການລຶບບັນຊີຜູ້ໃຊ້ທັງໝົດ (${deletableUsersCount} ບັນຊີ) ແລະ ຂໍ້ມູນທີ່ກ່ຽວຂ້ອງທັງໝົດ.`
+            : `I understand this is permanent and confirm deleting all ${deletableUsersCount} user account${deletableUsersCount === 1 ? '' : 's'} and all associated records.`
         }
         confirmLabel={isLo ? 'ລຶບຜູ້ໃຊ້ທັງໝົດ' : 'Delete All Users'}
         loadingLabel={isLo ? 'ກຳລັງລຶບ...' : 'Deleting...'}
@@ -4677,6 +4788,48 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         onConfirm={() => void handleConfirmDeleteAllUsers()}
         onCancel={() => {
           if (!deletingAllUsers) setConfirmDeleteAllUsersOpen(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteUserTarget)}
+        lang={lang}
+        title={
+          deleteUserTarget
+            ? isLo
+              ? `ລຶບບັນຊີ "${getDisplayName(deleteUserTarget)}"?`
+              : `Delete "${getDisplayName(deleteUserTarget)}"?`
+            : ''
+        }
+        description={
+          deleteUserTarget
+            ? isLo
+              ? `ທ່ານແນ່ໃຈບໍ່ວ່າຕ້ອງການລຶບບັນຊີຂອງ ${getDisplayName(deleteUserTarget)} (${deleteUserTarget.phone})? ຂໍ້ມູນບັນຊີ, ການສະໝັກຮອບອາສາ, ປະຫວັດການເຂົ້າຮ່ວມ ແລະ ໃບຢັ້ງຢືນທັງໝົດຂອງຜູ້ໃຊ້ນີ້ຈະຖືກລຶບຖາວອນ ແລະ ບໍ່ສາມາດກູ້ຄືນໄດ້.`
+              : `Are you sure you want to permanently delete ${getDisplayName(deleteUserTarget)} (${deleteUserTarget.phone})? All account info, shift sign-ups, attendance records, and certificates for this user will be permanently removed.`
+            : ''
+        }
+        details={
+          deleteUserTarget
+            ? isLo
+              ? [
+                  `ບັນຊີ: ${deleteUserTarget.fullName}${deleteUserTarget.email ? ` · ${deleteUserTarget.email}` : ''}`,
+                  'ລຶບອອກຈາກທຸກຮອບອາສາ ແລະ ປັບປຸງຈຳນວນອາສາສະໝັກທັນທີ.',
+                  'ລຶບການອະນຸຍາດຜູ້ນຳອາສາ/ລາຍຊື່ຕິດຕໍ່ໂດຍກົງ (ຖ້າມີ), ສະຖິຕິການເຂົ້າຮ່ວມ, ໃບຢັ້ງຢືນ ແລະ ການແຈ້ງເຕືອນທີ່ກ່ຽວຂ້ອງ.',
+                ]
+              : [
+                  `Account: ${deleteUserTarget.fullName}${deleteUserTarget.email ? ` · ${deleteUserTarget.email}` : ''}`,
+                  'Removes this user from every shift roster and immediately recalculates shift headcount badges.',
+                  'Removes their Volunteer Leader authorization & direct-contact entry (if any), attendance summaries, certificate records, and user-specific notifications.',
+                ]
+            : undefined
+        }
+        confirmLabel={isLo ? 'ລຶບບັນຊີຖາວອນ' : 'Delete User Permanently'}
+        loadingLabel={isLo ? 'ກຳລັງລຶບ...' : 'Deleting...'}
+        tone="danger"
+        loading={Boolean(deletingUserId)}
+        onConfirm={() => void handleConfirmDeleteSingleUser()}
+        onCancel={() => {
+          if (!deletingUserId) setDeleteUserTarget(null);
         }}
       />
 

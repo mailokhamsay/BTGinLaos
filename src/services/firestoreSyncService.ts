@@ -46,6 +46,7 @@ import {
   normalizePhoneKey,
   verifyPasswordPortable,
 } from '../utils/phoneAuth.ts';
+import { normalizeLeaderName } from '../data/initialSchedule.ts';
 
 const ADMIN_EMAIL = 'mailokhamsay@gmail.com';
 
@@ -1155,7 +1156,18 @@ export async function syncVolunteerProfileToCloud(
   }
 }
 
-export async function deleteAllCloudUsers(): Promise<number> {
+export type CloudCascadeDeleteTarget = {
+  id?: string;
+  fullName?: string;
+  nickname?: string;
+  phone?: string;
+  email?: string;
+};
+
+export async function deleteCloudUsersCascade(
+  targets: CloudCascadeDeleteTarget[],
+  options?: { deleteAllNonAdmin?: boolean },
+): Promise<number> {
   if (
     !isFirebaseReady() ||
     !db ||
@@ -1165,23 +1177,87 @@ export async function deleteAllCloudUsers(): Promise<number> {
     return 0;
   }
 
+  const deleteAllNonAdmin = Boolean(options?.deleteAllNonAdmin);
+  if (!deleteAllNonAdmin && targets.length === 0) return 0;
+
   const currentUid = auth.currentUser.uid;
+  const adminPhoneKey = '02098007890';
+  const adminNameKeys = new Set<string>();
+  const addAdminName = (raw?: string | null) => {
+    if (!raw) return;
+    const lower = raw.trim().toLowerCase();
+    if (lower) adminNameKeys.add(lower);
+    const norm = normalizeLeaderName(raw).trim().toLowerCase();
+    if (norm) adminNameKeys.add(norm);
+  };
+  addAdminName(auth.currentUser.displayName);
+
+  const targetIds = new Set<string>();
+  const targetPhoneKeys = new Set<string>();
+  const targetAccountKeys = new Set<string>();
+  const targetEmails = new Set<string>();
+  const targetEmailKeys = new Set<string>();
+  const targetNameKeys = new Set<string>();
+  const targetNameToPhoneTail = new Map<string, string>();
+
+  for (const t of targets) {
+    if (t.id && t.id !== currentUid) targetIds.add(t.id);
+    const pKey = normalizePhoneKey(t.phone || '');
+    if (pKey.length >= 7 && pKey !== adminPhoneKey) {
+      targetPhoneKeys.add(pKey);
+      const accKey = await computePhoneAccountKey(pKey);
+      if (accKey) targetAccountKeys.add(accKey);
+    }
+    const em = (t.email || '').trim().toLowerCase();
+    if (em && em !== ADMIN_EMAIL) {
+      targetEmails.add(em);
+      const emKey = await computeEmailIndexKey(em);
+      if (emKey) targetEmailKeys.add(emKey);
+    }
+    const fullLower = (t.fullName || '').trim().toLowerCase();
+    if (fullLower && !adminNameKeys.has(fullLower)) {
+      targetNameKeys.add(fullLower);
+      if (pKey.length >= 4) {
+        targetNameToPhoneTail.set(fullLower, pKey.slice(-4));
+      }
+    }
+    const fullNorm = normalizeLeaderName(t.fullName || '').trim().toLowerCase();
+    if (fullNorm && !adminNameKeys.has(fullNorm)) {
+      targetNameKeys.add(fullNorm);
+    }
+    const nickLower = (t.nickname || '').trim().toLowerCase();
+    if (nickLower && !adminNameKeys.has(nickLower)) {
+      targetNameKeys.add(nickLower);
+    }
+    const nickNorm = normalizeLeaderName(t.nickname || '').trim().toLowerCase();
+    if (nickNorm && !adminNameKeys.has(nickNorm)) {
+      targetNameKeys.add(nickNorm);
+    }
+  }
+
   let totalDeleted = 0;
+  const chunkSize = 400;
 
   try {
-    // 1. Delete non-admin Firebase-linked user profiles
-    const snap = await getDocs(query(collection(db, 'users'), limit(500)));
-    const targets = snap.docs.filter((d) => {
+    // 1. Delete matching Firebase-linked /users profiles
+    const usersSnap = await getDocs(query(collection(db, 'users'), limit(500)));
+    const userDocsToDelete = usersSnap.docs.filter((d) => {
       if (d.id === currentUid) return false;
-      const email = String((d.data() as Record<string, unknown>).email || '')
-        .trim()
-        .toLowerCase();
+      const data = d.data() as Record<string, unknown>;
+      const email = String(data.email || '').trim().toLowerCase();
       if (email === ADMIN_EMAIL) return false;
-      return true;
+      if (deleteAllNonAdmin) return true;
+      const pKey = normalizePhoneKey(String(data.phone || ''));
+      const fullLower = String(data.fullName || '').trim().toLowerCase();
+      return Boolean(
+        targetIds.has(d.id) ||
+          (pKey.length >= 7 && targetPhoneKeys.has(pKey)) ||
+          (email && targetEmails.has(email)) ||
+          (fullLower && targetNameKeys.has(fullLower)),
+      );
     });
-    const chunkSize = 400;
-    for (let i = 0; i < targets.length; i += chunkSize) {
-      const chunk = targets.slice(i, i + chunkSize);
+    for (let i = 0; i < userDocsToDelete.length; i += chunkSize) {
+      const chunk = userDocsToDelete.slice(i, i + chunkSize);
       const batch = writeBatch(db);
       for (const docSnap of chunk) {
         batch.delete(doc(db, 'users', docSnap.id));
@@ -1190,19 +1266,46 @@ export async function deleteAllCloudUsers(): Promise<number> {
       totalDeleted += chunk.length;
     }
 
-    // 2. Delete cross-device volunteerAccounts & email lookup docs (preserving Main Admin if present)
+    // 2. Delete matching /volunteerAccounts & /volunteerAccountEmails
     const accountsSnap = await getDocs(
       query(collection(db, 'volunteerAccounts'), limit(500)),
     );
-    const accountTargets = accountsSnap.docs.filter((d) => {
+    const accountDocsToDelete = accountsSnap.docs.filter((d) => {
       const data = d.data() as Record<string, unknown>;
       const email = String(data.email || '').trim().toLowerCase();
-      const phoneNorm = String(data.phoneNormalized || '');
-      if (email === ADMIN_EMAIL || phoneNorm === '02098007890') return false;
-      return true;
+      const phoneNorm = normalizePhoneKey(
+        String(data.phoneNormalized || data.phone || ''),
+      );
+      if (email === ADMIN_EMAIL || phoneNorm === adminPhoneKey) return false;
+      if (deleteAllNonAdmin) return true;
+      const accId = String(data.id || '');
+      const fullLower = String(data.fullName || '').trim().toLowerCase();
+      return Boolean(
+        targetAccountKeys.has(d.id) ||
+          (accId && targetIds.has(accId)) ||
+          (phoneNorm.length >= 7 && targetPhoneKeys.has(phoneNorm)) ||
+          (email && targetEmails.has(email)) ||
+          (fullLower && targetNameKeys.has(fullLower)),
+      );
     });
-    for (let i = 0; i < accountTargets.length; i += chunkSize) {
-      const chunk = accountTargets.slice(i, i + chunkSize);
+    for (const docSnap of accountDocsToDelete) {
+      const data = docSnap.data() as Record<string, unknown>;
+      const em = String(data.email || '').trim().toLowerCase();
+      if (em && em !== ADMIN_EMAIL) {
+        const emKey = await computeEmailIndexKey(em);
+        if (emKey) targetEmailKeys.add(emKey);
+      }
+      const pNorm = normalizePhoneKey(
+        String(data.phoneNormalized || data.phone || ''),
+      );
+      if (pNorm.length >= 7 && pNorm !== adminPhoneKey) {
+        targetPhoneKeys.add(pNorm);
+      }
+      targetAccountKeys.add(docSnap.id);
+      cachedAccountByKey.delete(docSnap.id);
+    }
+    for (let i = 0; i < accountDocsToDelete.length; i += chunkSize) {
+      const chunk = accountDocsToDelete.slice(i, i + chunkSize);
       const batch = writeBatch(db);
       for (const docSnap of chunk) {
         batch.delete(doc(db, 'volunteerAccounts', docSnap.id));
@@ -1211,22 +1314,279 @@ export async function deleteAllCloudUsers(): Promise<number> {
       totalDeleted += chunk.length;
     }
 
-    const emailIdxSnap = await getDocs(
-      query(collection(db, 'volunteerAccountEmails'), limit(500)),
-    );
-    for (let i = 0; i < emailIdxSnap.docs.length; i += chunkSize) {
-      const chunk = emailIdxSnap.docs.slice(i, i + chunkSize);
-      const batch = writeBatch(db);
-      for (const docSnap of chunk) {
-        batch.delete(doc(db, 'volunteerAccountEmails', docSnap.id));
+    if (deleteAllNonAdmin) {
+      const emailIdxSnap = await getDocs(
+        query(collection(db, 'volunteerAccountEmails'), limit(500)),
+      );
+      for (let i = 0; i < emailIdxSnap.docs.length; i += chunkSize) {
+        const chunk = emailIdxSnap.docs.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        for (const docSnap of chunk) {
+          batch.delete(doc(db, 'volunteerAccountEmails', docSnap.id));
+        }
+        await batch.commit();
       }
-      await batch.commit();
+      cachedAdminAccounts = [];
+      cachedAdminAccountsAt = 0;
+      cachedAccountByKey.clear();
+    } else {
+      for (const emailKey of targetEmailKeys) {
+        try {
+          await deleteDoc(doc(db, 'volunteerAccountEmails', emailKey));
+        } catch {
+          // Ignore missing email lookup index doc
+        }
+      }
+      cachedAdminAccounts = cachedAdminAccounts.filter((acc) => {
+        const pKey = normalizePhoneKey(acc.phone || '');
+        const em = (acc.email || '').trim().toLowerCase();
+        if (targetIds.has(acc.id)) return false;
+        if (pKey.length >= 7 && targetPhoneKeys.has(pKey)) return false;
+        if (em && targetEmails.has(em)) return false;
+        return true;
+      });
+      cachedAdminAccountsAt = 0;
+      for (const accKey of targetAccountKeys) {
+        cachedAccountByKey.delete(accKey);
+      }
+    }
+
+    // 3. Delete matching /leadGrants
+    try {
+      const grantsSnap = await getDocs(
+        query(collection(db, 'leadGrants'), limit(500)),
+      );
+      const grantDocsToDelete = grantsSnap.docs.filter((d) => {
+        if (deleteAllNonAdmin) return true;
+        const data = d.data() as Record<string, unknown>;
+        const pNorm = normalizePhoneKey(String(data.phoneNormalized || ''));
+        const gName = String(data.fullName || '').trim().toLowerCase();
+        const gNorm = normalizeLeaderName(String(data.fullName || ''))
+          .trim()
+          .toLowerCase();
+        return Boolean(
+          targetAccountKeys.has(d.id) ||
+            (pNorm.length >= 7 && targetPhoneKeys.has(pNorm)) ||
+            (gName && targetNameKeys.has(gName)) ||
+            (gNorm && targetNameKeys.has(gNorm)),
+        );
+      });
+      for (let i = 0; i < grantDocsToDelete.length; i += chunkSize) {
+        const chunk = grantDocsToDelete.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        for (const docSnap of chunk) {
+          batch.delete(doc(db, 'leadGrants', docSnap.id));
+        }
+        await batch.commit();
+      }
+    } catch (err) {
+      console.warn('[CloudCascade] Non-fatal leadGrants cleanup error:', err);
+    }
+
+    // 4. Clean /appConfig/directory (Direct Contact to Volunteer Leaders)
+    const deletedDirLeaderNames = new Set<string>();
+    try {
+      const dirRef = doc(db, 'appConfig', 'directory');
+      const dirSnap = await getDoc(dirRef);
+      if (dirSnap.exists()) {
+        const dirData = dirSnap.data() as Record<string, unknown>;
+        const currentLeaders = Array.isArray(dirData.leaders)
+          ? (dirData.leaders as SupportDirectoryState['leaders'])
+          : [];
+        const nextLeaders = currentLeaders.filter((leader) => {
+          const lPhone = normalizePhoneKey(leader.phone || '');
+          const lName = (leader.name || '').trim().toLowerCase();
+          const lNorm = normalizeLeaderName(leader.name || '')
+            .trim()
+            .toLowerCase();
+          const shouldRemove =
+            deleteAllNonAdmin ||
+            (lPhone.length >= 7 && targetPhoneKeys.has(lPhone)) ||
+            (lName && targetNameKeys.has(lName)) ||
+            (lNorm && targetNameKeys.has(lNorm));
+          if (shouldRemove) {
+            if (lName && !adminNameKeys.has(lName)) {
+              deletedDirLeaderNames.add(lName);
+            }
+            if (lNorm && !adminNameKeys.has(lNorm)) {
+              deletedDirLeaderNames.add(lNorm);
+            }
+          }
+          return !shouldRemove;
+        });
+        if (nextLeaders.length !== currentLeaders.length) {
+          const updatedDir: SupportDirectoryState = {
+            leaders: nextLeaders,
+            hospitalContact:
+              (dirData.hospitalContact as SupportDirectoryState['hospitalContact']) ||
+              cachedCloudDirectory?.hospitalContact || {
+                organization: 'Bridge the Gap in Laos',
+                location: 'Children Hospital, Vientiane',
+                phone: '',
+                hours: '',
+              },
+            whatsappInviteUrl: String(dirData.whatsappInviteUrl || ''),
+            hospitalMapUrl:
+              typeof dirData.hospitalMapUrl === 'string'
+                ? dirData.hospitalMapUrl
+                : undefined,
+            googleMapsUrl:
+              typeof dirData.googleMapsUrl === 'string'
+                ? dirData.googleMapsUrl
+                : undefined,
+            driveDocsUrl:
+              typeof dirData.driveDocsUrl === 'string'
+                ? dirData.driveDocsUrl
+                : undefined,
+            registrationBriefs: Array.isArray(dirData.registrationBriefs)
+              ? (dirData.registrationBriefs as SupportDirectoryState['registrationBriefs'])
+              : undefined,
+          };
+          await saveCloudDirectory(updatedDir);
+          cachedCloudDirectory = updatedDir;
+        }
+      }
+    } catch (err) {
+      console.warn('[CloudCascade] Non-fatal directory cleanup error:', err);
+    }
+
+    // 5. Remove deleted users from every Cloud /shifts document (participants + leaders)
+    try {
+      const shiftsSnap = await getDocs(buildPublicShiftsQuery());
+      for (const docSnap of shiftsSnap.docs) {
+        const data = docSnap.data() as Record<string, unknown>;
+        const shift = docToShiftSlot(data, docSnap.id);
+
+        const nextParticipants = shift.participants.filter((p) => {
+          const pEmail = (p.email || '').trim().toLowerCase();
+          const pName = (p.name || '').trim().toLowerCase();
+          const pPhoneUnmasked = !isMaskedContactValue(p.phone)
+            ? normalizePhoneKey(p.phone || '')
+            : '';
+          const isAdminParticipant =
+            p.volunteerId === currentUid ||
+            pEmail === ADMIN_EMAIL ||
+            pPhoneUnmasked === adminPhoneKey ||
+            (pName && adminNameKeys.has(pName));
+          if (isAdminParticipant) return true;
+          if (deleteAllNonAdmin) return false;
+
+          if (p.volunteerId && targetIds.has(p.volunteerId)) return false;
+          if (p.accountKey && targetAccountKeys.has(p.accountKey)) return false;
+          if (pPhoneUnmasked.length >= 7 && targetPhoneKeys.has(pPhoneUnmasked)) {
+            return false;
+          }
+          if (pEmail && !pEmail.includes('*') && targetEmails.has(pEmail)) {
+            return false;
+          }
+          if (pName && targetNameKeys.has(pName)) {
+            const expectedTail = targetNameToPhoneTail.get(pName);
+            const pTail = String(p.phone || '').replace(/\D/g, '').slice(-4);
+            if (!expectedTail || !pTail || expectedTail === pTail) {
+              return false;
+            }
+          }
+          return true;
+        });
+
+        const nextLeaders = (shift.leaders || []).filter((leaderName) => {
+          const rawLower = (leaderName || '').trim().toLowerCase();
+          const normLower = normalizeLeaderName(leaderName || '')
+            .trim()
+            .toLowerCase();
+          if (
+            (rawLower && adminNameKeys.has(rawLower)) ||
+            (normLower && adminNameKeys.has(normLower))
+          ) {
+            return true;
+          }
+          if (deleteAllNonAdmin) return false;
+          if (
+            (rawLower &&
+              (targetNameKeys.has(rawLower) ||
+                deletedDirLeaderNames.has(rawLower))) ||
+            (normLower &&
+              (targetNameKeys.has(normLower) ||
+                deletedDirLeaderNames.has(normLower)))
+          ) {
+            return false;
+          }
+          return true;
+        });
+
+        if (
+          nextParticipants.length !== shift.participants.length ||
+          nextLeaders.length !== (shift.leaders || []).length
+        ) {
+          const updatedShift: ShiftSlot = {
+            ...shift,
+            participants: nextParticipants,
+            leaders: nextLeaders,
+          };
+          const { payload } = buildShiftDocPayload(
+            updatedShift,
+            (data.createdAt as Timestamp | undefined) ?? null,
+          );
+          await setDoc(doc(db, 'shifts', docSnap.id), payload);
+          updateCachedCloudShift(updatedShift);
+        }
+      }
+    } catch (err) {
+      console.warn('[CloudCascade] Non-fatal shifts cleanup error:', err);
+    }
+
+    // 6. Delete matching /certificates records
+    try {
+      const certsSnap = await getDocs(buildPublicCertificatesQuery());
+      const certsToDelete = certsSnap.docs.filter((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const fullLower = String(data.fullName || '').trim().toLowerCase();
+        const fullNorm = normalizeLeaderName(String(data.fullName || ''))
+          .trim()
+          .toLowerCase();
+        const keyLower = String(data.key || d.id || '').trim().toLowerCase();
+        const isAdminCert =
+          (fullLower && adminNameKeys.has(fullLower)) ||
+          keyLower.includes(adminPhoneKey);
+        if (isAdminCert) return false;
+        if (deleteAllNonAdmin) return true;
+        if (
+          (fullLower && targetNameKeys.has(fullLower)) ||
+          (fullNorm && targetNameKeys.has(fullNorm))
+        ) {
+          return true;
+        }
+        for (const pKey of targetPhoneKeys) {
+          if (pKey.length >= 7 && keyLower.includes(pKey)) return true;
+        }
+        return false;
+      });
+      for (let i = 0; i < certsToDelete.length; i += chunkSize) {
+        const chunk = certsToDelete.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        for (const docSnap of chunk) {
+          batch.delete(doc(db, 'certificates', docSnap.id));
+        }
+        await batch.commit();
+      }
+      if (certsToDelete.length > 0) {
+        const deletedIds = new Set(certsToDelete.map((d) => d.id));
+        cachedCloudCertificates = cachedCloudCertificates.filter(
+          (rec) => !deletedIds.has(sanitizeFirestoreId(rec.key || rec.fullName, 'cert')),
+        );
+      }
+    } catch (err) {
+      console.warn('[CloudCascade] Non-fatal certificates cleanup error:', err);
     }
 
     return totalDeleted;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'users');
   }
+}
+
+export async function deleteAllCloudUsers(): Promise<number> {
+  return deleteCloudUsersCascade([], { deleteAllNonAdmin: true });
 }
 
 export type CloudAuthErrorCode =

@@ -27,6 +27,7 @@ import {
   deleteCloudLeadGrant,
   deleteCloudShift,
   deleteCloudShiftsBatch,
+  deleteCloudUsersCascade,
   enrichShiftsWithAuthorizedContacts,
   fetchLiveCloudSnapshot,
   getCachedCloudShifts,
@@ -2066,13 +2067,126 @@ export const apiService = {
     );
   },
 
+  async adminDeleteUser(targetUser: VolunteerUser): Promise<{
+    deletedUser: { id: string; fullName: string };
+    users: VolunteerUser[];
+    shifts?: ShiftSlot[];
+    directory?: SupportDirectoryState;
+    certificateRecords?: CertificateVerificationRecord[];
+    leadGrants?: VolunteerLeadGrant[];
+  }> {
+    const res = await tryBackendJson<{
+      deletedUser: { id: string; fullName: string };
+      users: VolunteerUser[];
+      shifts?: ShiftSlot[];
+      directory?: SupportDirectoryState;
+      certificateRecords?: CertificateVerificationRecord[];
+      leadGrants?: VolunteerLeadGrant[];
+    }>(
+      `/api/admin/registered-users/${encodeURIComponent(targetUser.id)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          ...authHeaders(),
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          id: targetUser.id,
+          fullName: targetUser.fullName,
+          nickname: targetUser.nickname,
+          phone: targetUser.phone,
+          email: targetUser.email,
+        }),
+      },
+      'Failed to delete user account',
+    );
+
+    const result =
+      res.kind === 'ok'
+        ? res.data
+        : staticBackend.adminDeleteUser(targetUser, memorySessionToken);
+
+    if (res.kind === 'ok') {
+      try {
+        staticBackend.adminDeleteUser(targetUser, memorySessionToken);
+      } catch {
+        // Ignore if static store does not have an active admin session
+      }
+    }
+
+    await deleteCloudUsersCascade([targetUser]).catch((err) => {
+      console.warn('[CloudCascade] Single-user cloud cleanup warning:', err);
+    });
+
+    // Re-merge remaining users with cloud so the table immediately reflects the truth
+    const cloudUsers = await listCloudVolunteerAccounts().catch(() => []);
+    const targetPhoneKey = normalizePhoneKey(targetUser.phone || '');
+    const targetEmailLower = (targetUser.email || '').trim().toLowerCase();
+    const mergedByPhone = new Map<string, VolunteerUser>();
+    for (const u of cloudUsers) {
+      const pKey = normalizePhoneKey(u.phone) || u.id;
+      if (
+        u.id === targetUser.id ||
+        (targetPhoneKey.length >= 7 && pKey === targetPhoneKey) ||
+        (targetEmailLower && (u.email || '').trim().toLowerCase() === targetEmailLower)
+      ) {
+        continue;
+      }
+      mergedByPhone.set(pKey, u);
+    }
+    for (const u of result.users || []) {
+      const pKey = normalizePhoneKey(u.phone) || u.id;
+      const existing = mergedByPhone.get(pKey);
+      if (!existing) {
+        mergedByPhone.set(pKey, u);
+      } else {
+        const existingTs = existing.lastLoginAt || existing.createdAt || '';
+        const localTs = u.lastLoginAt || u.createdAt || '';
+        mergedByPhone.set(pKey, localTs >= existingTs ? u : existing);
+      }
+    }
+
+    const finalUsers = Array.from(mergedByPhone.values()).sort((a, b) =>
+      (b.lastLoginAt || b.createdAt || '').localeCompare(
+        a.lastLoginAt || a.createdAt || '',
+      ),
+    );
+
+    emitLocalRealtimeSync('users');
+    emitLocalRealtimeSync('schedule');
+    emitLocalRealtimeSync('directory');
+    emitLocalRealtimeSync('certificates');
+    emitLocalRealtimeSync('notifications');
+
+    return {
+      deletedUser: result.deletedUser || {
+        id: targetUser.id,
+        fullName: targetUser.fullName,
+      },
+      users: finalUsers,
+      shifts: result.shifts,
+      directory: result.directory,
+      certificateRecords: result.certificateRecords,
+      leadGrants: result.leadGrants,
+    };
+  },
+
   async adminDeleteAllUsers(): Promise<{
     deletedCount: number;
     users: VolunteerUser[];
+    shifts?: ShiftSlot[];
+    directory?: SupportDirectoryState;
+    certificateRecords?: CertificateVerificationRecord[];
+    leadGrants?: VolunteerLeadGrant[];
   }> {
     const res = await tryBackendJson<{
       deletedCount: number;
       users: VolunteerUser[];
+      shifts?: ShiftSlot[];
+      directory?: SupportDirectoryState;
+      certificateRecords?: CertificateVerificationRecord[];
+      leadGrants?: VolunteerLeadGrant[];
     }>(
       '/api/admin/registered-users',
       {
@@ -2090,11 +2204,31 @@ export const apiService = {
         ? {
             deletedCount: Number(res.data.deletedCount) || 0,
             users: res.data.users || [],
+            shifts: res.data.shifts,
+            directory: res.data.directory,
+            certificateRecords: res.data.certificateRecords,
+            leadGrants: res.data.leadGrants,
           }
         : staticBackend.adminDeleteAllUsers(memorySessionToken);
 
+    if (res.kind === 'ok') {
+      try {
+        staticBackend.adminDeleteAllUsers(memorySessionToken);
+      } catch {
+        // Ignore if static store does not have an active main admin session
+      }
+    }
+
+    await deleteAllCloudUsers().catch((err) => {
+      console.warn('[CloudCascade] Bulk delete cloud cleanup warning:', err);
+    });
+
     emitLocalRealtimeSync('users');
-    await deleteAllCloudUsers().catch(() => undefined);
+    emitLocalRealtimeSync('schedule');
+    emitLocalRealtimeSync('directory');
+    emitLocalRealtimeSync('certificates');
+    emitLocalRealtimeSync('notifications');
+
     return result;
   },
 

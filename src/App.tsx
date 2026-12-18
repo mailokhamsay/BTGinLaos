@@ -2222,6 +2222,18 @@ export default function App() {
                 onLeaderVerifyCertificate={handleLeaderVerifyCertificate}
                 onRequestEarlyCertificate={handleRequestEarlyCertificate}
                 onDirectoryUpdated={setDirectory}
+                onUsersCascadeDeleted={({
+                  shifts: nextShifts,
+                  directory: nextDirectory,
+                  certificateRecords: nextCerts,
+                }) => {
+                  if (nextShifts) setShifts(nextShifts);
+                  if (nextDirectory) setDirectory(nextDirectory);
+                  if (nextCerts) setCertificateRecords(nextCerts);
+                  setRealtimeSyncTick((t) => t + 1);
+                  refreshNotifications();
+                  void fetchSchedule({ silent: true });
+                }}
                 onNavigateSchedule={() => setActiveTab('schedule')}
                 onOpenShiftInSchedule={handleOpenShiftInSchedule}
                 onOpenSettings={(editProfile?: boolean) => {

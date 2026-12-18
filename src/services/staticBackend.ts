@@ -752,6 +752,271 @@ function collectParticipantTargets(
   };
 }
 
+function cascadeRemoveUsersFromStaticStore(
+  store: StaticStoreState,
+  targets: Array<{
+    id?: string;
+    fullName?: string;
+    nickname?: string;
+    phone?: string;
+    email?: string;
+  }>,
+  keptAdmin: StoredStaticUser,
+  wipeAllNonAdmin: boolean,
+): void {
+  const adminId = keptAdmin.id;
+  const adminPhoneKey = phoneLookupKey(keptAdmin.phone || '');
+  const adminEmailLower = (keptAdmin.email || '').trim().toLowerCase();
+  const adminNameKeys = new Set<string>();
+  const addNameVariants = (set: Set<string>, raw?: string) => {
+    if (!raw || typeof raw !== 'string') return;
+    const trimmed = raw.trim().toLowerCase();
+    if (trimmed) set.add(trimmed);
+    const normLead = normalizeLeaderName(raw).trim().toLowerCase();
+    if (normLead) set.add(normLead);
+  };
+  addNameVariants(adminNameKeys, keptAdmin.fullName);
+  addNameVariants(adminNameKeys, keptAdmin.nickname);
+
+  const targetIds = new Set<string>();
+  const targetPhoneKeys = new Set<string>();
+  const targetEmails = new Set<string>();
+  const targetNameKeys = new Set<string>();
+  const targetNameToPhoneTail = new Map<string, string>();
+
+  for (const t of targets) {
+    if (t.id && t.id !== adminId) targetIds.add(t.id);
+    const pKey = phoneLookupKey(t.phone || '');
+    if (pKey.length >= 7 && pKey !== adminPhoneKey) {
+      targetPhoneKeys.add(pKey);
+    }
+    const em = (t.email || '').trim().toLowerCase();
+    if (em && em !== adminEmailLower && em !== ADMIN_EMAIL) {
+      targetEmails.add(em);
+    }
+    const fullLower = (t.fullName || '').trim().toLowerCase();
+    if (fullLower && !adminNameKeys.has(fullLower)) {
+      targetNameKeys.add(fullLower);
+      if (pKey.length >= 4) {
+        targetNameToPhoneTail.set(fullLower, pKey.slice(-4));
+      }
+    }
+    const leadNorm = normalizeLeaderName(t.fullName || '').trim().toLowerCase();
+    if (leadNorm && !adminNameKeys.has(leadNorm)) {
+      targetNameKeys.add(leadNorm);
+    }
+    const nickLower = (t.nickname || '').trim().toLowerCase();
+    if (nickLower && !adminNameKeys.has(nickLower)) {
+      targetNameKeys.add(nickLower);
+    }
+    const nickLeadNorm = normalizeLeaderName(t.nickname || '')
+      .trim()
+      .toLowerCase();
+    if (nickLeadNorm && !adminNameKeys.has(nickLeadNorm)) {
+      targetNameKeys.add(nickLeadNorm);
+    }
+  }
+
+  const isProtectedAdminParticipant = (p: ShiftParticipant): boolean => {
+    if (p.volunteerId && p.volunteerId === adminId) return true;
+    const pKey = !String(p.phone || '').includes('•')
+      ? phoneLookupKey(p.phone || '')
+      : '';
+    if (adminPhoneKey.length >= 7 && pKey === adminPhoneKey) return true;
+    const pEmail = (p.email || '').trim().toLowerCase();
+    if (pEmail && (pEmail === adminEmailLower || pEmail === ADMIN_EMAIL)) {
+      return true;
+    }
+    const pName = (p.name || '').trim().toLowerCase();
+    if (pName && adminNameKeys.has(pName)) return true;
+    return false;
+  };
+
+  const matchesTargetParticipant = (p: ShiftParticipant): boolean => {
+    if (isProtectedAdminParticipant(p)) return false;
+    if (wipeAllNonAdmin) return true;
+    if (p.volunteerId && targetIds.has(p.volunteerId)) return true;
+    const rawPhone = String(p.phone || '');
+    if (!rawPhone.includes('•')) {
+      const pKey = phoneLookupKey(rawPhone);
+      if (pKey.length >= 7 && targetPhoneKeys.has(pKey)) return true;
+    }
+    const pEmail = (p.email || '').trim().toLowerCase();
+    if (pEmail && !pEmail.includes('*') && targetEmails.has(pEmail)) {
+      return true;
+    }
+    const pName = (p.name || '').trim().toLowerCase();
+    if (pName && targetNameKeys.has(pName)) {
+      const expectedTail = targetNameToPhoneTail.get(pName);
+      const pTail = rawPhone.replace(/\D/g, '').slice(-4);
+      if (!expectedTail || !pTail || expectedTail === pTail) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const deletedDirLeaderNames = new Set<string>();
+  for (const leader of store.directory.leaders || []) {
+    const lPhoneKey = phoneLookupKey(leader.phone || '');
+    const lNameLower = (leader.name || '').trim().toLowerCase();
+    const lLeadNorm = normalizeLeaderName(leader.name || '')
+      .trim()
+      .toLowerCase();
+    if (
+      wipeAllNonAdmin ||
+      (lPhoneKey.length >= 7 && targetPhoneKeys.has(lPhoneKey)) ||
+      (lNameLower && targetNameKeys.has(lNameLower)) ||
+      (lLeadNorm && targetNameKeys.has(lLeadNorm))
+    ) {
+      if (lNameLower && !adminNameKeys.has(lNameLower)) {
+        deletedDirLeaderNames.add(lNameLower);
+      }
+      if (lLeadNorm && !adminNameKeys.has(lLeadNorm)) {
+        deletedDirLeaderNames.add(lLeadNorm);
+      }
+    }
+  }
+
+  const matchesTargetLeaderName = (leaderName: string): boolean => {
+    const rawLower = (leaderName || '').trim().toLowerCase();
+    const normLower = normalizeLeaderName(leaderName || '')
+      .trim()
+      .toLowerCase();
+    if (
+      (rawLower && adminNameKeys.has(rawLower)) ||
+      (normLower && adminNameKeys.has(normLower))
+    ) {
+      return false;
+    }
+    if (wipeAllNonAdmin) return true;
+    return Boolean(
+      (rawLower &&
+        (targetNameKeys.has(rawLower) ||
+          deletedDirLeaderNames.has(rawLower))) ||
+        (normLower &&
+          (targetNameKeys.has(normLower) ||
+            deletedDirLeaderNames.has(normLower))),
+    );
+  };
+
+  // 1. Shifts (participants + leaders)
+  store.schedule = (store.schedule || []).map((shift) => {
+    const nextParticipants = shift.participants.filter(
+      (p) => !matchesTargetParticipant(p),
+    );
+    const nextLeaders = (shift.leaders || []).filter(
+      (l) => !matchesTargetLeaderName(l),
+    );
+    if (
+      nextParticipants.length === shift.participants.length &&
+      nextLeaders.length === (shift.leaders || []).length
+    ) {
+      return shift;
+    }
+    return {
+      ...shift,
+      participants: nextParticipants,
+      leaders: nextLeaders,
+    };
+  });
+
+  // 2. Volunteer Leader grants
+  store.volunteerLeadGrants = (store.volunteerLeadGrants || []).filter((g) => {
+    if (wipeAllNonAdmin) return false;
+    const gPhoneKey = phoneLookupKey(g.phone || '');
+    const gNameLower = (g.fullName || '').trim().toLowerCase();
+    const gLeadNorm = normalizeLeaderName(g.fullName || '')
+      .trim()
+      .toLowerCase();
+    if (gPhoneKey.length >= 7 && targetPhoneKeys.has(gPhoneKey)) return false;
+    if (gNameLower && targetNameKeys.has(gNameLower)) return false;
+    if (gLeadNorm && targetNameKeys.has(gLeadNorm)) return false;
+    return true;
+  });
+
+  // 3. Direct Contact to Volunteer Leaders
+  store.directory = {
+    ...store.directory,
+    leaders: (store.directory.leaders || []).filter((leader) => {
+      if (wipeAllNonAdmin) return false;
+      const lPhoneKey = phoneLookupKey(leader.phone || '');
+      const lNameLower = (leader.name || '').trim().toLowerCase();
+      const lLeadNorm = normalizeLeaderName(leader.name || '')
+        .trim()
+        .toLowerCase();
+      if (lPhoneKey.length >= 7 && targetPhoneKeys.has(lPhoneKey)) return false;
+      if (lNameLower && targetNameKeys.has(lNameLower)) return false;
+      if (lLeadNorm && targetNameKeys.has(lLeadNorm)) return false;
+      return true;
+    }),
+  };
+
+  // 4. Certificate & Verification records
+  store.certificateApprovals = (store.certificateApprovals || []).filter(
+    (rec) => {
+      const recNameLower = (rec.fullName || '').trim().toLowerCase();
+      const recLeadNorm = normalizeLeaderName(rec.fullName || '')
+        .trim()
+        .toLowerCase();
+      const recKeyLower = (rec.key || '').trim().toLowerCase();
+      const isAdminCert =
+        (recNameLower && adminNameKeys.has(recNameLower)) ||
+        (adminPhoneKey.length >= 7 && recKeyLower.includes(adminPhoneKey));
+      if (isAdminCert) return true;
+      if (wipeAllNonAdmin) return false;
+      if (
+        (recNameLower && targetNameKeys.has(recNameLower)) ||
+        (recLeadNorm && targetNameKeys.has(recLeadNorm))
+      ) {
+        return false;
+      }
+      for (const pKey of targetPhoneKeys) {
+        if (pKey.length >= 7 && recKeyLower.includes(pKey)) return false;
+      }
+      return true;
+    },
+  );
+
+  // 5. Notifications
+  store.notifications = (store.notifications || [])
+    .filter((n) => {
+      const nPhoneKey = phoneLookupKey(n.volunteerPhone || '');
+      const nNameLower = (n.volunteerName || '').trim().toLowerCase();
+      const isAdminOwnNotif =
+        (adminPhoneKey.length >= 7 && nPhoneKey === adminPhoneKey) ||
+        (nNameLower && adminNameKeys.has(nNameLower)) ||
+        n.action === 'admin_security_alert';
+      if (wipeAllNonAdmin) return isAdminOwnNotif;
+      if (nPhoneKey.length >= 7 && targetPhoneKeys.has(nPhoneKey)) return false;
+      if (nNameLower && targetNameKeys.has(nNameLower)) return false;
+      if (
+        Array.isArray(n.targetUserIds) &&
+        n.targetUserIds.length > 0 &&
+        n.targetUserIds.every((uid) => targetIds.has(uid))
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map((n) => ({
+      ...n,
+      shiftLeaders: (n.shiftLeaders || []).filter(
+        (l) => !matchesTargetLeaderName(l),
+      ),
+      targetUserIds: n.targetUserIds?.filter((uid) => !targetIds.has(uid)),
+      targetUserPhones: n.targetUserPhones?.filter(
+        (p) => !targetPhoneKeys.has(p),
+      ),
+      targetUserNames: n.targetUserNames?.filter(
+        (nm) => !targetNameKeys.has(nm.trim().toLowerCase()),
+      ),
+      readByUserIds: (n.readByUserIds || []).filter(
+        (uid) => !targetIds.has(uid),
+      ),
+    }));
+}
+
 const DEDUP_SHIFT_ACTIONS = new Set<ShiftNotificationAction>([
   'joined',
   'canceled',
@@ -4359,9 +4624,123 @@ export const staticBackend = {
       );
   },
 
+  adminDeleteUser(
+    target: {
+      id: string;
+      fullName?: string;
+      nickname?: string;
+      phone?: string;
+      email?: string;
+    },
+    tokenOverride?: string | null,
+  ): {
+    deletedUser: { id: string; fullName: string };
+    users: VolunteerUser[];
+    shifts: ShiftSlot[];
+    directory: StaticSupportDirectoryState;
+    certificateRecords: CertificateVerificationRecord[];
+    leadGrants: VolunteerLeadGrant[];
+  } {
+    const store = loadStore();
+    const admin = requireAdminUser(store, tokenOverride);
+    const meta = getStoredSessionMeta(tokenOverride);
+    const targetId = String(target.id || '').trim();
+    if (!targetId) {
+      throw new StaticApiError('Valid user ID is required.');
+    }
+    if (targetId === admin.id) {
+      throw new StaticApiError(
+        'You cannot delete your own active Admin session.',
+      );
+    }
+
+    const inputPhoneKey = phoneLookupKey(target.phone || '');
+    const existing =
+      store.users.find((u) => u.id === targetId) ||
+      (inputPhoneKey.length >= 7
+        ? store.users.find((u) => phoneLookupKey(u.phone || '') === inputPhoneKey)
+        : undefined);
+
+    const targetEmailLower = (existing?.email || target.email || '')
+      .trim()
+      .toLowerCase();
+    if (
+      (existing && (existing.id === admin.id || isMainAdminUser(existing))) ||
+      targetEmailLower === ADMIN_EMAIL
+    ) {
+      throw new StaticApiError('The Main Admin account cannot be deleted.');
+    }
+
+    const resolvedTarget = {
+      id: existing?.id || targetId,
+      fullName: existing?.fullName || (target.fullName || '').trim(),
+      nickname: existing?.nickname || (target.nickname || '').trim(),
+      phone: existing?.phone || (target.phone || '').trim(),
+      email: targetEmailLower || undefined,
+    };
+
+    const resolvedPhoneKey = phoneLookupKey(resolvedTarget.phone || '');
+    store.users = store.users.filter((u) => {
+      if (u.id === admin.id || isMainAdminUser(u)) return true;
+      if (u.id === resolvedTarget.id || u.id === targetId) return false;
+      if (
+        resolvedPhoneKey.length >= 7 &&
+        phoneLookupKey(u.phone || '') === resolvedPhoneKey
+      ) {
+        return false;
+      }
+      if (
+        targetEmailLower &&
+        (u.email || '').trim().toLowerCase() === targetEmailLower
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    cascadeRemoveUsersFromStaticStore(store, [resolvedTarget], admin, false);
+    saveStore(store);
+
+    const isGoogleMainAdminSession = Boolean(meta?.isGoogleMainAdminSession);
+    return {
+      deletedUser: {
+        id: resolvedTarget.id,
+        fullName: resolvedTarget.fullName || 'Volunteer',
+      },
+      users: store.users
+        .map((u) =>
+          sanitizeUser(
+            u,
+            Boolean(
+              isGoogleMainAdminSession &&
+                u.id === admin.id &&
+                (u.email || '').trim().toLowerCase() === ADMIN_EMAIL,
+            ),
+          ),
+        )
+        .sort((a, b) =>
+          (b.lastLoginAt || b.createdAt).localeCompare(
+            a.lastLoginAt || a.createdAt,
+          ),
+        ),
+      shifts: sanitizeScheduleForViewer(store.schedule, admin),
+      directory: store.directory,
+      certificateRecords: [...(store.certificateApprovals || [])],
+      leadGrants: (store.volunteerLeadGrants || [])
+        .map((g) => sanitizeLeadGrant(store, g))
+        .sort((a, b) =>
+          (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
+        ),
+    };
+  },
+
   adminDeleteAllUsers(tokenOverride?: string | null): {
     deletedCount: number;
     users: VolunteerUser[];
+    shifts: ShiftSlot[];
+    directory: StaticSupportDirectoryState;
+    certificateRecords: CertificateVerificationRecord[];
+    leadGrants: VolunteerLeadGrant[];
   } {
     const store = loadStore();
     const viewer = requireAuthUser(store, tokenOverride);
@@ -4377,14 +4756,49 @@ export const staticBackend = {
       );
     }
 
+    const removedTargets = store.users
+      .filter((u) => u.id !== viewer.id && !isMainAdminUser(u))
+      .map((u) => ({
+        id: u.id,
+        fullName: u.fullName,
+        nickname: u.nickname,
+        phone: u.phone,
+        email: u.email,
+      }));
     const beforeCount = store.users.length;
-    store.users = store.users.filter((u) => u.id === viewer.id);
+    store.users = store.users.filter(
+      (u) => u.id === viewer.id || isMainAdminUser(u),
+    );
     const deletedCount = Math.max(0, beforeCount - store.users.length);
+
+    cascadeRemoveUsersFromStaticStore(store, removedTargets, viewer, true);
     saveStore(store);
 
     return {
       deletedCount,
-      users: [sanitizeUser(viewer, true)],
+      users: store.users
+        .map((u) =>
+          sanitizeUser(
+            u,
+            Boolean(
+              u.id === viewer.id &&
+                (u.email || '').trim().toLowerCase() === ADMIN_EMAIL,
+            ),
+          ),
+        )
+        .sort((a, b) =>
+          (b.lastLoginAt || b.createdAt).localeCompare(
+            a.lastLoginAt || a.createdAt,
+          ),
+        ),
+      shifts: sanitizeScheduleForViewer(store.schedule, viewer),
+      directory: store.directory,
+      certificateRecords: [...(store.certificateApprovals || [])],
+      leadGrants: (store.volunteerLeadGrants || [])
+        .map((g) => sanitizeLeadGrant(store, g))
+        .sort((a, b) =>
+          (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
+        ),
     };
   },
 
