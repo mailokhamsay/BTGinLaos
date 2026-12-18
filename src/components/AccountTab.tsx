@@ -210,8 +210,12 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
   // Admin / Lead reset code, Volunteer Leader grants & recorded users state
   const [adminNewResetCode, setAdminNewResetCode] = useState('');
-  const [recordedUsers, setRecordedUsers] = useState<VolunteerUser[]>([]);
-  const [showRecordedUsers, setShowRecordedUsers] = useState(false);
+  const [recordedUsers, setRecordedUsers] = useState<VolunteerUser[]>(() =>
+    currentUser ? [currentUser] : [],
+  );
+  const [showRecordedUsers, setShowRecordedUsers] = useState<boolean>(() =>
+    Boolean(currentUser && isLeadOrAdminRole(currentUser.preferredRole)),
+  );
   const [confirmDeleteAllUsersOpen, setConfirmDeleteAllUsersOpen] =
     useState(false);
   const [deletingAllUsers, setDeletingAllUsers] = useState(false);
@@ -315,6 +319,14 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       })
       .catch(() => undefined);
     if (currentUser) {
+      if (isLeadOrAdminRole(currentUser.preferredRole)) {
+        setShowRecordedUsers(true);
+      }
+      setRecordedUsers((prev) =>
+        prev.some((u) => u.id === currentUser.id)
+          ? prev.map((u) => (u.id === currentUser.id ? currentUser : u))
+          : [currentUser, ...prev],
+      );
       apiService
         .adminGetRegisteredUsers()
         .then((users) => {
@@ -322,11 +334,19 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           const hasSelf = users.some((u) => u.id === currentUser.id);
           setRecordedUsers(hasSelf ? users : [currentUser, ...users]);
         })
-        .catch(() => {
-          if (active) setRecordedUsers([currentUser]);
+        .catch((err) => {
+          console.error('[AccountTab] Failed to load registered users:', err);
+          if (active) {
+            setRecordedUsers((prev) =>
+              prev.some((u) => u.id === currentUser.id)
+                ? prev
+                : [currentUser, ...prev],
+            );
+          }
         });
     } else {
       setRecordedUsers([]);
+      setShowRecordedUsers(false);
     }
     if (currentUser?.preferredRole === 'Admin') {
       apiService

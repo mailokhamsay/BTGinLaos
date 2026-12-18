@@ -147,6 +147,7 @@ export function saveAppsScriptConfig(config: AppsScriptConfig): void {
 // In-memory auth session token (never stored in localStorage/sessionStorage for live backend mode)
 let memorySessionToken: string | null = null;
 let staticModeDetected = false;
+let backendVerifiedLive = false;
 
 export function isStaticHostMode(): boolean {
   return staticModeDetected;
@@ -203,27 +204,56 @@ async function tryBackendJson<T>(
       cache: 'no-store',
       ...init,
     });
-  } catch {
+  } catch (err) {
+    if (backendVerifiedLive) {
+      console.error(`[API] Network error calling ${url}:`, err);
+      throw new BackendApiError(
+        'Cannot reach the server right now. Please check your connection and try again.',
+      );
+    }
+    // Probe /api/health once before deciding whether this is a static host (e.g. GitHub Pages)
+    try {
+      const health = await fetch('/api/health', { cache: 'no-store' });
+      const healthCt = (health.headers.get('content-type') || '').toLowerCase();
+      if (health.ok && healthCt.includes('application/json')) {
+        backendVerifiedLive = true;
+        console.error(`[API] Transient request failure on ${url}:`, err);
+        throw new BackendApiError(fallbackError);
+      }
+    } catch (healthErr) {
+      if (healthErr instanceof BackendApiError) throw healthErr;
+    }
     staticModeDetected = true;
     return { kind: 'no_backend' };
   }
 
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   if (!contentType.includes('application/json')) {
-    // Static host (e.g. GitHub Pages) returns text/html 404/405 for /api/* routes
-    staticModeDetected = true;
-    return { kind: 'no_backend' };
+    // Only treat clean 404/405 HTML responses on an unverified host as a static host (GitHub Pages).
+    // Never latch static mode on 5xx proxy/restart errors!
+    if (!backendVerifiedLive && (res.status === 404 || res.status === 405)) {
+      staticModeDetected = true;
+      return { kind: 'no_backend' };
+    }
+    console.error(
+      `[API] Non-JSON response (${res.status} ${res.statusText}) from ${url}`,
+    );
+    throw new BackendApiError(
+      res.status >= 500
+        ? 'Server is temporarily restarting. Please try again in a moment.'
+        : fallbackError,
+    );
   }
+
+  backendVerifiedLive = true;
 
   let parsed: Record<string, unknown> = {};
   try {
     const rawText = await res.text();
     parsed = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
-  } catch {
-    if (!res.ok) {
-      staticModeDetected = true;
-      return { kind: 'no_backend' };
-    }
+  } catch (parseErr) {
+    console.error(`[API] Failed to parse JSON from ${url}:`, parseErr);
+    throw new BackendApiError(fallbackError);
   }
 
   if (!res.ok) {
@@ -556,13 +586,22 @@ export const apiService = {
     },
     appsScriptUrl?: string,
   ): Promise<{ token: string; user: VolunteerUser }> {
+    const sanitizedInput = {
+      ...input,
+      fullName: input.fullName.trim(),
+      nickname: input.nickname?.trim() || undefined,
+      phone: input.phone.trim(),
+      email: input.email?.trim() || undefined,
+      leadAccessCode: input.leadAccessCode?.trim() || undefined,
+    };
+
     const res = await tryBackendJson<{ token: string; user: VolunteerUser }>(
       '/api/auth/register',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify(input),
+        body: JSON.stringify(sanitizedInput),
       },
       'Registration failed',
     );
@@ -570,7 +609,14 @@ export const apiService = {
     const data =
       res.kind === 'ok'
         ? res.data
-        : await staticBackend.registerVolunteer(input);
+        : await staticBackend.registerVolunteer(sanitizedInput);
+
+    if (!data?.user?.id || !data?.token) {
+      console.error('[API] Registration response missing user or session token:', data);
+      throw new BackendApiError(
+        'Registration did not return a valid saved account. Please try again.',
+      );
+    }
 
     setMemorySessionToken(data.token);
     emitLocalRealtimeSync('users');
@@ -585,7 +631,9 @@ export const apiService = {
         email: data.user.email || '',
         languages: data.user.languages,
         preferredRole: data.user.preferredRole,
-      }).catch(() => undefined);
+      }).catch((err) => {
+        console.error('[AppsScript] Failed to mirror registered volunteer to Google Sheets:', err);
+      });
     }
 
     return data;

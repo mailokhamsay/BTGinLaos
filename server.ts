@@ -238,7 +238,7 @@ function broadcastRealtimeUpdate(reason = 'mutation'): void {
   }
 }
 
-function saveStoreToDisk(): void {
+function saveStoreToDisk(reason = 'mutation'): void {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const payload: PersistedStore = {
@@ -258,9 +258,10 @@ function saveStoreToDisk(): void {
     const tmpPath = `${DATA_FILE}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
     fs.renameSync(tmpPath, DATA_FILE);
-    broadcastRealtimeUpdate('mutation');
+    broadcastRealtimeUpdate(reason);
   } catch (err) {
-    console.error('Failed to persist store to disk:', err);
+    console.error('[Store] Failed to persist store to disk:', err);
+    throw err;
   }
 }
 
@@ -441,25 +442,44 @@ function parseCookieHeader(cookieHeader?: string): Record<string, string> {
   return result;
 }
 
+function isHttpsRequest(req: Request): boolean {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return Boolean(req.secure || forwardedProto === 'https');
+}
+
 function setSessionCookie(req: Request, res: Response, token: string): void {
-  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
-  res.cookie(SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    path: '/',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-    sameSite: isHttps ? 'none' : 'lax',
-    secure: isHttps,
-  });
+  const isHttps = isHttpsRequest(req);
+  const maxAgeSeconds = 7 * 24 * 60 * 60;
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSeconds}`,
+    'HttpOnly',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.append('Set-Cookie', parts.join('; '));
 }
 
 function clearSessionCookie(req: Request, res: Response): void {
-  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
-  res.clearCookie(SESSION_COOKIE_NAME, {
-    httpOnly: true,
-    path: '/',
-    sameSite: isHttps ? 'none' : 'lax',
-    secure: isHttps,
-  });
+  const isHttps = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+    'HttpOnly',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.append('Set-Cookie', parts.join('; '));
 }
 
 function hashSecret(secret: string): string {
@@ -1898,7 +1918,18 @@ async function createServer() {
         languages: user.languages,
       });
     }
-    saveStoreToDisk();
+    try {
+      saveStoreToDisk('users');
+    } catch (err) {
+      // Roll back in-memory maps if persistence failed
+      usersByPhone.delete(key);
+      usersById.delete(user.id);
+      console.error('[Auth] Failed to persist newly registered user:', err);
+      res.status(500).json({
+        error: 'Failed to save your registration. Please try again.',
+      });
+      return;
+    }
 
     const token = signToken({
       userId: user.id,
@@ -1942,7 +1973,7 @@ async function createServer() {
     }
 
     user.lastLoginAt = new Date().toISOString();
-    saveStoreToDisk();
+    saveStoreToDisk('users');
 
     const token = signToken({
       userId: user.id,
@@ -3822,7 +3853,7 @@ async function createServer() {
         usersByPhone.set(adminPhoneKey, mainAdmin);
       }
 
-      saveStoreToDisk();
+      saveStoreToDisk('users');
       res.json({
         deletedCount,
         users: [sanitizeUser(mainAdmin, req.authSession)],

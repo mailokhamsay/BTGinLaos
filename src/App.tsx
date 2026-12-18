@@ -410,6 +410,7 @@ export default function App() {
     apiService.getCurrentSession().then((user) => {
       if (active && user) {
         setCurrentUser(user);
+        setRealtimeSyncTick((t) => t + 1);
         void fetchSchedule({ silent: true });
       }
     });
@@ -1160,14 +1161,30 @@ export default function App() {
   const handleAuthSuccess = (user: VolunteerUser) => {
     const wasSignedOut = !currentUser;
     setCurrentUser(user);
+    setDirtySources((prev) => {
+      if (!prev['account-register']) return prev;
+      const next = { ...prev };
+      delete next['account-register'];
+      return next;
+    });
     setRealtimeSyncTick((t) => t + 1);
     void fetchSchedule({ silent: true });
+    void apiService
+      .getNotifications()
+      .then((res) => {
+        setNotifications(res.notifications);
+        setUnreadNotificationCount(res.unreadCount);
+      })
+      .catch(() => undefined);
     if (wasSignedOut) {
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
       const displayName = getDisplayName(user, user.fullName);
       showBriefFeedback(
         lang === 'lo'
-          ? `ຍິນດີຕ້ອນຮັບ, ${displayName}! ບັນຊີຂອງທ່ານພ້ອມໃຊ້ງານແລ້ວ.`
-          : `Welcome, ${displayName}! Your account is active and synced.`,
+          ? `ຍິນດີຕ້ອນຮັບ, ${displayName}! ບັນຊີຂອງທ່ານຖືກບັນທຶກ ແລະ ພ້ອມໃຊ້ງານແລ້ວ.`
+          : `Welcome, ${displayName}! Your account is saved and active.`,
       );
     } else {
       showBriefFeedback(

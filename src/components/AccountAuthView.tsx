@@ -294,6 +294,7 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
       onAuthSuccess(res.user);
       setPassword('');
     } catch (err) {
+      console.error('[Auth] Login failed:', err);
       setErrorMsg(
         err instanceof Error
           ? err.message
@@ -308,6 +309,37 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanFullName = fullName.trim();
+    const cleanNickname = nickname.trim();
+    const cleanPhone = phone.trim();
+    const phoneDigits = cleanPhone.replace(/\D/g, '');
+    const cleanEmail = email.trim();
+
+    if (cleanFullName.length < 2) {
+      setErrorMsg(
+        isLo
+          ? 'ກະລຸນາປ້ອນຊື່ ແລະ ນາມສະກຸນຢ່າງໜ້ອຍ 2 ຕົວອັກສອນ.'
+          : 'Please enter your full name (at least 2 characters).',
+      );
+      return;
+    }
+    if (phoneDigits.length < 7) {
+      setErrorMsg(
+        isLo
+          ? 'ກະລຸນາປ້ອນເບີໂທ / WhatsApp ທີ່ຖືກຕ້ອງ (ຢ່າງໜ້ອຍ 7 ຕົວເລກ).'
+          : 'Please enter a valid Lao phone / WhatsApp number (at least 7 digits).',
+      );
+      return;
+    }
+    if (password.length < 4) {
+      setErrorMsg(
+        isLo
+          ? 'ລະຫັດຜ່ານຕ້ອງມີຢ່າງໜ້ອຍ 4 ຕົວອັກສອນ.'
+          : 'Password must be at least 4 characters.',
+      );
+      return;
+    }
+
     setBusy(true);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -316,12 +348,15 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
       if (bypassDuplicateSig !== registerSignature) {
         const dupRes = await apiService
           .checkDuplicateVolunteer({
-            fullName: fullName.trim() || undefined,
-            nickname: nickname.trim() || undefined,
-            phone: phone.trim() || undefined,
-            email: email.trim() || undefined,
+            fullName: cleanFullName || undefined,
+            nickname: cleanNickname || undefined,
+            phone: cleanPhone || undefined,
+            email: cleanEmail || undefined,
           })
-          .catch(() => ({ hasMatches: false, matches: [] }));
+          .catch((dupErr) => {
+            console.warn('[Auth] Duplicate check skipped due to transient error:', dupErr);
+            return { hasMatches: false, matches: [] };
+          });
 
         if (dupRes.hasMatches && dupRes.matches.length > 0) {
           setDuplicateMatches(dupRes.matches);
@@ -337,31 +372,35 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
 
       const res = await apiService.registerVolunteer(
         {
-          fullName,
-          nickname: nickname.trim() || undefined,
-          phone,
+          fullName: cleanFullName,
+          nickname: cleanNickname || undefined,
+          phone: cleanPhone,
           password,
-          email: email || undefined,
+          email: cleanEmail || undefined,
           languages,
           preferredRole,
           participationMode,
           leadAccessCode:
             preferredRole === 'Volunteer Lead' || preferredRole === 'Admin'
-              ? leadAccessCode
+              ? leadAccessCode.trim()
               : undefined,
         },
         appsScriptUrl,
       );
-      onAuthSuccess(res.user);
+      setDuplicateMatches([]);
+      setMergeTarget(null);
       setPassword('');
       setLeadAccessCode('');
+      onDirtyChange?.('account-register', false);
+      onAuthSuccess(res.user);
     } catch (err) {
+      console.error('[Auth] Registration failed:', err);
       setErrorMsg(
         err instanceof Error
           ? err.message
           : isLo
-            ? 'ລົງທະບຽນບໍ່ສຳເລັດ.'
-            : 'Registration failed.',
+            ? 'ລົງທະບຽນບໍ່ສຳເລັດ. ກະລຸນາລອງໃໝ່ອີກຄັ້ງ.'
+            : 'Registration failed. Please try again.',
       );
     } finally {
       setBusy(false);
@@ -1512,6 +1551,15 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
                     </span>
                   )}
                 </div>
+              </div>
+            )}
+
+            {errorMsg && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800"
+              >
+                {errorMsg}
               </div>
             )}
 
