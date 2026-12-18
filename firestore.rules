@@ -86,6 +86,7 @@ service cloud.firestore {
         'roleLabelLo',
         'deskType',
         'isPrepWindow',
+        'freshLeaderResetV1',
         'createdAt',
         'updatedAt'
       ]) &&
@@ -116,6 +117,7 @@ service cloud.firestore {
       (!('roleLabelLo' in data) || (data.roleLabelLo is string && data.roleLabelLo.size() <= 120)) &&
       (!('deskType' in data) || (data.deskType is string && data.deskType.size() <= 64)) &&
       (!('isPrepWindow' in data) || data.isPrepWindow is bool) &&
+      (!('freshLeaderResetV1' in data) || data.freshLeaderResetV1 is bool) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -132,6 +134,7 @@ service cloud.firestore {
         'googleMapsUrl',
         'driveDocsUrl',
         'registrationBriefs',
+        'freshLeaderResetV1',
         'updatedBy',
         'updatedAt'
       ]) &&
@@ -145,6 +148,7 @@ service cloud.firestore {
       (!('googleMapsUrl' in data) || (data.googleMapsUrl is string && data.googleMapsUrl.size() <= 500)) &&
       (!('driveDocsUrl' in data) || (data.driveDocsUrl is string && data.driveDocsUrl.size() <= 500)) &&
       (!('registrationBriefs' in data) || (data.registrationBriefs is list && data.registrationBriefs.size() <= 20 && (data.registrationBriefs.size() == 0 || data.registrationBriefs[0] is map))) &&
+      (!('freshLeaderResetV1' in data) || data.freshLeaderResetV1 is bool) &&
       data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
       data.updatedAt is timestamp;
     }
@@ -335,7 +339,7 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(userId) && isAdmin();
+      allow delete: if isBootstrappedAdmin() && isValidId(userId);
     }
 
     // 5. Trusted Admin Registry

@@ -802,6 +802,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     shift,
                     currentUser?.fullName,
                     lang,
+                    directoryLeaders,
                   )}
                   target="_blank"
                   rel="noreferrer"
@@ -874,6 +875,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                       shift,
                       currentUser?.fullName,
                       lang,
+                      directoryLeaders,
                     )}
                     target="_blank"
                     rel="noreferrer"
@@ -1112,6 +1114,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   shift,
                   currentUser?.fullName,
                   lang,
+                  directoryLeaders,
                 )}
                 target="_blank"
                 rel="noreferrer"
@@ -1176,6 +1179,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                         shift,
                         currentUser?.fullName,
                         lang,
+                        directoryLeaders,
                       )}
                       target="_blank"
                       rel="noreferrer"
@@ -1554,6 +1558,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     feedback.action,
                     Boolean(feedback.pendingAdminApproval),
                     lang,
+                    directoryLeaders,
                   );
                 return (
                   <div className="flex flex-wrap items-center gap-2 pl-6">
@@ -2672,12 +2677,12 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             ? lang === 'lo'
               ? [
                   'ຮອບອາສານີ້ບໍ່ສາມາດຍົກເລີກດ້ວຍຕົນເອງໄດ້ພາຍໃນ 3 ວັນ ຫາ 1 ອາທິດ ກ່ອນວັນທີກຳນົດ.',
-                  `ຫາກມີເຫດຈຳເປັນມາບໍ່ໄດ້, ທ່ານຕ້ອງຂໍໃຫ້ອາສາສະໝັກທ່ານອື່ນມາປ່ຽນແທນ ແລະ ແຈ້ງຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳຮອບອາສາ (${pendingJoinShift.leaders.map((l) => resolveLeaderDisplayName(l, directoryLeaders)).join(', ') || 'Mailo'}).`,
+                  `ຫາກມີເຫດຈຳເປັນມາບໍ່ໄດ້, ທ່ານຕ້ອງຂໍໃຫ້ອາສາສະໝັກທ່ານອື່ນມາປ່ຽນແທນ ແລະ ແຈ້ງຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳຮອບອາສາ (${pendingJoinShift.leaders.map((l) => resolveLeaderDisplayName(l, directoryLeaders)).join(', ') || 'ຜູ້ດູແລລະບົບ'}).`,
                   'ເພາະຖ້າທ່ານບໍ່ມາໂດຍບໍ່ມີຄົນແທນ ຈະບໍ່ມີໃຜດຳເນີນກິດຈະກຳໃຫ້ເດັກນ້ອຍ.',
                 ]
               : [
                   'You cannot cancel this shift directly 3 days to 1 week before the scheduled date.',
-                  `If an urgent issue occurs, you must ask another volunteer to cover your shift and notify Admin or your Shift Lead (${pendingJoinShift.leaders.map((l) => resolveLeaderDisplayName(l, directoryLeaders)).join(', ') || 'Mailo'}).`,
+                  `If an urgent issue occurs, you must ask another volunteer to cover your shift and notify Admin or your Shift Lead (${pendingJoinShift.leaders.map((l) => resolveLeaderDisplayName(l, directoryLeaders)).join(', ') || 'Admin'}).`,
                   'If you do not show up without someone covering, no one will be there to run the activity for the children.',
                 ]
             : []

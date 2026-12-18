@@ -85,6 +85,8 @@ interface SessionPayload {
   userId: string;
   role: VolunteerRole;
   exp: number;
+  authProvider?: 'google' | 'password';
+  verifiedGoogleEmail?: string;
 }
 
 interface SupportDirectoryState {
@@ -122,6 +124,7 @@ interface PersistedStore {
   notifications?: ShiftNotification[];
   volunteerLeadGrants?: StoredVolunteerLeadGrant[];
   migratedLeadGrantsToDirectory?: boolean;
+  freshLeaderResetV1?: boolean;
   claimedLeadCodeHash: string | null;
   claimedResetCodeHash: string | null;
 }
@@ -142,6 +145,7 @@ const certificateApprovalsStore = new Map<string, CertificateVerificationRecord>
 let notificationsStore: ShiftNotification[] = [];
 let volunteerLeadGrantsStore: StoredVolunteerLeadGrant[] = [];
 let migratedLeadGrantsToDirectory = false;
+let freshLeaderResetV1 = false;
 
 const resetAttemptTracker = new Map<
   string,
@@ -247,6 +251,7 @@ function saveStoreToDisk(): void {
       notifications: notificationsStore,
       volunteerLeadGrants: volunteerLeadGrantsStore,
       migratedLeadGrantsToDirectory,
+      freshLeaderResetV1,
       claimedLeadCodeHash,
       claimedResetCodeHash,
     };
@@ -349,18 +354,62 @@ function loadStoreFromDisk(): void {
             Boolean(g && g.id && g.fullName && g.phone && g.codeHash),
         );
       }
-      const leadersBefore = JSON.stringify(directoryStore.leaders || []);
-      rebuildDirectoryLeadersFromGrants();
-      migratedLeadGrantsToDirectory = true;
-      if (JSON.stringify(directoryStore.leaders || []) !== leadersBefore) {
-        saveStoreToDisk();
-      }
+      freshLeaderResetV1 = Boolean(parsed.freshLeaderResetV1);
       if (typeof parsed.claimedLeadCodeHash === 'string' || parsed.claimedLeadCodeHash === null) {
         claimedLeadCodeHash = parsed.claimedLeadCodeHash ?? null;
       }
       if (typeof parsed.claimedResetCodeHash === 'string' || parsed.claimedResetCodeHash === null) {
         claimedResetCodeHash = parsed.claimedResetCodeHash ?? null;
       }
+
+      if (!freshLeaderResetV1) {
+        // Fresh Start: wipe all pre-existing Volunteer Leader accounts, grants,
+        // directory cards, shift leader assignments, and leader certificate records.
+        volunteerLeadGrantsStore = [];
+        directoryStore = {
+          ...directoryStore,
+          leaders: [],
+        };
+        claimedLeadCodeHash = null;
+        for (const [id, user] of Array.from(usersById.entries())) {
+          if (user.preferredRole === 'Volunteer Lead') {
+            usersById.delete(id);
+            const pKey = phoneLookupKey(user.phone || '');
+            if (pKey && usersByPhone.get(pKey)?.id === id) {
+              usersByPhone.delete(pKey);
+            }
+          }
+        }
+        scheduleStore = scheduleStore.map((s) => ({
+          ...s,
+          leaders: [],
+          participants: Array.isArray(s.participants)
+            ? s.participants.filter((p) => p.role !== 'Volunteer Lead')
+            : [],
+        }));
+        for (const [key, rec] of Array.from(certificateApprovalsStore.entries())) {
+          if (rec.certificateType === 'volunteer_leader') {
+            certificateApprovalsStore.delete(key);
+          }
+        }
+        notificationsStore = notificationsStore.filter(
+          (n) =>
+            n.volunteerRole !== 'Volunteer Lead' &&
+            n.actorRole !== 'Volunteer Lead',
+        );
+        freshLeaderResetV1 = true;
+        migratedLeadGrantsToDirectory = true;
+        saveStoreToDisk();
+      } else {
+        const leadersBefore = JSON.stringify(directoryStore.leaders || []);
+        rebuildDirectoryLeadersFromGrants();
+        migratedLeadGrantsToDirectory = true;
+        if (JSON.stringify(directoryStore.leaders || []) !== leadersBefore) {
+          saveStoreToDisk();
+        }
+      }
+    } else {
+      freshLeaderResetV1 = true;
     }
   } catch (err) {
     console.error('Failed to load store from disk:', err);
@@ -466,6 +515,7 @@ function verifyToken(token: string): SessionPayload | null {
 
 interface AuthedRequest extends Request {
   authUser?: StoredUser;
+  authSession?: SessionPayload;
 }
 
 function attachOptionalAuth(
@@ -489,10 +539,20 @@ function attachOptionalAuth(
       const user = usersById.get(payload.userId);
       if (user) {
         req.authUser = user;
+        req.authSession = payload;
       }
     }
   }
   next();
+}
+
+function isVerifiedMainAdminGoogleSession(req: AuthedRequest): boolean {
+  return Boolean(
+    req.authUser &&
+      req.authUser.preferredRole === 'Admin' &&
+      req.authSession?.authProvider === 'google' &&
+      req.authSession.verifiedGoogleEmail?.toLowerCase() === ADMIN_EMAIL,
+  );
 }
 
 function requireAuth(
@@ -543,9 +603,63 @@ function requireAdmin(
   next();
 }
 
-function sanitizeUser(user: StoredUser): VolunteerUser {
+function requireMainAdminGoogle(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  if (!isVerifiedMainAdminGoogleSession(req)) {
+    res.status(403).json({
+      error: `Only Main Admin signed in with Google (${ADMIN_EMAIL}) can delete all users.`,
+    });
+    return;
+  }
+  // CSRF check when authenticated via cookie without Bearer header
+  const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+  if (!hasBearer) {
+    const origin = String(req.headers.origin || '').trim();
+    const expectedHost = String(
+      req.headers['x-forwarded-host'] || req.headers.host || '',
+    )
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const hasCustomHeader = Boolean(req.headers['x-requested-with']);
+    let originMatches = false;
+    if (origin && expectedHost) {
+      try {
+        originMatches = new URL(origin).host.toLowerCase() === expectedHost;
+      } catch {
+        originMatches = false;
+      }
+    }
+    if (!originMatches && !hasCustomHeader) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+  }
+  next();
+}
+
+function sanitizeUser(
+  user: StoredUser,
+  authSession?: SessionPayload,
+): VolunteerUser {
   const { passwordHash: _ignored, ...safe } = user;
-  return safe;
+  const googleAuthVerified = Boolean(
+    authSession &&
+      authSession.userId === user.id &&
+      authSession.authProvider === 'google' &&
+      authSession.verifiedGoogleEmail?.toLowerCase() === ADMIN_EMAIL,
+  );
+  return {
+    ...safe,
+    ...(googleAuthVerified ? { googleAuthVerified: true } : {}),
+  };
 }
 
 function sanitizeScheduleForViewer(
@@ -732,7 +846,7 @@ function recordCustomNotification(params: {
       ? params.shiftLeaders.map((l) => normalizeLeaderName(l)).filter(Boolean)
       : params.shift?.leaders
         ? params.shift.leaders.map((l) => normalizeLeaderName(l)).filter(Boolean)
-        : ['Mailo'];
+        : [];
 
   const notif: ShiftNotification = {
     id: `notif-${crypto.randomUUID().slice(0, 10)}`,
@@ -743,7 +857,7 @@ function recordCustomNotification(params: {
     shiftActivities: params.shift?.activities
       ? [...params.shift.activities]
       : ['Certificate & Volunteer Record'],
-    shiftLeaders: resolvedLeaders.length > 0 ? resolvedLeaders : ['Mailo'],
+    shiftLeaders: resolvedLeaders,
     volunteerName: params.volunteerName,
     volunteerPhone: params.volunteerPhone || '—',
     volunteerRole: params.volunteerRole || 'Volunteer',
@@ -1143,6 +1257,7 @@ async function createServer() {
           languages: 'LA+EN',
           preferredRole: assignedRole,
           participationMode: 'onsite',
+          isMainAdmin: true,
           createdAt: nowIso,
           lastLoginAt: nowIso,
           passwordHash: '', // Google OAuth verified
@@ -1156,21 +1271,25 @@ async function createServer() {
         if (isAdminEmail && existing.preferredRole !== 'Admin') {
           existing.preferredRole = 'Admin';
         }
+        existing.isMainAdmin = true;
         existing.email = verifiedEmail;
         existing.lastLoginAt = new Date().toISOString();
       }
 
       saveStoreToDisk();
-      const token = signToken({
+      const sessionPayload: SessionPayload = {
         userId: existing.id,
         role: existing.preferredRole,
         exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
-      });
+        authProvider: 'google',
+        verifiedGoogleEmail: verifiedEmail,
+      };
+      const token = signToken(sessionPayload);
       setSessionCookie(req, res, token);
 
       res.json({
         token,
-        user: sanitizeUser(existing),
+        user: sanitizeUser(existing, sessionPayload),
       });
     } catch {
       res.status(500).json({ error: 'Failed to verify Google account.' });
@@ -2046,7 +2165,8 @@ async function createServer() {
 
   // Get current authenticated profile
   app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res: Response) => {
-    res.json({ user: sanitizeUser(req.authUser!) });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ user: sanitizeUser(req.authUser!, req.authSession) });
   });
 
   // Update profile
@@ -2205,7 +2325,10 @@ async function createServer() {
     }
 
     saveStoreToDisk();
-    res.json({ user: sanitizeUser(user), directory: directoryStore });
+    res.json({
+      user: sanitizeUser(user, req.authSession),
+      directory: directoryStore,
+    });
   });
 
   // Real-time Server-Sent Events stream for instant updates across browsers/devices
@@ -3385,7 +3508,10 @@ async function createServer() {
           category: 'online',
           activities: [task.startsWith('Online:') ? task : `Online: ${task}`],
           activitiesLo: `ອອນລາຍ: ${task}`,
-          leaders: [req.authUser?.fullName || 'Mailo'],
+          leaders:
+            req.authUser?.preferredRole === 'Volunteer Lead' && req.authUser.fullName
+              ? [req.authUser.fullName]
+              : [],
           minVolunteers: 1,
           maxVolunteers: 10,
           participants: [newParticipant],
@@ -3660,13 +3786,47 @@ async function createServer() {
           }
           return u.id === viewer.id;
         })
-        .map(sanitizeUser)
+        .map((u) => sanitizeUser(u, req.authSession))
         .sort((a, b) =>
           (b.lastLoginAt || b.createdAt).localeCompare(
             a.lastLoginAt || a.createdAt,
           ),
         );
+      res.setHeader('Cache-Control', 'no-store');
       res.json({ users });
+    },
+  );
+
+  // Delete all registered user accounts (Main Admin Google Sign-In mailokhamsay@gmail.com ONLY)
+  // Keeps the active Main Admin account so the Main Admin stays signed in.
+  app.delete(
+    '/api/admin/registered-users',
+    requireMainAdminGoogle,
+    (req: AuthedRequest, res: Response) => {
+      const mainAdmin = req.authUser!;
+      let deletedCount = 0;
+
+      for (const [id, user] of Array.from(usersById.entries())) {
+        if (id === mainAdmin.id) continue;
+        usersById.delete(id);
+        const pKey = phoneLookupKey(user.phone || '');
+        if (pKey && usersByPhone.get(pKey)?.id === id) {
+          usersByPhone.delete(pKey);
+        }
+        deletedCount += 1;
+      }
+
+      // Ensure Main Admin's phone lookup stays registered
+      const adminPhoneKey = phoneLookupKey(mainAdmin.phone || '');
+      if (adminPhoneKey.length >= 7) {
+        usersByPhone.set(adminPhoneKey, mainAdmin);
+      }
+
+      saveStoreToDisk();
+      res.json({
+        deletedCount,
+        users: [sanitizeUser(mainAdmin, req.authSession)],
+      });
     },
   );
 

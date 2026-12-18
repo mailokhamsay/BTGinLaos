@@ -206,14 +206,23 @@ basicGoogleProvider.setCustomParameters({
   login_hint: MAIN_ADMIN_EMAIL,
 });
 
+let lastFirebaseGoogleAccessToken: string | null = null;
+
+export function getLastFirebaseGoogleAccessToken(): string | null {
+  return lastFirebaseGoogleAccessToken;
+}
+
 export async function firebaseGoogleSignIn(): Promise<User> {
   if (!auth) {
     throw new Error('Firebase Auth is not configured on this host.');
   }
   const result = await signInWithPopup(auth, basicGoogleProvider);
   if (!result.user.emailVerified || !isMainAdminEmail(result.user.email)) {
+    lastFirebaseGoogleAccessToken = null;
     await signOut(auth).catch(() => undefined);
     throw createAdminOnlyAuthError();
   }
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  lastFirebaseGoogleAccessToken = credential?.accessToken || null;
   return result.user;
 }

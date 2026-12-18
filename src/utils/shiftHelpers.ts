@@ -243,7 +243,7 @@ export function resolveLeaderDisplayName(
   leadersList?: Array<{ name: string; nickname?: string }>,
 ): string {
   const clean = leaderName.trim();
-  if (!clean) return 'Mailo';
+  if (!clean) return 'Admin';
   if (!leadersList || leadersList.length === 0) return clean;
   const cleanLower = clean.toLowerCase();
   const cleanFirst = cleanLower.split(/\s+/)[0] || '';
@@ -1294,21 +1294,26 @@ export function buildEmergencyLeadWhatsAppLink(
   shift: ShiftSlot,
   volunteerName?: string,
   lang: UILanguage = 'en',
+  directoryLeaders?: Array<{ name: string; nickname?: string; phone: string; roleTitleEn: string; roleTitleLo: string; languages: 'LA' | 'EN' | 'LA+EN' }>,
 ): string {
-  const primaryLead = shift.leaders[0] || 'Mailo';
-  const leadPhone = getLeaderPhone(primaryLead);
+  const primaryLead = shift.leaders[0]?.trim() || '';
+  const leadPhone =
+    (primaryLead ? getLeaderPhone(primaryLead, directoryLeaders) : '') ||
+    '02098007890';
+  const contactName =
+    primaryLead || (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin');
   const waNum = formatWhatsAppNumber(leadPhone);
   const activitiesText = getShiftActivitiesText(shift, lang);
   const formattedDate = formatDateWithYear(shift.date, lang);
   const msgText =
     lang === 'lo'
       ? `[Bridge the Gap ມະໂຫສົດ · ແຈ້ງຫາຄົນປ່ຽນຮອບດ່ວນ]\n` +
-        `ສະບາຍດີ ${primaryLead}, ${volunteerName || 'ອາສາສະໝັກ'} ມີເຫດຈຳເປັນດ່ວນ ບໍ່ສາມາດມາຮ່ວມຮອບທີ່ປິດຮັບການປ່ຽນແປງ (<72 ຊົ່ວໂມງ) ໄດ້:\n` +
+        `ສະບາຍດີ ${contactName}, ${volunteerName || 'ອາສາສະໝັກ'} ມີເຫດຈຳເປັນດ່ວນ ບໍ່ສາມາດມາຮ່ວມຮອບທີ່ປິດຮັບການປ່ຽນແປງ (<72 ຊົ່ວໂມງ) ໄດ້:\n` +
         `ວັນທີ: ${formattedDate} (${shift.timeRange})\n` +
         `ກິດຈະກຳ: ${activitiesText}\n` +
         `ພວກເຮົາກຳລັງແຈ້ງໃນກຸ່ມ WhatsApp ເພື່ອຫາອາສາທ່ານອື່ນມາແທນທັນທີ.`
       : `[BtG Mahosot Urgent Replacement]\n` +
-        `Hi ${primaryLead}, ${volunteerName || 'a volunteer'} has an emergency and cannot attend the locked shift (<72h):\n` +
+        `Hi ${contactName}, ${volunteerName || 'a volunteer'} has an emergency and cannot attend the locked shift (<72h):\n` +
         `Date: ${formattedDate} (${shift.timeRange})\n` +
         `Activity: ${activitiesText}\n` +
         `We are also posting in the main WhatsApp group to find a replacement immediately.`;
@@ -1357,6 +1362,7 @@ export function buildShiftLeadAndAdminWhatsAppLinks(
   action: 'joined' | 'canceled',
   pendingAdminApproval = false,
   lang: UILanguage = 'en',
+  directoryLeaders?: Array<{ name: string; nickname?: string; phone: string; roleTitleEn: string; roleTitleLo: string; languages: 'LA' | 'EN' | 'LA+EN' }>,
 ): {
   adminLink: { name: string; phone: string; url: string };
   leadLinks: Array<{ name: string; phone: string; url: string }>;
@@ -1379,7 +1385,7 @@ export function buildShiftLeadAndAdminWhatsAppLinks(
         `ອາສາສະໝັກ: ${volunteerName}\n` +
         `ວັນທີ: ${formattedShiftDate} (${shift.timeRange})\n` +
         `ກິດຈະກຳ: ${activitiesText}\n` +
-        `ຜູ້ນຳຮອບອາສາ: ${shift.leaders.join(', ') || 'Mailo'}`
+        `ຜູ້ນຳຮອບອາສາ: ${shift.leaders.join(', ') || 'ຜູ້ດູແລລະບົບ'}`
       : `[BtG Mahosot Shift Alert]\n` +
         `Status: ${
           action === 'joined'
@@ -1398,7 +1404,7 @@ export function buildShiftLeadAndAdminWhatsAppLinks(
   const adminPhone = '02098007890';
   const adminWa = formatWhatsAppNumber(adminPhone);
   const adminLink = {
-    name: 'Mailo',
+    name: lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin',
     phone: adminPhone,
     url: `https://wa.me/${adminWa}?text=${encodedMsg}`,
   };
@@ -1407,9 +1413,9 @@ export function buildShiftLeadAndAdminWhatsAppLinks(
   const leadLinks: Array<{ name: string; phone: string; url: string }> = [];
 
   for (const lead of shift.leaders) {
-    const phone = getLeaderPhone(lead);
+    const phone = getLeaderPhone(lead, directoryLeaders);
     const digits = phone.replace(/\D/g, '');
-    if (seenPhones.has(digits)) continue;
+    if (!digits || seenPhones.has(digits)) continue;
     seenPhones.add(digits);
     leadLinks.push({
       name: lead,

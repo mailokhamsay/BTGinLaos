@@ -19,8 +19,9 @@ import {
 } from '../types/volunteer.ts';
 import { type GuidelineSection, type TaskBrief } from '../data/guidelinesData.ts';
 import { staticBackend } from './staticBackend.ts';
-import { auth } from '../firebase.ts';
+import { auth, getLastFirebaseGoogleAccessToken } from '../firebase.ts';
 import {
+  deleteAllCloudUsers,
   deleteCloudShift,
   deleteCloudShiftsBatch,
   fetchLiveCloudSnapshot,
@@ -318,14 +319,16 @@ export const apiService = {
   async exchangeGoogleSession(
     googleAccessToken?: string,
   ): Promise<{ token: string; user: VolunteerUser }> {
-    if (googleAccessToken) {
+    const resolvedAccessToken =
+      googleAccessToken || getLastFirebaseGoogleAccessToken() || undefined;
+    if (resolvedAccessToken) {
       const res = await tryBackendJson<{ token: string; user: VolunteerUser }>(
         '/api/auth/google-session',
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
-          body: JSON.stringify({ googleAccessToken }),
+          body: JSON.stringify({ googleAccessToken: resolvedAccessToken }),
         },
         'Google session exchange failed',
       );
@@ -1534,6 +1537,38 @@ export const apiService = {
     );
     if (res.kind === 'ok') return res.data.users || [];
     return staticBackend.adminGetRegisteredUsers(memorySessionToken);
+  },
+
+  async adminDeleteAllUsers(): Promise<{
+    deletedCount: number;
+    users: VolunteerUser[];
+  }> {
+    const res = await tryBackendJson<{
+      deletedCount: number;
+      users: VolunteerUser[];
+    }>(
+      '/api/admin/registered-users',
+      {
+        method: 'DELETE',
+        headers: {
+          ...authHeaders(),
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+      },
+      'Only Main Admin signed in with Google (mailokhamsay@gmail.com) can delete all users.',
+    );
+    const result =
+      res.kind === 'ok'
+        ? {
+            deletedCount: Number(res.data.deletedCount) || 0,
+            users: res.data.users || [],
+          }
+        : staticBackend.adminDeleteAllUsers(memorySessionToken);
+
+    emitLocalRealtimeSync('users');
+    void deleteAllCloudUsers().catch(() => undefined);
+    return result;
   },
 
   async adminGetLeadGrants(): Promise<VolunteerLeadGrant[]> {

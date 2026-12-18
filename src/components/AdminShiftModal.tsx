@@ -839,7 +839,11 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                   type="text"
                   value={leadersText}
                   onChange={(e) => setLeadersText(e.target.value)}
-                  placeholder="Mailo, Lina"
+                  placeholder={
+                    lang === 'lo'
+                      ? 'ຊື່ຜູ້ນຳອາສາ (ຂັ້ນດ້ວຍຈຸດ)'
+                      : 'Leader name(s), comma-separated'
+                  }
                   className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
               </div>

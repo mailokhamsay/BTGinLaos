@@ -117,7 +117,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
         if (clean) leadSet.add(clean);
       }
     }
-    const leadNames = leadSet.size > 0 ? Array.from(leadSet) : ['Mailo'];
+    const leadNames = Array.from(leadSet);
 
     return {
       targetShiftDate,
@@ -134,49 +134,26 @@ export const SupportTab: React.FC<SupportTabProps> = ({
   const activeLeadName =
     selectedLeadName && todaysLeads.includes(selectedLeadName)
       ? selectedLeadName
-      : todaysLeads[0];
+      : todaysLeads[0] || '';
 
   const resolveDirectoryLeaderName = (leadName: string): string =>
     resolveLeaderDisplayName(leadName, leaders);
 
   const resolveLeaderPhone = (name: string): string => {
-    const clean = name.trim().toLowerCase();
-    const cleanFirst = clean.split(/\s+/)[0] || '';
-    const matched =
-      leaders.find(
-        (l) =>
-          l.name.trim().toLowerCase() === clean ||
-          (l.nickname?.trim().toLowerCase() || '') === clean,
-      ) ||
-      leaders.find((l) => {
-        const lLower = l.name.trim().toLowerCase();
-        const lFirst = lLower.split(/\s+/)[0] || '';
-        return (
-          (cleanFirst.length >= 2 && lFirst === cleanFirst) ||
-          lLower === cleanFirst
-        );
-      });
-    return matched?.phone || getLeaderPhone(name);
+    if (!name.trim()) return '';
+    return getLeaderPhone(name, leaders);
   };
   const activeLeadPhone = resolveLeaderPhone(activeLeadName);
 
-  const mailoContact = useMemo(
-    () =>
-      leaders.find((l) => {
-        const lower = l.name.trim().toLowerCase();
-        return (
-          lower === 'mailo' ||
-          lower.startsWith('mailo ') ||
-          l.roleTitleEn.toLowerCase().includes('coordinator')
-        );
-      }) || {
-        name: 'Mailo',
-        roleTitleEn: 'Volunteer Coordinator',
-        roleTitleLo: 'ຜູ້ປະສານງານອາສາສະໝັກ',
-        phone: '02098007890',
-        languages: 'LA+EN' as SpokenLanguages,
-      },
-    [leaders],
+  const adminCoordinatorContact = useMemo(
+    () => ({
+      name: lang === 'lo' ? 'ຜູ້ດູແລລະບົບ BTG' : 'BTG Main Admin',
+      roleTitleEn: 'Volunteer Coordinator & Main Admin',
+      roleTitleLo: 'ຜູ້ປະສານງານອາສາສະໝັກ ແລະ ຜູ້ດູແລລະບົບຫຼັກ',
+      phone: '02098007890',
+      languages: 'LA+EN' as SpokenLanguages,
+    }),
+    [lang],
   );
 
   const openEditor = () => {
@@ -585,58 +562,68 @@ export const SupportTab: React.FC<SupportTabProps> = ({
               )}
 
               {/* Direct Contact Picker + Active Lead Phone */}
-              <div className="space-y-2">
-                {todaysLeads.length > 1 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {todaysLeads.map((leadName) => {
-                      const selected = leadName === activeLeadName;
-                      return (
-                        <button
-                          key={leadName}
-                          type="button"
-                          onClick={() => setSelectedLeadName(leadName)}
-                          className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
-                            selected
-                              ? 'border-[#FB5A0A] bg-[#FB5A0A] text-white'
-                              : 'border-neutral-200 bg-[#FCFCFA] text-[#111111] hover:border-[#FB5A0A]/50'
-                          }`}
-                        >
-                          {resolveDirectoryLeaderName(leadName)}
-                        </button>
-                      );
-                    })}
+              {todaysLeads.length > 0 && activeLeadName ? (
+                <div className="space-y-2">
+                  {todaysLeads.length > 1 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {todaysLeads.map((leadName) => {
+                        const selected = leadName === activeLeadName;
+                        return (
+                          <button
+                            key={leadName}
+                            type="button"
+                            onClick={() => setSelectedLeadName(leadName)}
+                            className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                              selected
+                                ? 'border-[#FB5A0A] bg-[#FB5A0A] text-white'
+                                : 'border-neutral-200 bg-[#FCFCFA] text-[#111111] hover:border-[#FB5A0A]/50'
+                            }`}
+                          >
+                            {resolveDirectoryLeaderName(leadName)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-[#FCFCFA] border border-neutral-200 px-3 py-2">
+                    <span className="text-xs font-semibold text-neutral-700 truncate">
+                      {resolveDirectoryLeaderName(activeLeadName)}
+                    </span>
+                    <span className="font-mono-tabular text-sm font-bold text-[#111111] shrink-0">
+                      {activeLeadPhone || '—'}
+                    </span>
                   </div>
-                )}
-
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-[#FCFCFA] border border-neutral-200 px-3 py-2">
-                  <span className="text-xs font-semibold text-neutral-700 truncate">
-                    {resolveDirectoryLeaderName(activeLeadName)}
-                  </span>
-                  <span className="font-mono-tabular text-sm font-bold text-[#111111] shrink-0">
-                    {activeLeadPhone}
-                  </span>
                 </div>
-              </div>
+              ) : (
+                <div className="rounded-lg border border-dashed border-neutral-200 bg-[#FCFCFA] px-3 py-2.5 text-xs text-neutral-600">
+                  {lang === 'lo'
+                    ? 'ຍັງບໍ່ມີຜູ້ນຳອາສາສະໝັກມອບໝາຍໃນຮອບນີ້ເທື່ອ. ກະລຸນາຕິດຕໍ່ຜູ້ດູແລລະບົບຫາກຕ້ອງການຄວາມຊ່ວຍເຫຼືອ.'
+                    : 'No Volunteer Leader assigned to these shifts yet. Please contact the Admin if you need assistance.'}
+                </div>
+              )}
             </div>
 
-            <div className="flex items-center gap-2 pt-1">
-              <a
-                href={`tel:${activeLeadPhone.replace(/\s+/g, '')}`}
-                className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA]"
-              >
-                <Phone className="h-3.5 w-3.5" />
-                {copy.support.callNow}
-              </a>
-              <a
-                href={`https://wa.me/${formatWhatsAppNumber(activeLeadPhone)}`}
-                target="_blank"
-                rel="noreferrer"
-                className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#FB5A0A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
-              >
-                <MessageCircle className="h-3.5 w-3.5" />
-                {copy.support.whatsappChat}
-              </a>
-            </div>
+            {activeLeadPhone ? (
+              <div className="flex items-center gap-2 pt-1">
+                <a
+                  href={`tel:${activeLeadPhone.replace(/\s+/g, '')}`}
+                  className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA]"
+                >
+                  <Phone className="h-3.5 w-3.5" />
+                  {copy.support.callNow}
+                </a>
+                <a
+                  href={`https://wa.me/${formatWhatsAppNumber(activeLeadPhone)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#FB5A0A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  {copy.support.whatsappChat}
+                </a>
+              </div>
+            ) : null}
           </div>
 
           {/* Hospital Contact */}
@@ -672,26 +659,28 @@ export const SupportTab: React.FC<SupportTabProps> = ({
                   : 'Volunteer Coordinator & Admin'}
               </p>
               <h3 className="mt-1 text-lg font-bold text-[#111111]">
-                {mailoContact.nickname?.trim() || mailoContact.name}
+                {adminCoordinatorContact.name}
               </h3>
               <p className="text-xs text-neutral-700">
-                {lang === 'lo' ? mailoContact.roleTitleLo : mailoContact.roleTitleEn} (
-                {getSpokenLangLabel(mailoContact.languages, lang)})
+                {lang === 'lo'
+                  ? adminCoordinatorContact.roleTitleLo
+                  : adminCoordinatorContact.roleTitleEn}{' '}
+                ({getSpokenLangLabel(adminCoordinatorContact.languages, lang)})
               </p>
               <p className="mt-2 font-mono-tabular text-base font-bold text-[#111111]">
-                {mailoContact.phone}
+                {adminCoordinatorContact.phone}
               </p>
             </div>
             <div className="flex items-center gap-2">
               <a
-                href={`tel:${mailoContact.phone.replace(/\s+/g, '')}`}
+                href={`tel:${adminCoordinatorContact.phone.replace(/\s+/g, '')}`}
                 className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA]"
               >
                 <Phone className="h-3.5 w-3.5" />
                 {copy.support.callNow}
               </a>
               <a
-                href={`https://wa.me/${formatWhatsAppNumber(mailoContact.phone)}`}
+                href={`https://wa.me/${formatWhatsAppNumber(adminCoordinatorContact.phone)}`}
                 target="_blank"
                 rel="noreferrer"
                 className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#FB5A0A] px-3 py-2 text-xs font-semibold text-white hover:bg-[#E04D05]"

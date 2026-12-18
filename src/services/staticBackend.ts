@@ -91,6 +91,7 @@ interface StaticStoreState {
   notifications: ShiftNotification[];
   volunteerLeadGrants?: StoredStaticLeadGrant[];
   migratedLeadGrantsToDirectory?: boolean;
+  freshLeaderResetV1?: boolean;
   claimedLeadCodeHash: string | null;
   claimedResetCodeHash: string | null;
   adminMismatchAttempts?: Record<string, number>;
@@ -271,6 +272,8 @@ function createInitialState(): StaticStoreState {
     certificateApprovals: [],
     notifications: [],
     volunteerLeadGrants: [],
+    migratedLeadGrantsToDirectory: true,
+    freshLeaderResetV1: true,
     claimedLeadCodeHash: null,
     claimedResetCodeHash: null,
     adminMismatchAttempts: {},
@@ -346,6 +349,7 @@ function loadStore(): StaticStoreState {
           )
         : [],
       migratedLeadGrantsToDirectory: Boolean(parsed.migratedLeadGrantsToDirectory),
+      freshLeaderResetV1: Boolean(parsed.freshLeaderResetV1),
       claimedLeadCodeHash:
         typeof parsed.claimedLeadCodeHash === 'string'
           ? parsed.claimedLeadCodeHash
@@ -361,11 +365,61 @@ function loadStore(): StaticStoreState {
           : {},
     };
 
-    const syncedBefore = JSON.stringify(loadedStore.directory.leaders || []);
-    rebuildDirectoryLeadersFromGrants(loadedStore);
-    loadedStore.migratedLeadGrantsToDirectory = true;
-    if (JSON.stringify(loadedStore.directory.leaders || []) !== syncedBefore) {
+    if (!loadedStore.freshLeaderResetV1) {
+      // Fresh Start: wipe all pre-existing Volunteer Leader accounts, saved leader sessions,
+      // grants, directory cards, shift leader assignments, and leader certificate records.
+      const removedLeadIds = new Set(
+        loadedStore.users
+          .filter((u) => u.preferredRole === 'Volunteer Lead')
+          .map((u) => u.id),
+      );
+      loadedStore.users = loadedStore.users.filter(
+        (u) => u.preferredRole !== 'Volunteer Lead',
+      );
+      loadedStore.volunteerLeadGrants = [];
+      loadedStore.directory = {
+        ...loadedStore.directory,
+        leaders: [],
+      };
+      loadedStore.claimedLeadCodeHash = null;
+      loadedStore.schedule = loadedStore.schedule.map((s) => ({
+        ...s,
+        leaders: [],
+        participants: Array.isArray(s.participants)
+          ? s.participants.filter((p) => p.role !== 'Volunteer Lead')
+          : [],
+      }));
+      loadedStore.certificateApprovals = loadedStore.certificateApprovals.filter(
+        (rec) => rec.certificateType !== 'volunteer_leader',
+      );
+      loadedStore.notifications = loadedStore.notifications.filter(
+        (n) =>
+          n.volunteerRole !== 'Volunteer Lead' &&
+          n.actorRole !== 'Volunteer Lead',
+      );
+      if (removedLeadIds.size > 0) {
+        try {
+          const savedToken = window.localStorage.getItem(STATIC_SESSION_KEY) || '';
+          if (savedToken.startsWith('static:')) {
+            const rawSession = savedToken.slice('static:'.length).split(':')[0];
+            if (removedLeadIds.has(rawSession)) {
+              window.localStorage.removeItem(STATIC_SESSION_KEY);
+            }
+          }
+        } catch {
+          // ignore storage errors
+        }
+      }
+      loadedStore.freshLeaderResetV1 = true;
+      loadedStore.migratedLeadGrantsToDirectory = true;
       saveStore(loadedStore);
+    } else {
+      const syncedBefore = JSON.stringify(loadedStore.directory.leaders || []);
+      rebuildDirectoryLeadersFromGrants(loadedStore);
+      loadedStore.migratedLeadGrantsToDirectory = true;
+      if (JSON.stringify(loadedStore.directory.leaders || []) !== syncedBefore) {
+        saveStore(loadedStore);
+      }
     }
 
     return loadedStore;
@@ -382,18 +436,34 @@ function saveStore(store: StaticStoreState): void {
   }
 }
 
-function getStoredSessionUserId(tokenOverride?: string | null): string | null {
+function getStoredSessionMeta(
+  tokenOverride?: string | null,
+): { userId: string; isGoogleMainAdminSession: boolean } | null {
   try {
     const token =
       tokenOverride || window.localStorage.getItem(STATIC_SESSION_KEY) || '';
-    if (!token.startsWith('static:')) return null;
-    return token.slice('static:'.length) || null;
+    if (token.startsWith('static-google:')) {
+      const userId = token.slice('static-google:'.length);
+      return userId ? { userId, isGoogleMainAdminSession: true } : null;
+    }
+    if (token.startsWith('static:')) {
+      const userId = token.slice('static:'.length);
+      return userId ? { userId, isGoogleMainAdminSession: false } : null;
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-function saveStaticSessionToken(userId: string | null): string | null {
+function getStoredSessionUserId(tokenOverride?: string | null): string | null {
+  return getStoredSessionMeta(tokenOverride)?.userId || null;
+}
+
+function saveStaticSessionToken(
+  userId: string | null,
+  isGoogleMainAdminSession = false,
+): string | null {
   if (!userId) {
     try {
       window.localStorage.removeItem(STATIC_SESSION_KEY);
@@ -402,7 +472,9 @@ function saveStaticSessionToken(userId: string | null): string | null {
     }
     return null;
   }
-  const token = `static:${userId}`;
+  const token = isGoogleMainAdminSession
+    ? `static-google:${userId}`
+    : `static:${userId}`;
   try {
     window.localStorage.setItem(STATIC_SESSION_KEY, token);
   } catch {
@@ -411,9 +483,15 @@ function saveStaticSessionToken(userId: string | null): string | null {
   return token;
 }
 
-function sanitizeUser(user: StoredStaticUser): VolunteerUser {
+function sanitizeUser(
+  user: StoredStaticUser,
+  googleAuthVerified = false,
+): VolunteerUser {
   const { passwordHash: _ignored, ...safe } = user;
-  return safe;
+  return {
+    ...safe,
+    ...(googleAuthVerified ? { googleAuthVerified: true } : {}),
+  };
 }
 
 function normalizeSpokenLanguages(raw: unknown): SpokenLanguages {
@@ -739,7 +817,7 @@ function recordCustomNotification(
       ? params.shiftLeaders.map((l) => normalizeLeaderName(l)).filter(Boolean)
       : params.shift?.leaders
         ? params.shift.leaders.map((l) => normalizeLeaderName(l)).filter(Boolean)
-        : ['Mailo'];
+        : [];
 
   const notif: ShiftNotification = {
     id: makeId('notif-'),
@@ -750,7 +828,7 @@ function recordCustomNotification(
     shiftActivities: params.shift?.activities
       ? [...params.shift.activities]
       : ['Certificate & Volunteer Record'],
-    shiftLeaders: resolvedLeaders.length > 0 ? resolvedLeaders : ['Mailo'],
+    shiftLeaders: resolvedLeaders,
     volunteerName: params.volunteerName,
     volunteerPhone: params.volunteerPhone || '—',
     volunteerRole: params.volunteerRole || 'Volunteer',
@@ -938,9 +1016,8 @@ export const staticBackend = {
     }
 
     saveStore(store);
-    const token = `static:${existing.id}`;
-    saveStaticSessionToken(token);
-    return { token, user: sanitizeUser(existing) };
+    const token = saveStaticSessionToken(existing.id, true) || `static-google:${existing.id}`;
+    return { token, user: sanitizeUser(existing, true) };
   },
 
   getLeadStatus() {
@@ -953,8 +1030,15 @@ export const staticBackend = {
 
   getCurrentSession(tokenOverride?: string | null): VolunteerUser | null {
     const store = loadStore();
-    const user = getCurrentUserFromStore(store, tokenOverride);
-    return user ? sanitizeUser(user) : null;
+    const meta = getStoredSessionMeta(tokenOverride);
+    if (!meta) return null;
+    const user = store.users.find((u) => u.id === meta.userId) || null;
+    if (!user) return null;
+    const googleVerified =
+      meta.isGoogleMainAdminSession &&
+      user.preferredRole === 'Admin' &&
+      (user.email || '').trim().toLowerCase() === ADMIN_EMAIL;
+    return sanitizeUser(user, googleVerified);
   },
 
   logoutSession(): void {
@@ -3371,7 +3455,10 @@ export const staticBackend = {
         category: 'online',
         activities: [task.startsWith('Online:') ? task : `Online: ${task}`],
         activitiesLo: `ອອນລາຍ: ${task}`,
-        leaders: [user.fullName || 'Mailo'],
+        leaders:
+          user.preferredRole === 'Volunteer Lead' && user.fullName
+            ? [user.fullName]
+            : [],
         minVolunteers: 1,
         maxVolunteers: 10,
         participants: [newParticipant],
@@ -3980,6 +4067,7 @@ export const staticBackend = {
   adminGetRegisteredUsers(tokenOverride?: string | null): VolunteerUser[] {
     const store = loadStore();
     const viewer = requireAuthUser(store, tokenOverride);
+    const meta = getStoredSessionMeta(tokenOverride);
     return store.users
       .filter((u) => {
         if (viewer.preferredRole === 'Admin') return true;
@@ -3988,10 +4076,48 @@ export const staticBackend = {
         }
         return u.id === viewer.id;
       })
-      .map(sanitizeUser)
+      .map((u) =>
+        sanitizeUser(
+          u,
+          Boolean(
+            meta?.isGoogleMainAdminSession &&
+              u.id === viewer.id &&
+              (u.email || '').trim().toLowerCase() === ADMIN_EMAIL,
+          ),
+        ),
+      )
       .sort((a, b) =>
         (b.lastLoginAt || b.createdAt).localeCompare(a.lastLoginAt || a.createdAt),
       );
+  },
+
+  adminDeleteAllUsers(tokenOverride?: string | null): {
+    deletedCount: number;
+    users: VolunteerUser[];
+  } {
+    const store = loadStore();
+    const viewer = requireAuthUser(store, tokenOverride);
+    const meta = getStoredSessionMeta(tokenOverride);
+    const isVerifiedMainAdminGoogle =
+      Boolean(meta?.isGoogleMainAdminSession) &&
+      viewer.preferredRole === 'Admin' &&
+      (viewer.email || '').trim().toLowerCase() === ADMIN_EMAIL;
+
+    if (!isVerifiedMainAdminGoogle) {
+      throw new StaticApiError(
+        `Only Main Admin signed in with Google (${ADMIN_EMAIL}) can delete all users.`,
+      );
+    }
+
+    const beforeCount = store.users.length;
+    store.users = store.users.filter((u) => u.id === viewer.id);
+    const deletedCount = Math.max(0, beforeCount - store.users.length);
+    saveStore(store);
+
+    return {
+      deletedCount,
+      users: [sanitizeUser(viewer, true)],
+    };
   },
 
   adminGetLeadGrants(tokenOverride?: string | null): VolunteerLeadGrant[] {

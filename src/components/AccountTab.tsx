@@ -42,6 +42,7 @@ import {
   apiService,
   type SupportDirectoryState,
 } from '../services/apiService.ts';
+import { isMainAdminEmail, MAIN_ADMIN_EMAIL } from '../firebase.ts';
 import { UI_COPY } from '../data/translations.ts';
 import {
   aggregateVolunteerCertificates,
@@ -211,6 +212,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [adminNewResetCode, setAdminNewResetCode] = useState('');
   const [recordedUsers, setRecordedUsers] = useState<VolunteerUser[]>([]);
   const [showRecordedUsers, setShowRecordedUsers] = useState(false);
+  const [confirmDeleteAllUsersOpen, setConfirmDeleteAllUsersOpen] =
+    useState(false);
+  const [deletingAllUsers, setDeletingAllUsers] = useState(false);
   const [leadGrants, setLeadGrants] = useState<VolunteerLeadGrant[]>([]);
   const [editingGrantId, setEditingGrantId] = useState<string | null>(null);
   const [leadGrantName, setLeadGrantName] = useState('');
@@ -1793,6 +1797,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   // Logged-In Volunteer / Admin Profile Dashboard
   const isLead = isLeadOrAdminRole(currentUser.preferredRole);
   const isAdmin = currentUser.preferredRole === 'Admin';
+  const isMainAdminGoogle = Boolean(
+    isAdmin &&
+      currentUser.googleAuthVerified === true &&
+      isMainAdminEmail(currentUser.email),
+  );
   const visibleRecordedUsers = recordedUsers.filter((u) => {
     if (isAdmin) return true;
     if (currentUser.preferredRole === 'Volunteer Lead') {
@@ -1800,6 +1809,37 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     }
     return u.id === currentUser.id;
   });
+  const deletableUsersCount = visibleRecordedUsers.filter(
+    (u) => u.id !== currentUser.id,
+  ).length;
+
+  const handleConfirmDeleteAllUsers = async () => {
+    if (!isMainAdminGoogle || deletingAllUsers) return;
+    setDeletingAllUsers(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await apiService.adminDeleteAllUsers();
+      setRecordedUsers(res.users);
+      setConfirmDeleteAllUsersOpen(false);
+      setSuccessMsg(
+        isLo
+          ? `ລຶບບັນຊີຜູ້ໃຊ້ທັງໝົດ ${res.deletedCount} ບັນຊີສຳເລັດແລ້ວ (ຮັກສາບັນຊີ Main Admin ${MAIN_ADMIN_EMAIL} ໄວ້).`
+          : `Deleted ${res.deletedCount} user account${res.deletedCount === 1 ? '' : 's'}. Main Admin (${MAIN_ADMIN_EMAIL}) was kept.`,
+      );
+    } catch (err) {
+      setConfirmDeleteAllUsersOpen(false);
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? `ສະເພາະ Main Admin ທີ່ເຂົ້າລະບົບດ້ວຍ Google (${MAIN_ADMIN_EMAIL}) ເທົ່ານັ້ນຈຶ່ງສາມາດລຶບຜູ້ໃຊ້ທັງໝົດໄດ້.`
+            : `Only Main Admin signed in with Google (${MAIN_ADMIN_EMAIL}) can delete all users.`,
+      );
+    } finally {
+      setDeletingAllUsers(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -1818,6 +1858,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   lastShiftAlert.action,
                   Boolean(lastShiftAlert.pendingAdminApproval),
                   lang,
+                  directoryLeaders,
                 );
               return (
                 <div className="flex flex-wrap items-center gap-2 pl-6">
@@ -2573,6 +2614,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                             shift,
                             getDisplayName(currentUser),
                             lang,
+                            directoryLeaders,
                           )}
                           target="_blank"
                           rel="noreferrer"
@@ -2609,6 +2651,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                               shift,
                               getDisplayName(currentUser),
                               lang,
+                              directoryLeaders,
                             )}
                             target="_blank"
                             rel="noreferrer"
@@ -4460,19 +4503,34 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       : 'Volunteer view: your own login record only.'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowRecordedUsers((v) => !v)}
-              className="min-h-[32px] rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-[#111111] hover:bg-slate-50"
-            >
-              {showRecordedUsers
-                ? isLo
-                  ? 'ເຊື່ອງລາຍຊື່'
-                  : 'Hide List'
-                : isLo
-                  ? 'ເບິ່ງລາຍຊື່ບັນຊີ'
-                  : 'View Login Records'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {isMainAdminGoogle && (
+                <button
+                  type="button"
+                  disabled={deletableUsersCount === 0 || deletingAllUsers}
+                  onClick={() => setConfirmDeleteAllUsersOpen(true)}
+                  className="min-h-[32px] inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {isLo
+                    ? `ລຶບຜູ້ໃຊ້ທັງໝົດ (${deletableUsersCount})`
+                    : `Delete All Users (${deletableUsersCount})`}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowRecordedUsers((v) => !v)}
+                className="min-h-[32px] rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-[#111111] hover:bg-slate-50"
+              >
+                {showRecordedUsers
+                  ? isLo
+                    ? 'ເຊື່ອງລາຍຊື່'
+                    : 'Hide List'
+                  : isLo
+                    ? 'ເບິ່ງລາຍຊື່ບັນຊີ'
+                    : 'View Login Records'}
+              </button>
+            </div>
           </div>
 
           {showRecordedUsers &&
@@ -4559,6 +4617,47 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         loading={busy}
         onConfirm={handleConfirmCancelShift}
         onCancel={() => setCancelTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteAllUsersOpen}
+        lang={lang}
+        title={
+          isLo
+            ? 'ລຶບບັນຊີຜູ້ໃຊ້ທັງໝົດ?'
+            : 'Delete All Registered Users?'
+        }
+        description={
+          isLo
+            ? `ທ່ານແນ່ໃຈບໍ່ວ່າຕ້ອງການລຶບບັນຊີຜູ້ໃຊ້ທັງໝົດ ${deletableUsersCount} ບັນຊີ? ການດຳເນີນການນີ້ບໍ່ສາມາດຍ້ອນກັບໄດ້.`
+            : `Are you sure you want to permanently delete all ${deletableUsersCount} registered user account${deletableUsersCount === 1 ? '' : 's'}? This action cannot be undone.`
+        }
+        details={
+          isLo
+            ? [
+                `ສະເພາະ Main Admin ທີ່ເຂົ້າລະບົບດ້ວຍ Google (${MAIN_ADMIN_EMAIL}) ເທົ່ານັ້ນຈຶ່ງມີສິດລຶບ.`,
+                `ບັນຊີ Main Admin (${MAIN_ADMIN_EMAIL}) ຂອງທ່ານຈະຖືກຮັກສາໄວ້ເພື່ອໃຫ້ທ່ານຍັງຄົງເຂົ້າລະບົບຢູ່.`,
+                'ອາສາສະໝັກ, ຜູ້ນຳອາສາ ແລະ ຜູ້ດູແລລະບົບອື່ນໆທັງໝົດຈະຖືກລຶບອອກຈາກລະບົບ.',
+              ]
+            : [
+                `Restricted strictly to Main Admin Google Sign-In (${MAIN_ADMIN_EMAIL}).`,
+                `Your Main Admin account (${MAIN_ADMIN_EMAIL}) will be kept so you stay signed in.`,
+                'All other Volunteer, Volunteer Leader, and Admin user accounts will be permanently removed.',
+              ]
+        }
+        requireAcknowledgeLabel={
+          isLo
+            ? `ຂ້ອຍເຂົ້າໃຈ ແລະ ຢືນຢັນວ່າຕ້ອງການລຶບບັນຊີຜູ້ໃຊ້ທັງໝົດ (${deletableUsersCount} ບັນຊີ).`
+            : `I understand this is permanent and confirm deleting all ${deletableUsersCount} user account${deletableUsersCount === 1 ? '' : 's'}.`
+        }
+        confirmLabel={isLo ? 'ລຶບຜູ້ໃຊ້ທັງໝົດ' : 'Delete All Users'}
+        loadingLabel={isLo ? 'ກຳລັງລຶບ...' : 'Deleting...'}
+        tone="danger"
+        loading={deletingAllUsers}
+        onConfirm={() => void handleConfirmDeleteAllUsers()}
+        onCancel={() => {
+          if (!deletingAllUsers) setConfirmDeleteAllUsersOpen(false);
+        }}
       />
 
       <CancelShiftRequestModal

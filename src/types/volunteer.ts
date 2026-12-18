@@ -36,6 +36,7 @@ export interface VolunteerUser {
   preferredRole: VolunteerRole;
   participationMode?: ParticipationMode;
   isMainAdmin?: boolean;
+  googleAuthVerified?: boolean;
   createdAt: string;
   lastLoginAt?: string;
 }

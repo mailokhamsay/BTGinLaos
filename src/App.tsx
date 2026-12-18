@@ -545,6 +545,15 @@ export default function App() {
     return Array.from(seen.values());
   }, [directory?.leaders, shifts]);
 
+  useEffect(() => {
+    if (
+      previewLeaderName &&
+      !previewLeaderOptions.some((opt) => opt.name === previewLeaderName)
+    ) {
+      setPreviewLeaderName('');
+    }
+  }, [previewLeaderName, previewLeaderOptions]);
+
   const effectiveUser = useMemo<VolunteerUser | null>(() => {
     if (!currentUser || !isActualAdmin || adminViewRole === 'admin') {
       return currentUser;
@@ -1159,6 +1168,10 @@ export default function App() {
         lang === 'lo'
           ? `ຍິນດີຕ້ອນຮັບ, ${displayName}! ບັນຊີຂອງທ່ານພ້ອມໃຊ້ງານແລ້ວ.`
           : `Welcome, ${displayName}! Your account is active and synced.`,
+      );
+    } else {
+      showBriefFeedback(
+        lang === 'lo' ? 'ອັບເດດຂໍ້ມູນສ່ວນຕົວແລ້ວ.' : 'Profile updated.',
       );
     }
   };

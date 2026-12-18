@@ -164,6 +164,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setEditingProfile(false);
       setEditLeadCode('');
       setStatusMsg(isLo ? 'ອັບເດດຂໍ້ມູນສ່ວນຕົວແລ້ວ.' : 'Profile updated.');
+      onClose();
     } catch (err) {
       setErrorMsg(
         err instanceof Error

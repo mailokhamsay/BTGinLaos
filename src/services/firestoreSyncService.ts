@@ -25,33 +25,13 @@ import {
 import type {
   ActivityIdea,
   CertificateVerificationRecord,
-  LeaderContact,
   ShiftParticipant,
   ShiftSlot,
   VolunteerUser,
 } from '../types/volunteer.ts';
 import type { GuidelineSection } from '../data/guidelinesData.ts';
-import { LEADER_DIRECTORY } from '../data/initialSchedule.ts';
 import type { SupportDirectoryState } from './apiService.ts';
 import { maskEmailAddress, maskPhoneNumber } from '../utils/shiftHelpers.ts';
-
-function stripLegacyHardcodedSeedLeaders(
-  leaders: LeaderContact[],
-): LeaderContact[] {
-  if (!Array.isArray(leaders) || leaders.length === 0) return [];
-  if (leaders.length !== LEADER_DIRECTORY.length) return leaders;
-  const seedKeys = new Set(
-    LEADER_DIRECTORY.map(
-      (l) => `${l.name.trim().toLowerCase()}|${l.phone.replace(/\D/g, '')}`,
-    ),
-  );
-  const allMatchLegacySeed = leaders.every((l) =>
-    seedKeys.has(
-      `${String(l.name || '').trim().toLowerCase()}|${String(l.phone || '').replace(/\D/g, '')}`,
-    ),
-  );
-  return allMatchLegacySeed ? [] : leaders;
-}
 
 const ADMIN_EMAIL = 'mailokhamsay@gmail.com';
 
@@ -215,6 +195,7 @@ function buildShiftDocPayload(
       Array.isArray(shift.activityIdeas) ? shift.activityIdeas : [],
     ),
     status,
+    freshLeaderResetV1: true,
     createdAt: existingCreatedAt || serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -273,13 +254,20 @@ function docToShiftSlot(data: Record<string, unknown>, docId: string): ShiftSlot
       ? data.activities.map((a) => String(a))
       : [],
     activitiesLo: typeof data.activitiesLo === 'string' ? data.activitiesLo : '',
-    leaders: Array.isArray(data.leaders) ? data.leaders.map((l) => String(l)) : [],
+    leaders:
+      data.freshLeaderResetV1 === true && Array.isArray(data.leaders)
+        ? data.leaders.map((l) => String(l))
+        : [],
     minVolunteers:
       typeof data.minVolunteers === 'number' ? data.minVolunteers : 2,
     maxVolunteers:
       typeof data.maxVolunteers === 'number' ? data.maxVolunteers : 8,
     participants: Array.isArray(data.participants)
-      ? (data.participants as ShiftParticipant[])
+      ? data.freshLeaderResetV1 === true
+        ? (data.participants as ShiftParticipant[])
+        : (data.participants as ShiftParticipant[]).filter(
+            (p) => p.role !== 'Volunteer Lead',
+          )
       : [],
     activityIdeas: Array.isArray(data.activityIdeas)
       ? (data.activityIdeas as ActivityIdea[])
@@ -449,9 +437,10 @@ export function subscribeLiveCloudState(
         const data = snap.data() as Record<string, unknown>;
         if (Array.isArray(data.leaders) && data.hospitalContact) {
           const dir: SupportDirectoryState = {
-            leaders: stripLegacyHardcodedSeedLeaders(
-              data.leaders as SupportDirectoryState['leaders'],
-            ),
+            leaders:
+              data.freshLeaderResetV1 === true
+                ? (data.leaders as SupportDirectoryState['leaders'])
+                : [],
             hospitalContact:
               data.hospitalContact as SupportDirectoryState['hospitalContact'],
             whatsappInviteUrl:
@@ -557,9 +546,10 @@ export async function fetchLiveCloudSnapshot(): Promise<{
       const data = directorySnap.data() as Record<string, unknown>;
       if (Array.isArray(data.leaders) && data.hospitalContact) {
         directory = {
-          leaders: stripLegacyHardcodedSeedLeaders(
-            data.leaders as SupportDirectoryState['leaders'],
-          ),
+          leaders:
+            data.freshLeaderResetV1 === true
+              ? (data.leaders as SupportDirectoryState['leaders'])
+              : [],
           hospitalContact:
             data.hospitalContact as SupportDirectoryState['hospitalContact'],
           whatsappInviteUrl:
@@ -763,6 +753,7 @@ export async function saveCloudDirectory(
       leaders: stripUndefinedDeep((directory.leaders || []).slice(0, 40)),
       hospitalContact: stripUndefinedDeep(directory.hospitalContact),
       whatsappInviteUrl: String(directory.whatsappInviteUrl || '').slice(0, 500),
+      freshLeaderResetV1: true,
       updatedBy: String(auth?.currentUser?.email || 'Admin').slice(0, 128),
       updatedAt: serverTimestamp(),
     };
@@ -933,6 +924,44 @@ export async function syncVolunteerProfileToCloud(
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+  }
+}
+
+export async function deleteAllCloudUsers(): Promise<number> {
+  if (
+    !isFirebaseReady() ||
+    !db ||
+    !auth?.currentUser?.emailVerified ||
+    (auth.currentUser.email || '').toLowerCase() !== ADMIN_EMAIL
+  ) {
+    return 0;
+  }
+
+  const currentUid = auth.currentUser.uid;
+  try {
+    const snap = await getDocs(query(collection(db, 'users'), limit(500)));
+    const targets = snap.docs.filter((d) => {
+      if (d.id === currentUid) return false;
+      const email = String((d.data() as Record<string, unknown>).email || '')
+        .trim()
+        .toLowerCase();
+      if (email === ADMIN_EMAIL) return false;
+      return true;
+    });
+    if (targets.length === 0) return 0;
+
+    const chunkSize = 400;
+    for (let i = 0; i < targets.length; i += chunkSize) {
+      const chunk = targets.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+      for (const docSnap of chunk) {
+        batch.delete(doc(db, 'users', docSnap.id));
+      }
+      await batch.commit();
+    }
+    return targets.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'users');
   }
 }
 
