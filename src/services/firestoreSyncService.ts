@@ -32,7 +32,12 @@ import type {
 } from '../types/volunteer.ts';
 import type { GuidelineSection } from '../data/guidelinesData.ts';
 import type { SupportDirectoryState } from './apiService.ts';
-import { maskEmailAddress, maskPhoneNumber } from '../utils/shiftHelpers.ts';
+import {
+  isMaskedContactValue,
+  isViewerInSameShift,
+  maskEmailAddress,
+  maskPhoneNumber,
+} from '../utils/shiftHelpers.ts';
 import {
   computeEmailIndexKey,
   computePhoneAccountKey,
@@ -138,6 +143,8 @@ function sortShifts(shifts: ShiftSlot[]): ShiftSlot[] {
   });
 }
 
+const VALID_ACCOUNT_KEY_RE = /^ph_[a-f0-9]{40}$/;
+
 function sanitizeParticipantsForPublicCloud(
   participants: ShiftParticipant[],
 ): ShiftParticipant[] {
@@ -152,9 +159,14 @@ function sanitizeParticipantsForPublicCloud(
         ? p.email
         : maskEmailAddress(p.email)
       : undefined;
+    const validAccountKey =
+      typeof p.accountKey === 'string' && VALID_ACCOUNT_KEY_RE.test(p.accountKey)
+        ? p.accountKey
+        : undefined;
     return stripUndefinedDeep({
       ...p,
       id: String(p.id || sanitizeFirestoreId(p.name || 'part', 'p')).slice(0, 128),
+      accountKey: validAccountKey,
       name: String(p.name || 'Volunteer').slice(0, 120),
       nickname: p.nickname ? String(p.nickname).slice(0, 80) : undefined,
       phone: maskedPhone.slice(0, 40),
@@ -162,6 +174,28 @@ function sanitizeParticipantsForPublicCloud(
       joinedAt: p.joinedAt || new Date().toISOString(),
     });
   });
+}
+
+async function attachAccountKeysToParticipants(
+  participants: ShiftParticipant[],
+): Promise<ShiftParticipant[]> {
+  return Promise.all(
+    participants.map(async (p) => {
+      if (
+        typeof p.accountKey === 'string' &&
+        VALID_ACCOUNT_KEY_RE.test(p.accountKey)
+      ) {
+        return p;
+      }
+      if (p.phone && !isMaskedContactValue(p.phone)) {
+        const key = await computePhoneAccountKey(p.phone);
+        if (key && VALID_ACCOUNT_KEY_RE.test(key)) {
+          return { ...p, accountKey: key };
+        }
+      }
+      return p;
+    }),
+  );
 }
 
 function sanitizeIdeasForCloud(ideas: ActivityIdea[]): ActivityIdea[] {
@@ -692,7 +726,12 @@ export async function joinCloudShiftParticipant(
           normalizePhoneKey(p.phone) === newPhoneKey),
     );
 
-    const sanitizedNew = sanitizeParticipantsForPublicCloud([newParticipant])[0];
+    const participantWithKey = (
+      await attachAccountKeysToParticipants([newParticipant])
+    )[0];
+    const sanitizedNew = sanitizeParticipantsForPublicCloud([
+      participantWithKey,
+    ])[0];
     const mergedCloudParticipants = alreadyInCloud
       ? sanitizeParticipantsForPublicCloud(existingParticipants)
       : sanitizeParticipantsForPublicCloud([
@@ -705,10 +744,10 @@ export async function joinCloudShiftParticipant(
           (newParticipant.volunteerId &&
             p.volunteerId === newParticipant.volunteerId) ||
           p.id === newParticipant.id
-            ? { ...p, ...newParticipant }
+            ? { ...p, ...participantWithKey }
             : p,
         )
-      : [...existingParticipants, newParticipant];
+      : [...existingParticipants, participantWithKey];
 
     const mergedShift: ShiftSlot = {
       ...existingShift,
@@ -800,8 +839,11 @@ export async function upsertCloudShift(
 
     if (existingData && !isAdmin) {
       // Verified volunteer / leader: targeted update of participants & activityIdeas only
-      const sanitizedParticipants = sanitizeParticipantsForPublicCloud(
+      const participantsWithKeys = await attachAccountKeysToParticipants(
         Array.isArray(shift.participants) ? shift.participants : [],
+      );
+      const sanitizedParticipants = sanitizeParticipantsForPublicCloud(
+        participantsWithKeys,
       );
       const sanitizedIdeas = sanitizeIdeasForCloud(
         Array.isArray(shift.activityIdeas) ? shift.activityIdeas : [],
@@ -827,12 +869,19 @@ export async function upsertCloudShift(
       return false;
     }
 
+    const participantsWithKeys = await attachAccountKeysToParticipants(
+      Array.isArray(shift.participants) ? shift.participants : [],
+    );
+    const shiftWithKeys: ShiftSlot = {
+      ...shift,
+      participants: participantsWithKeys,
+    };
     const { payload } = buildShiftDocPayload(
-      shift,
+      shiftWithKeys,
       (existingData?.createdAt as Timestamp | undefined) ?? null,
     );
     await setDoc(shiftRef, payload);
-    updateCachedCloudShift(shift);
+    updateCachedCloudShift(shiftWithKeys);
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `shifts/${docId}`);
@@ -1513,19 +1562,213 @@ export async function checkCloudVolunteerPhoneExists(
   }
 }
 
+let cachedAdminAccounts: VolunteerUser[] = [];
+let cachedAdminAccountsAt = 0;
+const cachedAccountByKey = new Map<string, VolunteerUser | null>();
+
 export async function listCloudVolunteerAccounts(): Promise<VolunteerUser[]> {
   if (!isFirebaseReady() || !db || !isFirebaseAdminUser()) return [];
   try {
     const snap = await getDocs(
       query(collection(db, 'volunteerAccounts'), limit(500)),
     );
-    return snap.docs.map((d) =>
+    const list = snap.docs.map((d) =>
       docToVolunteerUser(d.data() as Record<string, unknown>),
     );
+    cachedAdminAccounts = list;
+    cachedAdminAccountsAt = Date.now();
+    for (const acc of list) {
+      const key = await computePhoneAccountKey(acc.phone);
+      if (key) cachedAccountByKey.set(key, acc);
+    }
+    return list;
   } catch (error) {
     console.warn('[CloudAuth] Failed to list cloud volunteer accounts:', error);
     return [];
   }
+}
+
+async function fetchCloudVolunteerAccountByKey(
+  accountKey: string,
+): Promise<VolunteerUser | null> {
+  if (!isFirebaseReady() || !db || !VALID_ACCOUNT_KEY_RE.test(accountKey)) {
+    return null;
+  }
+  if (cachedAccountByKey.has(accountKey)) {
+    return cachedAccountByKey.get(accountKey) || null;
+  }
+  try {
+    const snap = await getDoc(doc(db, 'volunteerAccounts', accountKey));
+    if (!snap.exists()) {
+      cachedAccountByKey.set(accountKey, null);
+      return null;
+    }
+    const user = docToVolunteerUser(snap.data() as Record<string, unknown>);
+    cachedAccountByKey.set(accountKey, user);
+    return user;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Unmasks participant phone & email from authorized Cloud Firestore `/volunteerAccounts`
+ * according to the viewer's role:
+ * - Admin: full unmasked phone & email for ALL volunteers across ALL shifts.
+ * - Volunteer Leader: full unmasked phone & email ONLY for volunteers in the same shift (or self).
+ * - Regular Volunteer / Guest: full unmasked phone & email ONLY for self.
+ */
+export async function enrichShiftsWithAuthorizedContacts(
+  shifts: ShiftSlot[],
+  viewer?: VolunteerUser | null,
+  localUsers: VolunteerUser[] = [],
+): Promise<ShiftSlot[]> {
+  if (!shifts.length || !viewer) return shifts;
+
+  const isAdminViewer = viewer.preferredRole === 'Admin';
+  const isLeaderViewer = viewer.preferredRole === 'Volunteer Lead';
+  const viewerPhoneKey = normalizePhoneKey(viewer.phone);
+  const viewerNameNorm = viewer.fullName.trim().toLowerCase();
+
+  // Gather authorized contact lookup pool
+  const contactPool: VolunteerUser[] = [];
+  const seenUserIds = new Set<string>();
+  const addUserToPool = (u?: VolunteerUser | null) => {
+    if (!u || !u.id || seenUserIds.has(u.id)) return;
+    seenUserIds.add(u.id);
+    contactPool.push(u);
+  };
+
+  addUserToPool(viewer);
+  for (const lu of localUsers) addUserToPool(lu);
+
+  if (isAdminViewer && isFirebaseReady() && isFirebaseAdminUser()) {
+    const needsAdminFetch =
+      cachedAdminAccounts.length === 0 ||
+      Date.now() - cachedAdminAccountsAt > 60_000;
+    const accounts = needsAdminFetch
+      ? await listCloudVolunteerAccounts()
+      : cachedAdminAccounts;
+    for (const acc of accounts) addUserToPool(acc);
+  }
+
+  // For Volunteer Leaders, resolve accountKey lookups ONLY for shifts they are on
+  const leaderResolvedByKey = new Map<string, VolunteerUser>();
+  if (isLeaderViewer && isFirebaseReady()) {
+    const keysToFetch = new Set<string>();
+    for (const shift of shifts) {
+      if (!isViewerInSameShift(shift, viewer)) continue;
+      for (const p of shift.participants) {
+        if (
+          p.accountKey &&
+          VALID_ACCOUNT_KEY_RE.test(p.accountKey) &&
+          (isMaskedContactValue(p.phone) ||
+            !p.email ||
+            isMaskedContactValue(p.email))
+        ) {
+          keysToFetch.add(p.accountKey);
+        }
+      }
+    }
+    if (keysToFetch.size > 0) {
+      await Promise.all(
+        Array.from(keysToFetch).map(async (key) => {
+          const acc = await fetchCloudVolunteerAccountByKey(key);
+          if (acc) {
+            leaderResolvedByKey.set(key, acc);
+            addUserToPool(acc);
+          }
+        }),
+      );
+    }
+  }
+
+  const byId = new Map<string, VolunteerUser>();
+  const byPhoneKey = new Map<string, VolunteerUser>();
+  for (const u of contactPool) {
+    byId.set(u.id, u);
+    const pk = normalizePhoneKey(u.phone);
+    if (pk.length >= 7) byPhoneKey.set(pk, u);
+  }
+
+  const findAccountForParticipant = (
+    p: ShiftParticipant,
+  ): VolunteerUser | undefined => {
+    if (p.accountKey && leaderResolvedByKey.has(p.accountKey)) {
+      return leaderResolvedByKey.get(p.accountKey);
+    }
+    if (p.volunteerId && byId.has(p.volunteerId)) {
+      return byId.get(p.volunteerId);
+    }
+    if (p.phone && !isMaskedContactValue(p.phone)) {
+      const pk = normalizePhoneKey(p.phone);
+      if (pk.length >= 7 && byPhoneKey.has(pk)) {
+        return byPhoneKey.get(pk);
+      }
+    }
+    const pNameNorm = p.name.trim().toLowerCase();
+    const pTail = (p.phone || '').replace(/\D/g, '').slice(-4);
+    if (pNameNorm) {
+      const exactWithTail = contactPool.find(
+        (u) =>
+          u.fullName.trim().toLowerCase() === pNameNorm &&
+          (!pTail || normalizePhoneKey(u.phone).slice(-4) === pTail),
+      );
+      if (exactWithTail) return exactWithTail;
+      const exactByName = contactPool.find(
+        (u) => u.fullName.trim().toLowerCase() === pNameNorm,
+      );
+      if (exactByName) return exactByName;
+    }
+    return undefined;
+  };
+
+  return shifts.map((shift) => {
+    const isSameShiftLead =
+      isLeaderViewer && isViewerInSameShift(shift, viewer);
+
+    return {
+      ...shift,
+      participants: shift.participants.map((p) => {
+        const pNameNorm = p.name.trim().toLowerCase();
+        const pTail = (p.phone || '').replace(/\D/g, '').slice(-4);
+        const isSelf =
+          (p.volunteerId && p.volunteerId === viewer.id) ||
+          (!isMaskedContactValue(p.phone) &&
+            viewerPhoneKey.length >= 7 &&
+            normalizePhoneKey(p.phone) === viewerPhoneKey) ||
+          (isMaskedContactValue(p.phone) &&
+            viewerNameNorm &&
+            pNameNorm === viewerNameNorm &&
+            (!pTail || viewerPhoneKey.slice(-4) === pTail));
+
+        const revealFull = Boolean(isAdminViewer || isSameShiftLead || isSelf);
+        if (!revealFull) {
+          return {
+            ...p,
+            phone: maskPhoneNumber(p.phone, false),
+            email: undefined,
+          };
+        }
+
+        const matched = isSelf ? viewer : findAccountForParticipant(p);
+        const nextPhone =
+          !isMaskedContactValue(p.phone) && p.phone
+            ? p.phone
+            : matched?.phone || p.phone;
+        const nextEmail =
+          p.email && !isMaskedContactValue(p.email)
+            ? p.email
+            : matched?.email || (isMaskedContactValue(p.email) ? undefined : p.email);
+
+        return {
+          ...p,
+          phone: nextPhone,
+          email: nextEmail,
+        };
+      }),
+    };
+  });
 }
 
 export async function saveCloudLeadGrant(input: {

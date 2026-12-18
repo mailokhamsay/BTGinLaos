@@ -644,28 +644,74 @@ function requireAdminUser(
   return user;
 }
 
+function isViewerInSameShiftStatic(
+  shift: ShiftSlot,
+  viewer?: StoredStaticUser | null,
+): boolean {
+  if (!viewer) return false;
+  const viewerNameNorm = viewer.fullName.trim().toLowerCase();
+  const viewerNickNorm = (viewer.nickname || '').trim().toLowerCase();
+  const viewerPhoneKey = phoneLookupKey(viewer.phone);
+
+  if (
+    shift.leaders.some((leader) => {
+      const l = leader.trim().toLowerCase();
+      return (
+        (viewerNameNorm && l === viewerNameNorm) ||
+        (viewerNickNorm && l === viewerNickNorm)
+      );
+    })
+  ) {
+    return true;
+  }
+
+  return shift.participants.some((p) => {
+    if (p.volunteerId && p.volunteerId === viewer.id) return true;
+    const pPhoneKey = phoneLookupKey(p.phone);
+    if (viewerPhoneKey.length >= 7 && pPhoneKey === viewerPhoneKey) return true;
+    if (
+      p.phone &&
+      (p.phone.includes('•') || p.phone.includes('*')) &&
+      viewerNameNorm &&
+      p.name.trim().toLowerCase() === viewerNameNorm
+    ) {
+      const pTail = p.phone.replace(/\D/g, '').slice(-4);
+      const vTail = viewerPhoneKey.slice(-4);
+      if (!pTail || !vTail || pTail === vTail) return true;
+    }
+    return false;
+  });
+}
+
 function sanitizeScheduleForViewer(
   shifts: ShiftSlot[],
   viewer?: StoredStaticUser | null,
 ): ShiftSlot[] {
-  const isLead = isLeadOrAdminRole(viewer?.preferredRole);
+  const isAdminViewer = viewer?.preferredRole === 'Admin';
+  const isVolunteerLeadViewer = viewer?.preferredRole === 'Volunteer Lead';
   const viewerPhoneKey = viewer ? phoneLookupKey(viewer.phone) : '';
 
-  return shifts.map((shift) => ({
-    ...shift,
-    participants: shift.participants.map((p) => {
-      const isSelf =
-        Boolean(viewer) &&
-        (p.volunteerId === viewer!.id ||
-          phoneLookupKey(p.phone) === viewerPhoneKey);
-      const revealFull = Boolean(isLead || isSelf);
-      return {
-        ...p,
-        phone: maskPhoneNumber(p.phone, revealFull),
-        email: revealFull ? p.email : undefined,
-      };
-    }),
-  }));
+  return shifts.map((shift) => {
+    const isSameShiftLead =
+      isVolunteerLeadViewer && isViewerInSameShiftStatic(shift, viewer);
+
+    return {
+      ...shift,
+      participants: shift.participants.map((p) => {
+        const isSelf =
+          Boolean(viewer) &&
+          ((p.volunteerId && p.volunteerId === viewer!.id) ||
+            (viewerPhoneKey.length >= 7 &&
+              phoneLookupKey(p.phone) === viewerPhoneKey));
+        const revealFull = Boolean(isAdminViewer || isSameShiftLead || isSelf);
+        return {
+          ...p,
+          phone: maskPhoneNumber(p.phone, revealFull),
+          email: revealFull ? p.email : undefined,
+        };
+      }),
+    };
+  });
 }
 
 function collectParticipantTargets(
@@ -1008,7 +1054,62 @@ export const staticBackend = {
     const store = loadStore();
     let changed = false;
     if (payload.shifts && payload.shifts.length > 0) {
-      store.schedule = structuredClone(payload.shifts);
+      const prevByShiftId = new Map(store.schedule.map((s) => [s.id, s]));
+      const usersById = new Map(store.users.map((u) => [u.id, u]));
+      const isMasked = (val?: string) =>
+        Boolean(val && (val.includes('•') || val.includes('*')));
+
+      store.schedule = payload.shifts.map((incomingShift) => {
+        const cloned = structuredClone(incomingShift);
+        const prevShift = prevByShiftId.get(cloned.id);
+        cloned.participants = cloned.participants.map((p) => {
+          let resolvedPhone = p.phone;
+          let resolvedEmail = p.email;
+
+          if (isMasked(resolvedPhone) || isMasked(resolvedEmail) || !resolvedEmail) {
+            const matchedPrev = prevShift?.participants.find(
+              (prevP) =>
+                prevP.id === p.id ||
+                (p.volunteerId && prevP.volunteerId === p.volunteerId) ||
+                (prevP.name.trim().toLowerCase() === p.name.trim().toLowerCase() &&
+                  (!p.phone ||
+                    prevP.phone.replace(/\D/g, '').slice(-4) ===
+                      p.phone.replace(/\D/g, '').slice(-4))),
+            );
+            const matchedUser =
+              (p.volunteerId ? usersById.get(p.volunteerId) : undefined) ||
+              store.users.find(
+                (u) =>
+                  u.fullName.trim().toLowerCase() === p.name.trim().toLowerCase() &&
+                  (!p.phone ||
+                    u.phone.replace(/\D/g, '').slice(-4) ===
+                      p.phone.replace(/\D/g, '').slice(-4)),
+              );
+
+            if (isMasked(resolvedPhone)) {
+              if (matchedUser?.phone && !isMasked(matchedUser.phone)) {
+                resolvedPhone = matchedUser.phone;
+              } else if (matchedPrev?.phone && !isMasked(matchedPrev.phone)) {
+                resolvedPhone = matchedPrev.phone;
+              }
+            }
+            if (!resolvedEmail || isMasked(resolvedEmail)) {
+              if (matchedUser?.email && !isMasked(matchedUser.email)) {
+                resolvedEmail = matchedUser.email;
+              } else if (matchedPrev?.email && !isMasked(matchedPrev.email)) {
+                resolvedEmail = matchedPrev.email;
+              }
+            }
+          }
+
+          return {
+            ...p,
+            phone: resolvedPhone,
+            email: resolvedEmail,
+          };
+        });
+        return cloned;
+      });
       changed = true;
     }
     if (payload.guidelines && payload.guidelines.length > 0) {

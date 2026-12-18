@@ -675,25 +675,63 @@ function sanitizeUser(
   };
 }
 
+function isViewerInSameShiftServer(
+  shift: ShiftSlot,
+  viewer?: StoredUser,
+): boolean {
+  if (!viewer) return false;
+  const viewerNameNorm = viewer.fullName.trim().toLowerCase();
+  const viewerNickNorm = (viewer.nickname || '').trim().toLowerCase();
+  const viewerPhoneKey = phoneLookupKey(viewer.phone);
+
+  if (
+    shift.leaders.some((leader) => {
+      const l = leader.trim().toLowerCase();
+      return (
+        (viewerNameNorm && l === viewerNameNorm) ||
+        (viewerNickNorm && l === viewerNickNorm)
+      );
+    })
+  ) {
+    return true;
+  }
+
+  return shift.participants.some(
+    (p) =>
+      (p.volunteerId && p.volunteerId === viewer.id) ||
+      (viewerPhoneKey.length >= 7 && phoneLookupKey(p.phone) === viewerPhoneKey),
+  );
+}
+
 function sanitizeScheduleForViewer(
   shifts: ShiftSlot[],
   viewer?: StoredUser,
 ): ShiftSlot[] {
-  const isLead = isLeadOrAdminRole(viewer?.preferredRole);
+  const isAdminViewer = viewer?.preferredRole === 'Admin';
+  const isVolunteerLeadViewer = viewer?.preferredRole === 'Volunteer Lead';
   const viewerPhoneKey = viewer ? phoneLookupKey(viewer.phone) : '';
 
-  return shifts.map((shift) => ({
-    ...shift,
-    participants: shift.participants.map((p) => {
-      const isSelf = viewer && phoneLookupKey(p.phone) === viewerPhoneKey;
-      const revealFull = Boolean(isLead || isSelf);
-      return {
-        ...p,
-        phone: maskPhoneNumber(p.phone, revealFull),
-        email: revealFull ? p.email : undefined,
-      };
-    }),
-  }));
+  return shifts.map((shift) => {
+    const isSameShiftLead =
+      isVolunteerLeadViewer && isViewerInSameShiftServer(shift, viewer);
+
+    return {
+      ...shift,
+      participants: shift.participants.map((p) => {
+        const isSelf =
+          Boolean(viewer) &&
+          ((p.volunteerId && p.volunteerId === viewer!.id) ||
+            (viewerPhoneKey.length >= 7 &&
+              phoneLookupKey(p.phone) === viewerPhoneKey));
+        const revealFull = Boolean(isAdminViewer || isSameShiftLead || isSelf);
+        return {
+          ...p,
+          phone: maskPhoneNumber(p.phone, revealFull),
+          email: revealFull ? p.email : undefined,
+        };
+      }),
+    };
+  });
 }
 
 function collectParticipantTargets(participants: ShiftParticipant[]): {

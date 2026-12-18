@@ -27,6 +27,7 @@ import {
   deleteCloudLeadGrant,
   deleteCloudShift,
   deleteCloudShiftsBatch,
+  enrichShiftsWithAuthorizedContacts,
   fetchLiveCloudSnapshot,
   getCachedCloudShifts,
   hasLiveCloudSchedule,
@@ -493,9 +494,13 @@ export const apiService = {
         });
       }
       const fallbackData = staticBackend.getSchedule(memorySessionToken);
-      shifts = cloudSnap?.hasCloudShifts
+      const rawShifts = cloudSnap?.hasCloudShifts
         ? cloudSnap.shifts
         : (fallbackData.shifts as ShiftSlot[]);
+      const activeViewer = staticBackend.getCurrentSession(memorySessionToken);
+      shifts = activeViewer
+        ? await enrichShiftsWithAuthorizedContacts(rawShifts, activeViewer)
+        : rawShifts;
       directory =
         cloudSnap?.directory ||
         (fallbackData.directory as SupportDirectoryState | undefined);

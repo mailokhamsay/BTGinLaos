@@ -39,9 +39,12 @@ import {
 import {
   formatDateWithYear,
   getDisplayName,
+  getParticipantApprovalStatus,
   getShiftCapacityState,
   isExemptFromShiftLimit,
   isShiftWithinOneWeek,
+  isViewerInSameShift,
+  maskPhoneNumber,
   normalizePhoneKey,
   resolveLeaderDisplayName,
 } from './utils/shiftHelpers.ts';
@@ -60,7 +63,10 @@ import {
   isFirebaseReady,
   isMainAdminEmail,
 } from './firebase.ts';
-import { subscribeLiveCloudState } from './services/firestoreSyncService.ts';
+import {
+  enrichShiftsWithAuthorizedContacts,
+  subscribeLiveCloudState,
+} from './services/firestoreSyncService.ts';
 import { subscribeRealtimeSync } from './utils/realtimeSync.ts';
 import { getLatestProjectScheduleWindow } from './utils/autoNotifications.ts';
 import { initWorkspaceAuth } from './services/workspaceService.ts';
@@ -132,6 +138,8 @@ export default function App() {
   const [realtimeSyncTick, setRealtimeSyncTick] = useState(0);
 
   const [currentUser, setCurrentUser] = useState<VolunteerUser | null>(null);
+  const currentUserRef = useRef<VolunteerUser | null>(null);
+  currentUserRef.current = currentUser;
   const [adminViewRole, setAdminViewRole] = useState<AdminPreviewRole>('admin');
   const [previewLeaderName, setPreviewLeaderName] = useState<string>('');
   const [roleMenuOpen, setRoleMenuOpen] = useState(false);
@@ -364,9 +372,27 @@ export default function App() {
         setCloudHasLiveShifts(hasData);
         if (hasData && isStaticHostMode()) {
           staticBackend.hydrateFromCloud({ shifts: cloudShifts });
-          setShifts(cloudShifts);
-          setLoading(false);
-          setRealtimeSyncTick((t) => t + 1);
+          const activeViewer = currentUserRef.current;
+          if (activeViewer) {
+            void enrichShiftsWithAuthorizedContacts(
+              cloudShifts,
+              activeViewer,
+            )
+              .then((enriched) => {
+                setShifts(enriched);
+                setLoading(false);
+                setRealtimeSyncTick((t) => t + 1);
+              })
+              .catch(() => {
+                setShifts(cloudShifts);
+                setLoading(false);
+                setRealtimeSyncTick((t) => t + 1);
+              });
+          } else {
+            setShifts(cloudShifts);
+            setLoading(false);
+            setRealtimeSyncTick((t) => t + 1);
+          }
         }
       },
       onGuidelinesChange: (cloudGuidelines) => {
@@ -419,6 +445,33 @@ export default function App() {
       active = false;
     };
   }, [fetchSchedule]);
+
+  // Whenever Admin or Volunteer Leader signs in (or Firebase auth finishes initializing),
+  // unmask authorized contact details on already-loaded cloud shifts immediately.
+  useEffect(() => {
+    if (!currentUser || !isFirebaseReady()) return;
+    if (
+      currentUser.preferredRole !== 'Admin' &&
+      currentUser.preferredRole !== 'Volunteer Lead'
+    ) {
+      return;
+    }
+    let cancelled = false;
+    setShifts((prev) => {
+      if (!prev.length) return prev;
+      void enrichShiftsWithAuthorizedContacts(prev, currentUser)
+        .then((enriched) => {
+          if (!cancelled) {
+            setShifts(enriched);
+          }
+        })
+        .catch(() => undefined);
+      return prev;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, currentUser?.preferredRole, firebaseUser?.uid]);
 
   const refreshNotifications = useCallback(async () => {
     if (!currentUser) {
@@ -589,6 +642,32 @@ export default function App() {
     previewLeaderName,
     previewLeaderOptions,
   ]);
+
+  // Apply role-preview contact visibility rules cleanly without mutating Admin's authoritative shift state
+  const scheduleDisplayShifts = useMemo<ShiftSlot[]>(() => {
+    if (!isRolePreview || !effectiveUser) return shifts;
+    const isPreviewLead = effectiveUser.preferredRole === 'Volunteer Lead';
+    const viewerPhoneKey = normalizePhoneKey(effectiveUser.phone);
+    return shifts.map((shift) => {
+      const sameShift =
+        isPreviewLead && isViewerInSameShift(shift, effectiveUser);
+      return {
+        ...shift,
+        participants: shift.participants.map((p) => {
+          const isSelf =
+            (p.volunteerId && p.volunteerId === effectiveUser.id) ||
+            (viewerPhoneKey.length >= 7 &&
+              normalizePhoneKey(p.phone) === viewerPhoneKey);
+          const revealFull = Boolean(sameShift || isSelf);
+          return {
+            ...p,
+            phone: maskPhoneNumber(p.phone, revealFull),
+            email: revealFull ? p.email : undefined,
+          };
+        }),
+      };
+    });
+  }, [shifts, isRolePreview, effectiveUser]);
 
   const { visibleNotifications, visibleUnreadCount } = useMemo(() => {
     if (!isRolePreview || !effectiveUser) {
@@ -1079,6 +1158,47 @@ export default function App() {
         : decision === 'verify'
           ? `Verified Completed shift on ${formattedShiftDate}`
           : `Updated shift completion on ${formattedShiftDate}`,
+      async () => {
+        const restored = await apiService.adminRestoreShifts([prevSnapshot]);
+        setShifts(restored);
+        refreshNotifications();
+      },
+    );
+  };
+
+  const handleConfirmAllShift = async (shift: ShiftSlot) => {
+    const prevSnapshot = structuredClone(shift);
+    const pendingParticipants = shift.participants.filter(
+      (p) =>
+        p.status === 'Pending' &&
+        getParticipantApprovalStatus(p) !== 'pending_admin' &&
+        p.cancelRequest?.status !== 'pending_approval',
+    );
+    if (pendingParticipants.length === 0) return;
+
+    let latestShift = shift;
+    for (const p of pendingParticipants) {
+      latestShift = await apiService.verifyParticipantCompletion(
+        shift.id,
+        p.id,
+        'verify',
+      );
+    }
+    if (latestShift.status !== 'Complete') {
+      latestShift = await apiService.updateShiftStatus(
+        latestShift,
+        'Complete',
+        undefined,
+        config.webAppUrl || undefined,
+      );
+    }
+    replaceShiftInState(latestShift);
+    refreshNotifications();
+    const formattedShiftDate = formatDateWithYear(shift.date, lang);
+    pushUndoAction(
+      lang === 'lo'
+        ? `ຢືນຢັນສຳເລັດທັງໝົດ (${pendingParticipants.length} ຄົນ) ໃນຮອບ ${formattedShiftDate} ແລ້ວ`
+        : `Confirmed all (${pendingParticipants.length}) completed for ${formattedShiftDate}`,
       async () => {
         const restored = await apiService.adminRestoreShifts([prevSnapshot]);
         setShifts(restored);
@@ -2013,7 +2133,7 @@ export default function App() {
             {activeTab === 'schedule' && (
               <ScheduleTab
                 lang={lang}
-                shifts={shifts}
+                shifts={scheduleDisplayShifts}
                 currentUser={effectiveUser}
                 directoryLeaders={directory?.leaders}
                 followedShiftIds={followedShiftIds}
@@ -2028,6 +2148,7 @@ export default function App() {
                 onDecideCancelRequest={handleDecideCancelRequest}
                 onConfirmMyCompletion={handleConfirmShiftCompletion}
                 onVerifyCompletion={handleVerifyParticipantCompletion}
+                onConfirmAllShift={handleConfirmAllShift}
                 onOpenCreateShift={() => {
                   setEditingShift(null);
                   setDefaultShiftDate(undefined);

@@ -57,8 +57,11 @@ import {
   getStatusLabel,
   isExemptFromShiftLimit,
   isLeadOrAdminRole,
+  isShiftAtOrAfterDailyConfirmWindow,
   isShiftWithin72Hours,
   isShiftWithinOneWeek,
+  isViewerInSameShift,
+  maskPhoneNumber,
   resolveLeaderDisplayName,
 } from '../utils/shiftHelpers.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
@@ -114,6 +117,7 @@ interface ScheduleTabProps {
     decision: 'verify' | 'decline' | 'mark_no_show',
     note?: string,
   ) => Promise<void>;
+  onConfirmAllShift?: (shift: ShiftSlot) => Promise<void>;
   onOpenCreateShift: () => void;
   onOpenEditShift: (shift: ShiftSlot) => void;
   onPromptLogin: () => void;
@@ -136,6 +140,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   onDecideCancelRequest,
   onConfirmMyCompletion,
   onVerifyCompletion,
+  onConfirmAllShift,
   onOpenCreateShift,
   onOpenEditShift,
   onPromptLogin,
@@ -143,7 +148,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const copy = UI_COPY[lang];
   const isLead = isLeadOrAdminRole(currentUser?.preferredRole);
   const isAdmin = currentUser?.preferredRole === 'Admin';
+  const isVolunteerLead = currentUser?.preferredRole === 'Volunteer Lead';
   const isExemptUser = isExemptFromShiftLimit(currentUser);
+  const [maskLeaderContacts, setMaskLeaderContacts] = useState(false);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [highlightedShiftId, setHighlightedShiftId] = useState<string | null>(
@@ -328,6 +335,60 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       }
       return false;
     });
+  };
+
+  const canManageShiftAttendance = (shift: ShiftSlot): boolean => {
+    if (isAdmin) return true;
+    if (isVolunteerLead && currentUser) {
+      return isViewerInSameShift(shift, currentUser);
+    }
+    return false;
+  };
+
+  const getPendingConfirmParticipants = (shift: ShiftSlot): ShiftParticipant[] =>
+    shift.participants.filter(
+      (p) =>
+        p.status === 'Pending' &&
+        getParticipantApprovalStatus(p) !== 'pending_admin' &&
+        p.cancelRequest?.status !== 'pending_approval',
+    );
+
+  const getParticipantContactDisplay = (
+    shift: ShiftSlot,
+    p: ShiftParticipant,
+  ): { phone: string; email?: string } => {
+    if (isAdmin) {
+      return { phone: p.phone, email: p.email };
+    }
+    const userPhoneKey = currentUser ? normalizePhoneKey(currentUser.phone) : '';
+    const isSelf =
+      Boolean(currentUser) &&
+      ((p.volunteerId && p.volunteerId === currentUser!.id) ||
+        (userPhoneKey.length >= 7 &&
+          normalizePhoneKey(p.phone) === userPhoneKey));
+    if (isSelf) {
+      return {
+        phone:
+          p.phone && !/[•*]/.test(p.phone)
+            ? p.phone
+            : currentUser?.phone || p.phone,
+        email:
+          p.email && !p.email.includes('*')
+            ? p.email
+            : currentUser?.email || undefined,
+      };
+    }
+    const isSameShiftLead =
+      isVolunteerLead &&
+      Boolean(currentUser) &&
+      isViewerInSameShift(shift, currentUser);
+    if (isSameShiftLead && !maskLeaderContacts) {
+      return { phone: p.phone, email: p.email };
+    }
+    return {
+      phone: maskPhoneNumber(p.phone, false),
+      email: undefined,
+    };
   };
 
   const handleExportCsv = () => {
@@ -648,6 +709,37 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     }
   };
 
+  const handleConfirmAllShiftClick = async (shift: ShiftSlot) => {
+    if (!onConfirmAllShift) return;
+    const pendingList = getPendingConfirmParticipants(shift);
+    if (pendingList.length === 0) return;
+    setBusyShiftId(shift.id);
+    setFeedback(null);
+    try {
+      await onConfirmAllShift(shift);
+      const formattedDate = formatDateWithYear(shift.date, lang);
+      setFeedback({
+        type: 'ok',
+        text:
+          lang === 'lo'
+            ? `ຢືນຢັນສຳເລັດທັງໝົດ (${pendingList.length} ຄົນ) ໃນຮອບ ${formattedDate} (${shift.timeRange}) ແລ້ວ.`
+            : `Confirmed all (${pendingList.length}) participants as Completed for ${formattedDate} (${shift.timeRange}).`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : lang === 'lo'
+              ? 'ບໍ່ສາມາດຢືນຢັນທັງໝົດຂອງຮອບໄດ້.'
+              : 'Could not confirm all participants for this shift.',
+      });
+    } finally {
+      setBusyShiftId(null);
+    }
+  };
+
   const handleSubmitIdea = async (shift: ShiftSlot) => {
     const text = (ideaDrafts[shift.id] || '').trim();
     if (text.length < 2) return;
@@ -738,79 +830,122 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         : copy.schedule.joinShift;
 
     const isFollowed = followedShiftIds.includes(shift.id);
+    const canManageConfirm = canManageShiftAttendance(shift);
+    const pendingConfirmList = canManageConfirm
+      ? getPendingConfirmParticipants(shift)
+      : [];
+    const isDailyWindowOpen = isShiftAtOrAfterDailyConfirmWindow(shift, nowMs);
+    const canConfirmAllNow = isAdmin || isDailyWindowOpen;
+    const showConfirmAllBtn =
+      Boolean(onConfirmAllShift) &&
+      canManageConfirm &&
+      pendingConfirmList.length > 0;
 
     return (
-      <div className="flex flex-col items-end gap-1.5">
-        {onToggleFollowShift && (
-          <button
-            type="button"
-            onClick={() => onToggleFollowShift(shift.id)}
-            className={`min-h-[32px] inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
-              isFollowed
-                ? 'border-[#FB5A0A]/40 bg-[#FB5A0A]/10 text-[#FB5A0A] hover:bg-[#FB5A0A]/20'
-                : 'border-neutral-300 bg-white text-[#111111] hover:bg-[#FCFCFA]'
-            }`}
-          >
-            <Bookmark
-              className={`h-3.5 w-3.5 ${
-                isFollowed ? 'fill-[#FB5A0A] text-[#FB5A0A]' : 'text-neutral-500'
-              }`}
-            />
-            {isFollowed
-              ? lang === 'lo'
-                ? 'ຕິດຕາມແລ້ວ'
-                : 'Following'
-              : lang === 'lo'
-                ? 'ຕິດຕາມ'
-                : 'Follow'}
-          </button>
+      <div className="flex w-full min-w-0 flex-col items-stretch gap-1.5">
+        {(onToggleFollowShift || isLead) && (
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            {onToggleFollowShift && (
+              <button
+                type="button"
+                onClick={() => onToggleFollowShift(shift.id)}
+                className={`min-h-[30px] inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  isFollowed
+                    ? 'border-[#FB5A0A]/40 bg-[#FB5A0A]/10 text-[#FB5A0A] hover:bg-[#FB5A0A]/20'
+                    : 'border-neutral-300 bg-white text-[#111111] hover:bg-[#FCFCFA]'
+                }`}
+              >
+                <Bookmark
+                  className={`h-3 w-3 shrink-0 ${
+                    isFollowed
+                      ? 'fill-[#FB5A0A] text-[#FB5A0A]'
+                      : 'text-neutral-500'
+                  }`}
+                />
+                {isFollowed
+                  ? lang === 'lo'
+                    ? 'ຕິດຕາມແລ້ວ'
+                    : 'Following'
+                  : lang === 'lo'
+                    ? 'ຕິດຕາມ'
+                    : 'Follow'}
+              </button>
+            )}
+
+            {isLead && (
+              <button
+                type="button"
+                onClick={() => onOpenEditShift(shift)}
+                className="min-h-[30px] inline-flex items-center justify-center gap-1 rounded-lg border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-2 py-1 text-[11px] font-semibold text-[#FB5A0A] hover:bg-[#FB5A0A]/20 whitespace-nowrap"
+              >
+                <Edit3 className="h-3 w-3 shrink-0" />
+                {lang === 'lo' ? 'ແກ້ໄຂຮອບ' : 'Edit Shift'}
+              </button>
+            )}
+          </div>
         )}
 
-        {isLead && (
+        {showConfirmAllBtn && (
           <button
             type="button"
-            onClick={() => onOpenEditShift(shift)}
-            className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-2.5 py-1 text-xs font-semibold text-[#FB5A0A] hover:bg-[#FB5A0A]/20 whitespace-nowrap"
+            onClick={() => void handleConfirmAllShiftClick(shift)}
+            disabled={isBusy || !canConfirmAllNow}
+            title={
+              !canConfirmAllNow
+                ? lang === 'lo'
+                  ? 'ປຸ່ມຢືນຢັນທັງໝົດຈະເປີດໃຫ້ຜູ້ນຳອາສາຕັ້ງແຕ່ 22:00 ຂອງມື້ເຮັດວຽກ (ຫຼື ຜູ້ດູແລລະບົບສາມາດຢືນຢັນໄດ້ທຸກເວລາ)'
+                  : 'Opens for Volunteer Leaders at 22:00 on shift day (Admin can confirm anytime as fallback)'
+                : lang === 'lo'
+                  ? `ຢືນຢັນສຳເລັດທັງໝົດ ${pendingConfirmList.length} ຄົນໃນຮອບນີ້`
+                  : `Confirm all ${pendingConfirmList.length} pending participant(s) completed for this shift`
+            }
+            className="min-h-[34px] w-full inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1.5 text-center text-xs font-semibold leading-tight text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <Edit3 className="h-3.5 w-3.5" />
-            {lang === 'lo' ? 'ແກ້ໄຂຮອບ' : 'Edit Shift'}
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {shift.leaders.length === 0 && isAdmin
+                ? lang === 'lo'
+                  ? 'Admin ຢືນຢັນທັງໝົດ'
+                  : 'Confirm All / Shift'
+                : lang === 'lo'
+                  ? 'ຢືນຢັນທັງໝົດ / ຮອບ'
+                  : 'Confirm All / Shift'}
+            </span>
           </button>
         )}
 
         {joined ? (
           isPendingAdmin ? (
             <div className="space-y-1.5 text-right">
-              <div className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-950">
+              <div className="inline-flex items-center justify-center rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-950">
                 {copy.schedule.pendingApprovalBadge}
               </div>
               {(!locked || isLead) && (
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => handleLeave(shift)}
-                    disabled={isBusy}
-                    className="min-h-[34px] rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap"
-                  >
-                    {lang === 'lo' ? 'ຖອນຄຳຂໍ' : 'Withdraw Request'}
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => handleLeave(shift)}
+                  disabled={isBusy}
+                  className="min-h-[34px] w-full rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-center text-xs font-semibold leading-tight text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                >
+                  {lang === 'lo' ? 'ຖອນຄຳຂໍ' : 'Withdraw Request'}
+                </button>
               )}
             </div>
           ) : isPendingCancel ? (
             <div className="space-y-1.5 text-right">
-              <div className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-950">
+              <div className="inline-flex items-center justify-center rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-950">
                 {lang === 'lo'
                   ? 'ລໍຖ້າຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳອະນຸມັດຍົກເລີກ'
-                  : 'Cancel Pending Lead/Admin Approval'}
+                  : 'Cancel Pending Approval'}
               </div>
-              <div className="flex flex-wrap justify-end gap-1.5">
+              <div className="flex flex-col gap-1.5">
                 <button
                   type="button"
                   onClick={() =>
                     void handleLeave(shift, { withdrawCancelRequest: true })
                   }
                   disabled={isBusy}
-                  className="min-h-[32px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111111] hover:bg-[#FCFCFA] disabled:opacity-50 whitespace-nowrap"
+                  className="min-h-[32px] w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-center text-[11px] font-semibold leading-tight text-[#111111] hover:bg-[#FCFCFA] disabled:opacity-50"
                 >
                   {lang === 'lo' ? 'ຖອນຄຳຂໍຍົກເລີກ' : 'Keep Shift'}
                 </button>
@@ -823,55 +958,72 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   )}
                   target="_blank"
                   rel="noreferrer"
-                  className="min-h-[32px] inline-flex items-center gap-1 rounded-lg bg-[#FB5A0A]/12 px-2.5 py-1 text-[11px] font-semibold text-[#111111] hover:bg-[#FB5A0A]/20 whitespace-nowrap"
+                  className="min-h-[32px] w-full inline-flex items-center justify-center gap-1 rounded-lg bg-[#FB5A0A]/12 px-2.5 py-1 text-center text-[11px] font-semibold leading-tight text-[#111111] hover:bg-[#FB5A0A]/20"
                 >
                   <MessageCircle className="h-3.5 w-3.5 shrink-0 text-[#FB5A0A]" />
-                  {lang === 'lo' ? 'ສົ່ງຂໍ້ຄວາມຫາຜູ້ນຳ' : 'WhatsApp Lead'}
+                  <span>
+                    {lang === 'lo' ? 'ສົ່ງຂໍ້ຄວາມຫາຜູ້ນຳ' : 'WhatsApp Lead'}
+                  </span>
                 </a>
               </div>
             </div>
           ) : withinOneWeek && !isLead ? (
             <div className="space-y-1.5 text-right">
               {locked && mySlot?.status !== 'Complete' && (
-                <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#FB5A0A]">
+                <div className="inline-flex items-center justify-end gap-1 text-[11px] font-semibold text-[#FB5A0A]">
                   <Lock className="h-3.5 w-3.5 shrink-0" />
                   <span>{copy.schedule.lockedBadge}</span>
                 </div>
               )}
-              <div className="flex flex-wrap justify-end gap-1.5">
+              <div className="flex flex-col gap-1.5">
                 {onConfirmMyCompletion &&
                   mySlot &&
                   (mySlot.status === 'Complete' ? (
-                    <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 whitespace-nowrap">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {lang === 'lo' ? 'ສຳເລັດ (ຢືນຢັນແລ້ວ)' : 'Completed (Verified)'}
-                    </span>
-                  ) : mySlot.completionConfirm?.status === 'volunteer_confirmed' ? (
-                    <>
-                      <span className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-900 whitespace-nowrap">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-center text-[11px] font-semibold leading-tight text-emerald-800">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>
                         {lang === 'lo'
-                          ? 'ຢືນຢັນແລ້ວ · ລໍຖ້າຜູ້ນຳກວດ'
-                          : 'Confirmed · Awaiting Lead Verify'}
+                          ? 'ສຳເລັດ (ຢືນຢັນແລ້ວ)'
+                          : 'Completed (Verified)'}
+                      </span>
+                    </span>
+                  ) : mySlot.completionConfirm?.status ===
+                    'volunteer_confirmed' ? (
+                    <div className="flex flex-col gap-1">
+                      <span className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-center text-[11px] font-semibold leading-tight text-sky-900">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {lang === 'lo'
+                            ? 'ຢືນຢັນແລ້ວ · ລໍຖ້າຜູ້ນຳກວດ'
+                            : 'Confirmed · Awaiting Verify'}
+                        </span>
                       </span>
                       <button
                         type="button"
-                        onClick={() => void handleConfirmMyCompletion(shift, false)}
+                        onClick={() =>
+                          void handleConfirmMyCompletion(shift, false)
+                        }
                         disabled={isBusy}
-                        className="min-h-[30px] rounded-lg border border-neutral-300 bg-white px-2 py-1 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
+                        className="min-h-[28px] w-full rounded-lg border border-neutral-300 bg-white px-2 py-1 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
                       >
                         {lang === 'lo' ? 'ຍົກເລີກ' : 'Undo'}
                       </button>
-                    </>
+                    </div>
                   ) : (
                     <button
                       type="button"
-                      onClick={() => void handleConfirmMyCompletion(shift, true)}
+                      onClick={() =>
+                        void handleConfirmMyCompletion(shift, true)
+                      }
                       disabled={isBusy}
-                      className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                      className="min-h-[34px] w-full inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1.5 text-center text-xs font-semibold leading-tight text-white hover:bg-emerald-800 disabled:opacity-50"
                     >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {lang === 'lo' ? 'ຢືນຢັນສຳເລັດຮອບ' : 'Confirm Completed'}
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {lang === 'lo'
+                          ? 'ຢືນຢັນສຳເລັດຮອບ'
+                          : 'Confirm Completed'}
+                      </span>
                     </button>
                   ))}
                 {mySlot?.status !== 'Complete' && (
@@ -879,7 +1031,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     type="button"
                     onClick={() => setPendingCancelShift(shift)}
                     disabled={isBusy}
-                    className="min-h-[36px] rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    className="min-h-[34px] w-full rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-center text-xs font-semibold leading-tight text-rose-800 hover:bg-rose-100 disabled:opacity-50"
                   >
                     {lang === 'lo'
                       ? 'ຂໍຍົກເລີກ (< 7 ວັນ)'
@@ -896,36 +1048,50 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     )}
                     target="_blank"
                     rel="noreferrer"
-                    className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-[#FB5A0A]/12 px-2.5 py-1 text-[11px] font-semibold text-[#111111] hover:bg-[#FB5A0A]/20 whitespace-nowrap"
+                    className="min-h-[32px] w-full inline-flex items-center justify-center gap-1 rounded-lg bg-[#FB5A0A]/12 px-2.5 py-1 text-center text-[11px] font-semibold leading-tight text-[#111111] hover:bg-[#FB5A0A]/20"
                   >
                     <MessageCircle className="h-3.5 w-3.5 shrink-0 text-[#FB5A0A]" />
-                    {lang === 'lo' ? 'ສົ່ງຂໍ້ຄວາມຫາຜູ້ນຳ' : 'WhatsApp Lead'}
+                    <span>
+                      {lang === 'lo' ? 'ສົ່ງຂໍ້ຄວາມຫາຜູ້ນຳ' : 'WhatsApp Lead'}
+                    </span>
                   </a>
                 )}
               </div>
             </div>
           ) : (
-            <div className="flex flex-col items-end gap-1.5">
-              {onConfirmMyCompletion &&
+            <div className="flex w-full flex-col items-stretch gap-1.5">
+              {/* Regular volunteers see their own Confirm Completed button here.
+                  Admins & Volunteer Leaders use per-person controls + Confirm All / Shift above to avoid duplicates. */}
+              {!isLead &&
+                onConfirmMyCompletion &&
                 mySlot &&
                 (mySlot.status === 'Complete' ? (
-                  <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 whitespace-nowrap">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    {lang === 'lo' ? 'ສຳເລັດ (ຢືນຢັນແລ້ວ)' : 'Completed (Verified)'}
-                  </span>
-                ) : mySlot.completionConfirm?.status === 'volunteer_confirmed' ? (
-                  <div className="flex items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-900 whitespace-nowrap">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-center text-[11px] font-semibold leading-tight text-emerald-800">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>
                       {lang === 'lo'
-                        ? 'ຢືນຢັນແລ້ວ · ລໍຖ້າຜູ້ນຳກວດ'
-                        : 'Confirmed · Awaiting Lead Verify'}
+                        ? 'ສຳເລັດ (ຢືນຢັນແລ້ວ)'
+                        : 'Completed (Verified)'}
+                    </span>
+                  </span>
+                ) : mySlot.completionConfirm?.status ===
+                  'volunteer_confirmed' ? (
+                  <div className="flex flex-col gap-1">
+                    <span className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-center text-[11px] font-semibold leading-tight text-sky-900">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {lang === 'lo'
+                          ? 'ຢືນຢັນແລ້ວ · ລໍຖ້າຜູ້ນຳກວດ'
+                          : 'Confirmed · Awaiting Verify'}
+                      </span>
                     </span>
                     <button
                       type="button"
-                      onClick={() => void handleConfirmMyCompletion(shift, false)}
+                      onClick={() =>
+                        void handleConfirmMyCompletion(shift, false)
+                      }
                       disabled={isBusy}
-                      className="min-h-[30px] rounded-lg border border-neutral-300 bg-white px-2 py-1 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
+                      className="min-h-[28px] w-full rounded-lg border border-neutral-300 bg-white px-2 py-1 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
                     >
                       {lang === 'lo' ? 'ຍົກເລີກ' : 'Undo'}
                     </button>
@@ -935,10 +1101,12 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                     type="button"
                     onClick={() => void handleConfirmMyCompletion(shift, true)}
                     disabled={isBusy}
-                    className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    className="min-h-[34px] w-full inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1.5 text-center text-xs font-semibold leading-tight text-white hover:bg-emerald-800 disabled:opacity-50"
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    {lang === 'lo' ? 'ຢືນຢັນສຳເລັດຮອບ' : 'Confirm Completed'}
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {lang === 'lo' ? 'ຢືນຢັນສຳເລັດຮອບ' : 'Confirm Completed'}
+                    </span>
                   </button>
                 ))}
               {mySlot?.status !== 'Complete' && (
@@ -946,7 +1114,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   type="button"
                   onClick={() => void handleLeave(shift)}
                   disabled={isBusy}
-                  className="min-h-[34px] rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="min-h-[34px] w-full rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-center text-xs font-semibold leading-tight text-rose-800 hover:bg-rose-100 disabled:opacity-50"
                 >
                   {isBusy
                     ? lang === 'lo'
@@ -959,7 +1127,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           )
         ) : locked && !isLead ? (
           <div className="space-y-1 text-right">
-            <div className="inline-flex items-center gap-1 text-[11px] font-medium text-[#FB5A0A]">
+            <div className="inline-flex items-center justify-end gap-1 text-[11px] font-medium text-[#FB5A0A]">
               <Lock className="h-3.5 w-3.5 shrink-0" />
               <span>{copy.schedule.lockedBadge}</span>
             </div>
@@ -967,18 +1135,20 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               type="button"
               onClick={() => handleJoin(shift)}
               disabled={isBusy}
-              className={`min-h-[36px] inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 ${
+              className={`min-h-[34px] w-full inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-center text-xs font-semibold leading-tight disabled:opacity-50 ${
                 !isExemptUser && cap.needsAdminApproval
                   ? 'border border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#111111] hover:bg-[#FB5A0A]/20'
                   : 'bg-[#FB5A0A] text-white hover:bg-[#E04D05]'
               }`}
             >
-              <UserPlus className="h-3.5 w-3.5" />
-              {isBusy
-                ? lang === 'lo'
-                  ? 'ກຳລັງເຂົ້າຮ່ວມ...'
-                  : 'Joining...'
-                : joinLabel}
+              <UserPlus className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {isBusy
+                  ? lang === 'lo'
+                    ? 'ກຳລັງເຂົ້າຮ່ວມ...'
+                    : 'Joining...'
+                  : joinLabel}
+              </span>
             </button>
           </div>
         ) : (
@@ -986,18 +1156,20 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             type="button"
             onClick={() => handleJoin(shift)}
             disabled={isBusy}
-            className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 ${
+            className={`min-h-[34px] w-full inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-center text-xs font-semibold leading-tight disabled:opacity-50 ${
               !isExemptUser && cap.needsAdminApproval
                 ? 'border border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#111111] hover:bg-[#FB5A0A]/20'
                 : 'bg-[#FB5A0A] text-white hover:bg-[#E04D05]'
             }`}
           >
-            <UserPlus className="h-3.5 w-3.5" />
-            {isBusy
-              ? lang === 'lo'
-                ? 'ກຳລັງເຂົ້າຮ່ວມ...'
-                : 'Joining...'
-              : joinLabel}
+            <UserPlus className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {isBusy
+                ? lang === 'lo'
+                  ? 'ກຳລັງເຂົ້າຮ່ວມ...'
+                  : 'Joining...'
+                : joinLabel}
+            </span>
           </button>
         )}
       </div>
@@ -1051,14 +1223,14 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             <button
               type="button"
               onClick={() => onToggleFollowShift(shift.id)}
-              className={`min-h-[38px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[38px] flex-1 min-w-[96px] inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 isFollowed
                   ? 'border-[#FB5A0A]/40 bg-[#FB5A0A]/10 text-[#FB5A0A] hover:bg-[#FB5A0A]/20'
                   : 'border-neutral-200 bg-[#FCFCFA] text-[#111111] hover:border-[#FB5A0A]/50'
               }`}
             >
               <Bookmark
-                className={`h-3.5 w-3.5 ${
+                className={`h-3.5 w-3.5 shrink-0 ${
                   isFollowed ? 'fill-[#FB5A0A] text-[#FB5A0A]' : 'text-neutral-500'
                 }`}
               />
@@ -1079,13 +1251,13 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 activeIdeaShiftId === shift.id ? null : shift.id,
               )
             }
-            className={`min-h-[38px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+            className={`min-h-[38px] flex-1 min-w-[96px] inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
               activeIdeaShiftId === shift.id
                 ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A]'
                 : 'border-neutral-200 bg-[#FCFCFA] text-[#111111] hover:border-[#FB5A0A]/50'
             }`}
           >
-            <Plus className="h-3.5 w-3.5 text-[#FB5A0A]" />
+            <Plus className="h-3.5 w-3.5 shrink-0 text-[#FB5A0A]" />
             {copy.schedule.addIdea}
           </button>
 
@@ -1093,13 +1265,52 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             <button
               type="button"
               onClick={() => onOpenEditShift(shift)}
-              className="min-h-[38px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-3 py-1.5 text-xs font-semibold text-[#FB5A0A] hover:bg-[#FB5A0A]/20 whitespace-nowrap"
+              className="min-h-[38px] flex-1 min-w-[96px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-3 py-1.5 text-xs font-semibold text-[#FB5A0A] hover:bg-[#FB5A0A]/20 whitespace-nowrap"
             >
-              <Edit3 className="h-3.5 w-3.5" />
+              <Edit3 className="h-3.5 w-3.5 shrink-0" />
               {lang === 'lo' ? 'ແກ້ໄຂຮອບ' : 'Edit Shift'}
             </button>
           )}
         </div>
+
+        {/* Shift-level Confirm All / Shift button for Admin & same-shift Leader */}
+        {(() => {
+          const canManageConfirm = canManageShiftAttendance(shift);
+          const pendingConfirmList = canManageConfirm
+            ? getPendingConfirmParticipants(shift)
+            : [];
+          const canConfirmAllNow =
+            isAdmin || isShiftAtOrAfterDailyConfirmWindow(shift, nowMs);
+          if (
+            !onConfirmAllShift ||
+            !canManageConfirm ||
+            pendingConfirmList.length === 0
+          ) {
+            return null;
+          }
+          return (
+            <button
+              type="button"
+              onClick={() => void handleConfirmAllShiftClick(shift)}
+              disabled={isBusy || !canConfirmAllNow}
+              title={
+                !canConfirmAllNow
+                  ? lang === 'lo'
+                    ? 'ເປີດໃຫ້ຜູ້ນຳອາສາຕັ້ງແຕ່ 22:00 ຂອງມື້ເຮັດວຽກ (ຫຼື ຜູ້ດູແລລະບົບຢືນຢັນໄດ້ທຸກເວລາ)'
+                    : 'Opens for Volunteer Leaders at 22:00 on shift day (Admin can confirm anytime)'
+                  : undefined
+              }
+              className="min-h-[42px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <span>
+                {lang === 'lo'
+                  ? `ຢືນຢັນທັງໝົດ / ຮອບ (${pendingConfirmList.length})`
+                  : `Confirm All / Shift (${pendingConfirmList.length})`}
+              </span>
+            </button>
+          );
+        })()}
 
         {/* Primary Action Row */}
         {joined ? (
@@ -1211,7 +1422,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             </div>
           ) : (
             <div className="space-y-2">
-              {onConfirmMyCompletion &&
+              {!isLead &&
+                onConfirmMyCompletion &&
                 mySlot &&
                 (mySlot.status === 'Complete' ? (
                   <div className="flex items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
@@ -1341,6 +1553,30 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 >
                   <Plus className="h-4 w-4" />
                   {lang === 'lo' ? 'ເພີ່ມຮອບອາສາໃໝ່' : 'Add New Shift'}
+                </button>
+              )}
+              {isVolunteerLead && (
+                <button
+                  type="button"
+                  onClick={() => setMaskLeaderContacts((prev) => !prev)}
+                  className={`min-h-[38px] sm:min-h-[40px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    maskLeaderContacts
+                      ? 'border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#FB5A0A]'
+                      : 'border-neutral-300 bg-white text-[#111111] hover:border-[#FB5A0A]'
+                  }`}
+                >
+                  {maskLeaderContacts ? (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                  {maskLeaderContacts
+                    ? lang === 'lo'
+                      ? 'ເຊື່ອງເບີ/ອີເມວຢູ່'
+                      : 'Contacts Masked'
+                    : lang === 'lo'
+                      ? 'ເຊື່ອງເບີ/ອີເມວ'
+                      : 'Mask Contacts'}
                 </button>
               )}
             </div>
@@ -1808,19 +2044,19 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       ) : (
         <>
           {/* Desktop Data Table */}
-          <div className="hidden lg:block overflow-x-auto rounded-2xl bg-white border border-neutral-200">
+          <div className="hidden xl:block overflow-x-auto rounded-2xl bg-white border border-neutral-200">
             <table className="w-full border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-neutral-200 bg-[#FCFCFA] text-xs font-semibold text-[#111111]">
-                  <th className="px-4 py-3.5 whitespace-nowrap">{copy.schedule.colDate}</th>
-                  <th className="px-4 py-3.5 whitespace-nowrap">{copy.schedule.colTime}</th>
-                  <th className="px-4 py-3.5">{copy.schedule.colActivities}</th>
-                  <th className="px-4 py-3.5 whitespace-nowrap">{copy.schedule.colSpeak}</th>
-                  <th className="px-4 py-3.5 whitespace-nowrap">{copy.schedule.colRole}</th>
-                  <th className="px-4 py-3.5">{copy.schedule.colInfo}</th>
-                  <th className="px-4 py-3.5 whitespace-nowrap">{copy.schedule.colStatus}</th>
-                  <th className="px-4 py-3.5 whitespace-nowrap">{copy.schedule.colCapacity}</th>
-                  <th className="px-4 py-3.5 text-right whitespace-nowrap">
+                  <th className="px-3 py-3 whitespace-nowrap">{copy.schedule.colDate}</th>
+                  <th className="px-3 py-3 whitespace-nowrap">{copy.schedule.colTime}</th>
+                  <th className="px-3 py-3">{copy.schedule.colActivities}</th>
+                  <th className="px-3 py-3 whitespace-nowrap">{copy.schedule.colSpeak}</th>
+                  <th className="px-3 py-3">{copy.schedule.colRole}</th>
+                  <th className="px-3 py-3">{copy.schedule.colInfo}</th>
+                  <th className="px-3 py-3 whitespace-nowrap">{copy.schedule.colStatus}</th>
+                  <th className="px-3 py-3 whitespace-nowrap">{copy.schedule.colCapacity}</th>
+                  <th className="w-[178px] min-w-[168px] pl-2.5 pr-3.5 py-3 text-right whitespace-nowrap">
                     {copy.schedule.colAction}
                   </th>
                 </tr>
@@ -1849,7 +2085,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                           : 'hover:bg-[#FCFCFA]'
                       }`}
                     >
-                      <td className="px-4 py-3.5 font-semibold text-[#111111] whitespace-nowrap">
+                      <td className="px-3 py-3 font-semibold text-[#111111] whitespace-nowrap">
                         <div>{formatDateWithYear(shift.date, lang)}</div>
                         {!shift.isPrepWindow && (timing.isTomorrowOnPlan || timing.isUpcoming) && (
                           <div className="mt-1">
@@ -1871,13 +2107,13 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-3.5 font-mono-tabular text-xs text-neutral-700 whitespace-nowrap">
+                      <td className="px-3 py-3 font-mono-tabular text-xs text-neutral-700 whitespace-nowrap">
                         <div className="font-semibold text-[#111111]">{shift.timeRange}</div>
                         <div className="text-neutral-600">
                           {getPeriodLabel(shift.period, lang)}
                         </div>
                       </td>
-                      <td className="px-4 py-3.5 min-w-[240px]">
+                      <td className="px-3 py-3 min-w-[175px]">
                         <div className="font-semibold text-[#111111]">
                           {getShiftActivitiesText(shift, lang)}
                         </div>
@@ -1934,15 +2170,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                           </button>
                         )}
                       </td>
-                      <td className="px-4 py-3.5 text-xs font-semibold text-[#111111] whitespace-nowrap">
+                      <td className="px-3 py-3 text-xs font-semibold text-[#111111]">
                         {distinctLangs.length > 0
                           ? distinctLangs
                               .map((l) => getSpokenLangLabel(l, lang))
                               .join(' / ')
                           : getSpokenLangLabel('LA', lang)}
                       </td>
-                      <td className="px-4 py-3.5 text-xs text-neutral-700 whitespace-nowrap">
-                        <div className="font-semibold text-[#111111]">
+                      <td className="px-3 py-3 text-xs text-neutral-700 max-w-[140px]">
+                        <div className="font-semibold text-[#111111] break-words">
                           {localizedRoleLabel ||
                             (distinctRoles.length > 0
                               ? distinctRoles
@@ -1951,18 +2187,20 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                               : getRoleLabel('Volunteer', lang))}
                         </div>
                         {localizedRoleLabel && distinctRoles.length > 0 && (
-                          <div className="mt-0.5 text-[11px] text-neutral-600">
+                          <div className="mt-0.5 text-[11px] text-neutral-600 break-words">
                             {distinctRoles.map((r) => getRoleLabel(r, lang)).join(', ')}
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-3.5 min-w-[230px]">
+                      <td className="px-3 py-3 min-w-[195px]">
                         <div className="space-y-1.5">
                           {shift.participants.map((p) => {
                             const mode = getParticipantMode(p, shift);
                             const isPending =
                               getParticipantApprovalStatus(p) === 'pending_admin';
                             const modeLabel = getModeLabel(mode, lang);
+                            const contact = getParticipantContactDisplay(shift, p);
+                            const canVerifyThisShift = canManageShiftAttendance(shift);
                             return (
                               <div key={p.id} className="text-xs leading-snug">
                                 <span className="font-semibold text-[#111111]">
@@ -2015,9 +2253,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                     {lang === 'lo' ? 'ບໍ່ໄດ້ມາ' : 'Not Show Up'}
                                   </span>
                                 )}
-                                <div className="font-mono-tabular text-[11px] text-neutral-600">
-                                  {p.phone}
-                                  {p.email ? ` · ${p.email}` : ''}
+                                <div className="font-mono-tabular text-[11px] text-neutral-600 break-all">
+                                  {contact.phone}
+                                  {contact.email ? ` · ${contact.email}` : ''}
                                 </div>
                                 {p.cancelRequest?.status === 'pending_approval' && (
                                   <div className="mt-1 rounded bg-[#FCFCFA] border border-[#FB5A0A]/30 px-2 py-1 text-[10px] text-[#111111]">
@@ -2028,7 +2266,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                   </div>
                                 )}
                                 {p.cancelRequest?.status === 'pending_approval' &&
-                                  isLead &&
+                                  canVerifyThisShift &&
                                   onDecideCancelRequest && (
                                     <div className="mt-1 flex items-center gap-1.5">
                                       <button
@@ -2058,7 +2296,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                 {!isPending &&
                                   p.status === 'Pending' &&
                                   p.cancelRequest?.status !== 'pending_approval' &&
-                                  isLead &&
+                                  canVerifyThisShift &&
                                   onVerifyCompletion && (
                                     <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                       <button
@@ -2134,7 +2372,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                           })}
                         </div>
                       </td>
-                      <td className="px-4 py-3.5 whitespace-nowrap">
+                      <td className="px-3 py-3 whitespace-nowrap">
                         {isLead ? (
                           <select
                             aria-label={
@@ -2146,7 +2384,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                             onChange={(e) =>
                               onUpdateStatus(shift, e.target.value as ShiftStatus)
                             }
-                            className="min-h-[34px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium text-[#111111]"
+                            className="min-h-[34px] rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs font-medium text-[#111111]"
                           >
                             <option value="Pending">
                               {getStatusLabel('Pending', lang)}
@@ -2172,7 +2410,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3.5 whitespace-nowrap">
+                      <td className="px-3 py-3 whitespace-nowrap">
                         <div className="font-mono-tabular text-xs font-bold text-[#111111]">
                           {cap.regularCount}/{cap.standardLimit}{' '}
                           <span className="font-normal text-neutral-600">{volUnit}</span>
@@ -2191,7 +2429,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                         )}
                         <div className="mt-0.5">{renderCapacityLabel(shift)}</div>
                       </td>
-                      <td className="px-4 py-3.5 text-right">{renderActionCell(shift)}</td>
+                      <td className="w-[178px] min-w-[168px] max-w-[200px] pl-2.5 pr-3.5 py-3 text-right align-top">
+                        {renderActionCell(shift)}
+                      </td>
                     </tr>
                   );
                 })}
@@ -2200,7 +2440,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           </div>
 
           {/* Mobile & Tablet Card List */}
-          <div className="grid gap-4 lg:hidden">
+          <div className="grid gap-4 xl:hidden">
             {filteredShifts.map((shift) => {
               const cap = getShiftCapacityState(shift);
               const localizedRoleLabel = getShiftRoleLabelText(shift, lang);
@@ -2389,9 +2629,24 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                     {getSpokenLangLabel(p.languages, lang)}
                                   </p>
                                 </div>
-                                <span className="font-mono-tabular text-[11px] text-neutral-600 shrink-0 pt-0.5">
-                                  {p.phone}
-                                </span>
+                                {(() => {
+                                  const contact = getParticipantContactDisplay(
+                                    shift,
+                                    p,
+                                  );
+                                  return (
+                                    <div className="text-right shrink-0 pt-0.5 max-w-[55%]">
+                                      <div className="font-mono-tabular text-[11px] text-neutral-700">
+                                        {contact.phone}
+                                      </div>
+                                      {contact.email && (
+                                        <div className="text-[10px] text-neutral-500 break-all">
+                                          {contact.email}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </div>
 
                               {p.cancelRequest?.status ===
@@ -2409,7 +2664,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                               )}
 
                               {p.cancelRequest?.status === 'pending_approval' &&
-                                isLead &&
+                                canManageShiftAttendance(shift) &&
                                 onDecideCancelRequest && (
                                   <div className="flex items-center gap-1.5 pt-0.5">
                                     <button
@@ -2448,7 +2703,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                               {!isPending &&
                                 p.status === 'Pending' &&
                                 p.cancelRequest?.status !== 'pending_approval' &&
-                                isLead &&
+                                canManageShiftAttendance(shift) &&
                                 onVerifyCompletion && (
                                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                                     <button

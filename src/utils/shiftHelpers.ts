@@ -1156,6 +1156,65 @@ export function normalizePhoneKey(phone?: string): string {
   return digits;
 }
 
+export function isMaskedContactValue(value?: string): boolean {
+  return Boolean(value && (value.includes('•') || value.includes('*')));
+}
+
+export function isViewerInSameShift(
+  shift: Pick<ShiftSlot, 'leaders' | 'participants'>,
+  viewer?: Pick<VolunteerUser, 'id' | 'fullName' | 'nickname' | 'phone'> | null,
+): boolean {
+  if (!viewer) return false;
+  const viewerNameNorm = viewer.fullName.trim().toLowerCase();
+  const viewerNickNorm = (viewer.nickname || '').trim().toLowerCase();
+  const viewerPhoneKey = normalizePhoneKey(viewer.phone);
+
+  if (
+    Array.isArray(shift.leaders) &&
+    shift.leaders.some((leader) => {
+      const l = String(leader || '').trim().toLowerCase();
+      if (!l) return false;
+      return (
+        (viewerNameNorm && l === viewerNameNorm) ||
+        (viewerNickNorm && l === viewerNickNorm)
+      );
+    })
+  ) {
+    return true;
+  }
+
+  return (shift.participants || []).some((p) => {
+    if (p.volunteerId && p.volunteerId === viewer.id) return true;
+    const pPhoneKey = normalizePhoneKey(p.phone);
+    if (viewerPhoneKey.length >= 7 && pPhoneKey === viewerPhoneKey) return true;
+    if (
+      p.phone &&
+      isMaskedContactValue(p.phone) &&
+      viewerNameNorm &&
+      p.name.trim().toLowerCase() === viewerNameNorm
+    ) {
+      const pTail = p.phone.replace(/\D/g, '').slice(-4);
+      const vTail = viewerPhoneKey.slice(-4);
+      if (!pTail || !vTail || pTail === vTail) return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * Daily confirmation window opens at 22:00 Asia/Vientiane (UTC+7) on the shift date.
+ */
+export function isShiftAtOrAfterDailyConfirmWindow(
+  shift: Pick<ShiftSlot, 'date'>,
+  nowMs: number = Date.now(),
+): boolean {
+  const dateStr = (shift.date || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const thresholdMs = Date.parse(`${dateStr}T22:00:00+07:00`);
+  if (!Number.isFinite(thresholdMs)) return false;
+  return nowMs >= thresholdMs;
+}
+
 export function screenDuplicateParticipantsClient(
   input: {
     fullName?: string;

@@ -101,6 +101,7 @@ export interface ShiftCompletionConfirmation {
 export interface ShiftParticipant {
   id: string;
   volunteerId?: string;
+  accountKey?: string;
   name: string;
   nickname?: string;
   phone: string;
