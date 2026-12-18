@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -63,6 +63,7 @@ import {
 } from '../utils/shiftHelpers.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { CancelShiftRequestModal } from './CancelShiftRequestModal.tsx';
+import { normalizePhoneKey } from '../utils/phoneAuth.ts';
 
 interface ScheduleTabProps {
   lang: UILanguage;
@@ -173,6 +174,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const [ideaDrafts, setIdeaDrafts] = useState<Record<string, string>>({});
   const [activeIdeaShiftId, setActiveIdeaShiftId] = useState<string | null>(null);
   const [busyShiftId, setBusyShiftId] = useState<string | null>(null);
+  const confirmJoinLockRef = useRef(false);
   const [pendingJoinShift, setPendingJoinShift] = useState<ShiftSlot | null>(null);
   const [pendingCancelShift, setPendingCancelShift] = useState<ShiftSlot | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -306,13 +308,26 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
 
   const getUserSlotInShift = (shift: ShiftSlot): ShiftParticipant | undefined => {
     if (!currentUser) return undefined;
-    const userPhoneDigits = currentUser.phone.replace(/\D/g, '');
-    return shift.participants.find(
-      (p) =>
-        p.volunteerId === currentUser.id ||
-        (userPhoneDigits.length >= 7 &&
-          p.phone.replace(/\D/g, '') === userPhoneDigits),
-    );
+    const userPhoneKey = normalizePhoneKey(currentUser.phone);
+    const userNameNorm = currentUser.fullName.trim().toLowerCase();
+    return shift.participants.find((p) => {
+      if (p.volunteerId && p.volunteerId === currentUser.id) return true;
+      const pPhoneKey = normalizePhoneKey(p.phone);
+      if (userPhoneKey.length >= 7 && pPhoneKey === userPhoneKey) return true;
+      // Cloud-synced public shifts mask volunteer phone numbers (e.g. "020 •••• 1234"):
+      // match by exact volunteer name + matching last 4 digits if phone is masked
+      if (
+        p.phone &&
+        /[•*]/.test(p.phone) &&
+        userNameNorm &&
+        p.name.trim().toLowerCase() === userNameNorm
+      ) {
+        const pTail = p.phone.replace(/\D/g, '').slice(-4);
+        const uTail = userPhoneKey.slice(-4);
+        if (!pTail || !uTail || pTail === uTail) return true;
+      }
+      return false;
+    });
   };
 
   const handleExportCsv = () => {
@@ -354,7 +369,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   };
 
   const handleConfirmJoin = async () => {
-    if (!pendingJoinShift) return;
+    if (!pendingJoinShift || confirmJoinLockRef.current) return;
+    confirmJoinLockRef.current = true;
     const shift = pendingJoinShift;
     setBusyShiftId(shift.id);
     setFeedback(null);
@@ -401,6 +417,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               : 'Could not join shift.',
       });
     } finally {
+      confirmJoinLockRef.current = false;
       setBusyShiftId(null);
     }
   };

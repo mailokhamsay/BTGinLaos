@@ -117,6 +117,7 @@ export default function App() {
         'my-certificate' ||
         window.location.hash === '#certificate'),
   );
+  const inFlightJoinShiftsRef = useRef<Set<string>>(new Set());
   const [shifts, setShifts] = useState<ShiftSlot[]>([]);
   const [directory, setDirectory] = useState<SupportDirectoryState | undefined>(
     undefined,
@@ -773,6 +774,11 @@ export default function App() {
       return false;
     }
 
+    if (inFlightJoinShiftsRef.current.has(shift.id)) {
+      return false;
+    }
+    inFlightJoinShiftsRef.current.add(shift.id);
+
     const previousShift = structuredClone(shift);
     const userPhoneKey = normalizePhoneKey(currentUser.phone);
     const alreadyJoined = shift.participants.some(
@@ -818,11 +824,15 @@ export default function App() {
         undefined,
         config.webAppUrl || undefined,
       );
-      // Reconcile optimistic state with authoritative server shift
+      // Reconcile optimistic state with authoritative saved shift
       replaceShiftInState(res.shift);
       setRealtimeSyncTick((t) => t + 1);
       refreshNotifications();
-      void fetchSchedule({ silent: true });
+      // On live Express backend, re-fetch to pull any concurrent edits;
+      // on static host, Firestore onSnapshot already streams authoritative shifts.
+      if (!isStaticHostMode()) {
+        void fetchSchedule({ silent: true });
+      }
 
       const joinedShift = res.shift;
       pushUndoAction(
@@ -834,7 +844,9 @@ export default function App() {
           replaceShiftInState(left.shift);
           setRealtimeSyncTick((t) => t + 1);
           refreshNotifications();
-          void fetchSchedule({ silent: true });
+          if (!isStaticHostMode()) {
+            void fetchSchedule({ silent: true });
+          }
         },
       );
       return res.pendingAdminApproval;
@@ -843,6 +855,8 @@ export default function App() {
       replaceShiftInState(previousShift);
       void fetchSchedule({ silent: true });
       throw err;
+    } finally {
+      inFlightJoinShiftsRef.current.delete(shift.id);
     }
   };
 

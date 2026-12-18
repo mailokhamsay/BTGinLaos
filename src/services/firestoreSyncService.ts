@@ -51,6 +51,23 @@ let cachedCloudGuidelines: GuidelineSection[] | null = null;
 let cachedCloudDirectory: SupportDirectoryState | null = null;
 let cachedCloudCertificates: CertificateVerificationRecord[] = [];
 let hasSyncedCloudCertificates = false;
+let activeCloudActorPhone: string | null = null;
+
+export function setActiveCloudActorPhone(phone: string | null | undefined): void {
+  const cleaned = typeof phone === 'string' ? phone.trim() : '';
+  activeCloudActorPhone = cleaned || null;
+}
+
+export function getActiveCloudActorPhone(): string | null {
+  return activeCloudActorPhone;
+}
+
+function updateCachedCloudShift(updated: ShiftSlot): void {
+  const idx = cachedCloudShifts.findIndex((s) => s.id === updated.id);
+  if (idx >= 0) {
+    cachedCloudShifts = cachedCloudShifts.map((s, i) => (i === idx ? updated : s));
+  }
+}
 
 export function hasLiveCloudSchedule(): boolean {
   return hasSyncedCloudShifts && cloudShiftsCount > 0;
@@ -608,11 +625,150 @@ export async function fetchLiveCloudSnapshot(): Promise<{
   }
 }
 
+async function resolveActorAccountKey(
+  actorPhoneOverride?: string | null,
+): Promise<string> {
+  const phone = actorPhoneOverride?.trim() || activeCloudActorPhone || '';
+  if (!phone) return '';
+  return computePhoneAccountKey(phone);
+}
+
+/**
+ * Atomically merges a newly joined volunteer into Firestore `/shifts/{shiftId}`
+ * so concurrent joins across browsers never overwrite each other and the shift
+ * record is confirmed saved BEFORE any notification is created.
+ */
+export async function joinCloudShiftParticipant(
+  shift: ShiftSlot,
+  newParticipant: ShiftParticipant,
+  actorUser?: Pick<VolunteerUser, 'phone'> | null,
+): Promise<{ saved: boolean; shift: ShiftSlot }> {
+  if (!isFirebaseReady() || !db) {
+    return { saved: false, shift };
+  }
+
+  const isAdmin = isFirebaseAdminUser();
+  const isFbSignedIn = isFirebaseSignedIn();
+  const actorAccountKey = await resolveActorAccountKey(actorUser?.phone);
+
+  if (!isFbSignedIn && !actorAccountKey) {
+    return { saved: false, shift };
+  }
+
+  const docId = sanitizeFirestoreId(shift.id, 'shift');
+  const shiftRef = doc(db, 'shifts', docId);
+
+  try {
+    const existingSnap = await getDocFromServer(shiftRef).catch(() =>
+      getDoc(shiftRef),
+    );
+    const existingData = existingSnap.exists()
+      ? (existingSnap.data() as Record<string, unknown>)
+      : null;
+
+    if (!existingData) {
+      if (isAdmin) {
+        const { payload } = buildShiftDocPayload(shift, null);
+        await setDoc(shiftRef, payload);
+        updateCachedCloudShift(shift);
+        return { saved: true, shift };
+      }
+      // Shift does not exist in Firestore yet (local-only schedule)
+      return { saved: false, shift };
+    }
+
+    const existingShift = docToShiftSlot(existingData, docId);
+    const existingParticipants = Array.isArray(existingShift.participants)
+      ? existingShift.participants
+      : [];
+
+    const newPhoneKey = normalizePhoneKey(newParticipant.phone);
+    const alreadyInCloud = existingParticipants.some(
+      (p) =>
+        (newParticipant.volunteerId &&
+          p.volunteerId === newParticipant.volunteerId) ||
+        p.id === newParticipant.id ||
+        (newPhoneKey.length >= 7 &&
+          normalizePhoneKey(p.phone) === newPhoneKey),
+    );
+
+    const sanitizedNew = sanitizeParticipantsForPublicCloud([newParticipant])[0];
+    const mergedCloudParticipants = alreadyInCloud
+      ? sanitizeParticipantsForPublicCloud(existingParticipants)
+      : sanitizeParticipantsForPublicCloud([
+          ...existingParticipants,
+          sanitizedNew,
+        ]);
+
+    const mergedDisplayParticipants = alreadyInCloud
+      ? existingParticipants.map((p) =>
+          (newParticipant.volunteerId &&
+            p.volunteerId === newParticipant.volunteerId) ||
+          p.id === newParticipant.id
+            ? { ...p, ...newParticipant }
+            : p,
+        )
+      : [...existingParticipants, newParticipant];
+
+    const mergedShift: ShiftSlot = {
+      ...existingShift,
+      leaders:
+        shift.leaders.length > existingShift.leaders.length
+          ? shift.leaders
+          : existingShift.leaders,
+      participants: mergedDisplayParticipants,
+    };
+
+    if (isAdmin) {
+      const { payload } = buildShiftDocPayload(
+        mergedShift,
+        (existingData.createdAt as Timestamp | undefined) ?? null,
+      );
+      await setDoc(shiftRef, payload);
+      updateCachedCloudShift({
+        ...mergedShift,
+        participants: mergedCloudParticipants,
+      });
+      return { saved: true, shift: mergedShift };
+    }
+
+    const updatePayload: Record<string, unknown> = {
+      participants: mergedCloudParticipants,
+      activityIdeas: sanitizeIdeasForCloud(
+        Array.isArray(existingShift.activityIdeas)
+          ? existingShift.activityIdeas
+          : [],
+      ),
+      updatedAt: serverTimestamp(),
+    };
+    if (actorAccountKey) {
+      updatePayload.lastActorAccountKey = actorAccountKey;
+    }
+
+    await updateDoc(shiftRef, updatePayload);
+    updateCachedCloudShift({
+      ...mergedShift,
+      participants: mergedCloudParticipants,
+    });
+    return { saved: true, shift: mergedShift };
+  } catch (error) {
+    console.error(`[CloudShift] Failed to save join for shifts/${docId}:`, error);
+    handleFirestoreError(error, OperationType.WRITE, `shifts/${docId}`);
+  }
+}
+
 export async function upsertCloudShift(
   shift: ShiftSlot,
   baselineShiftsToSeedIfEmpty?: ShiftSlot[],
+  actorUser?: Pick<VolunteerUser, 'phone'> | null,
 ): Promise<boolean> {
-  if (!isFirebaseReady() || !db || !isFirebaseSignedIn()) return false;
+  if (!isFirebaseReady() || !db) return false;
+
+  const isAdmin = isFirebaseAdminUser();
+  const isFbSignedIn = isFirebaseSignedIn();
+  const actorAccountKey = await resolveActorAccountKey(actorUser?.phone);
+
+  if (!isFbSignedIn && !actorAccountKey) return false;
 
   const docId = sanitizeFirestoreId(shift.id, 'shift');
   const shiftRef = doc(db, 'shifts', docId);
@@ -622,7 +778,7 @@ export async function upsertCloudShift(
     // publish the full schedule + this shift together so all public users stay in sync.
     if (
       cloudShiftsCount === 0 &&
-      isFirebaseAdminUser() &&
+      isAdmin &&
       baselineShiftsToSeedIfEmpty &&
       baselineShiftsToSeedIfEmpty.length > 0
     ) {
@@ -635,26 +791,39 @@ export async function upsertCloudShift(
       return true;
     }
 
-    const existingSnap = await getDoc(shiftRef);
+    const existingSnap = await getDocFromServer(shiftRef).catch(() =>
+      getDoc(shiftRef),
+    );
     const existingData = existingSnap.exists()
       ? (existingSnap.data() as Record<string, unknown>)
       : null;
 
-    if (existingData && !isFirebaseAdminUser()) {
-      // Tier 2 (Volunteer): targeted update of participants & activityIdeas only
-      await updateDoc(shiftRef, {
-        participants: sanitizeParticipantsForPublicCloud(
-          Array.isArray(shift.participants) ? shift.participants : [],
-        ),
-        activityIdeas: sanitizeIdeasForCloud(
-          Array.isArray(shift.activityIdeas) ? shift.activityIdeas : [],
-        ),
+    if (existingData && !isAdmin) {
+      // Verified volunteer / leader: targeted update of participants & activityIdeas only
+      const sanitizedParticipants = sanitizeParticipantsForPublicCloud(
+        Array.isArray(shift.participants) ? shift.participants : [],
+      );
+      const sanitizedIdeas = sanitizeIdeasForCloud(
+        Array.isArray(shift.activityIdeas) ? shift.activityIdeas : [],
+      );
+      const updatePayload: Record<string, unknown> = {
+        participants: sanitizedParticipants,
+        activityIdeas: sanitizedIdeas,
         updatedAt: serverTimestamp(),
+      };
+      if (actorAccountKey) {
+        updatePayload.lastActorAccountKey = actorAccountKey;
+      }
+      await updateDoc(shiftRef, updatePayload);
+      updateCachedCloudShift({
+        ...shift,
+        participants: sanitizedParticipants,
+        activityIdeas: sanitizedIdeas,
       });
       return true;
     }
 
-    if (!isFirebaseAdminUser()) {
+    if (!isAdmin) {
       return false;
     }
 
@@ -663,6 +832,7 @@ export async function upsertCloudShift(
       (existingData?.createdAt as Timestamp | undefined) ?? null,
     );
     await setDoc(shiftRef, payload);
+    updateCachedCloudShift(shift);
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `shifts/${docId}`);

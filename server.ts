@@ -768,6 +768,32 @@ function collectTargetsByNameOrPhone(
   };
 }
 
+const DEDUP_SHIFT_ACTIONS = new Set<ShiftNotificationAction>([
+  'joined',
+  'canceled',
+  'cancel_requested',
+  'completion_confirmed',
+  'completion_verified',
+]);
+const DEDUP_WINDOW_MS = 10 * 60 * 1000;
+
+function getNotificationDedupKey(n: {
+  action: ShiftNotificationAction;
+  shiftId: string;
+  volunteerPhone?: string;
+  volunteerName?: string;
+  targetUserIds?: string[];
+  actorName?: string;
+}): string {
+  const phoneKey = n.volunteerPhone ? phoneLookupKey(n.volunteerPhone) : '';
+  const identity =
+    phoneKey.length >= 7
+      ? `ph:${phoneKey}`
+      : (n.targetUserIds && n.targetUserIds[0]) ||
+        `nm:${(n.volunteerName || n.actorName || '').trim().toLowerCase()}`;
+  return `${n.action}::${n.shiftId}::${identity}`;
+}
+
 function recordShiftNotification(
   action: ShiftNotificationAction,
   shift: ShiftSlot,
@@ -792,6 +818,28 @@ function recordShiftNotification(
   const readByUserIds =
     options?.markReadForActor && options.actor ? [options.actor.id] : [];
 
+  const displayName = participant.nickname?.trim() || participant.name;
+  const nowMs = Date.now();
+  const dedupKey = getNotificationDedupKey({
+    action,
+    shiftId: shift.id,
+    volunteerPhone: participant.phone,
+    volunteerName: displayName,
+    targetUserIds: participant.volunteerId ? [participant.volunteerId] : targets.targetUserIds,
+  });
+
+  if (DEDUP_SHIFT_ACTIONS.has(action)) {
+    const existingDup = notificationsStore.find((n) => {
+      if (n.action !== action || n.shiftId !== shift.id) return false;
+      const ageMs = Math.abs(nowMs - new Date(n.createdAt).getTime());
+      if (Number.isFinite(ageMs) && ageMs > DEDUP_WINDOW_MS) return false;
+      return getNotificationDedupKey(n) === dedupKey;
+    });
+    if (existingDup) {
+      return existingDup;
+    }
+  }
+
   const notif: ShiftNotification = {
     id: `notif-${crypto.randomUUID().slice(0, 10)}`,
     action,
@@ -800,7 +848,7 @@ function recordShiftNotification(
     shiftTimeRange: shift.timeRange,
     shiftActivities: [...shift.activities],
     shiftLeaders: shift.leaders.map((l) => normalizeLeaderName(l)).filter(Boolean),
-    volunteerName: participant.nickname?.trim() || participant.name,
+    volunteerName: displayName,
     volunteerPhone: participant.phone,
     volunteerRole: participant.role,
     participationMode: participant.participationMode,
@@ -815,7 +863,7 @@ function recordShiftNotification(
     targetUserNames: targets.targetUserNames,
     targetTab: options?.targetTab,
     readByUserIds,
-    createdAt: new Date().toISOString(),
+    createdAt: new Date(nowMs).toISOString(),
   };
   notificationsStore = [notif, ...notificationsStore].slice(0, 300);
   return notif;
@@ -987,9 +1035,29 @@ function getNotificationsForViewer(user: StoredUser): {
   unreadCount: number;
 } {
   syncAutomatedNotifications();
-  const visible = notificationsStore.filter((n) =>
+  const rawVisible = notificationsStore.filter((n) =>
     isUserTargetedByNotification(user, n),
   );
+  const seenRecent = new Map<string, number>();
+  const visible: ShiftNotification[] = [];
+  for (const n of rawVisible) {
+    if (DEDUP_SHIFT_ACTIONS.has(n.action)) {
+      const key = getNotificationDedupKey(n);
+      const ts = new Date(n.createdAt).getTime();
+      const prevTs = seenRecent.get(key);
+      if (
+        prevTs !== undefined &&
+        Number.isFinite(ts) &&
+        Math.abs(prevTs - ts) <= DEDUP_WINDOW_MS
+      ) {
+        continue;
+      }
+      if (Number.isFinite(ts)) {
+        seenRecent.set(key, ts);
+      }
+    }
+    visible.push(n);
+  }
   const unreadCount = visible.filter(
     (n) => !n.readByUserIds.includes(user.id),
   ).length;
@@ -4791,11 +4859,25 @@ async function createServer() {
         ? [...shift.leaders, user.fullName]
         : shift.leaders;
 
+    const previousShift = scheduleStore[idx];
     scheduleStore[idx] = {
       ...shift,
       leaders: updatedLeaders,
       participants: [...shift.participants, newParticipant],
     };
+
+    // Confirm shift record is persisted FIRST before creating any notification
+    try {
+      saveStoreToDisk('schedule');
+    } catch (err) {
+      scheduleStore[idx] = previousShift;
+      console.error('[Shifts] Failed to persist shift join:', err);
+      res.status(500).json({
+        error: 'Failed to save your shift signup. Please try again.',
+      });
+      return;
+    }
+
     const notification = recordShiftNotification(
       'joined',
       scheduleStore[idx],
@@ -4808,7 +4890,7 @@ async function createServer() {
         markReadForActor: !isLeadOrAdminRole(user.preferredRole),
       },
     );
-    saveStoreToDisk();
+    saveStoreToDisk('notifications');
 
     res.json({
       shift: sanitizeScheduleForViewer([scheduleStore[idx]], user)[0],

@@ -94,6 +94,15 @@
         "isPrepWindow": {
           "type": "boolean"
         },
+        "freshLeaderResetV1": {
+          "type": "boolean"
+        },
+        "lastActorAccountKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 128,
+          "pattern": "^ph_[a-f0-9]{40}$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

@@ -30,6 +30,7 @@ import {
   fetchLiveCloudSnapshot,
   getCachedCloudShifts,
   hasLiveCloudSchedule,
+  joinCloudShiftParticipant,
   listCloudVolunteerAccounts,
   publishAllStateToCloud,
   publishShiftsBatchToCloud,
@@ -38,6 +39,7 @@ import {
   saveCloudDirectory,
   saveCloudGuidelines,
   saveCloudLeadGrant,
+  setActiveCloudActorPhone,
   syncVolunteerProfileToCloud,
   upsertCloudShift,
   upsertCloudVolunteerAccount,
@@ -184,6 +186,11 @@ function authHeaders(): HeadersInit {
   }
   return headers;
 }
+
+const inFlightBookShiftRequests = new Map<
+  string,
+  Promise<{ shift: ShiftSlot; pendingAdminApproval: boolean }>
+>();
 
 type BackendResult<T> =
   | { kind: 'ok'; data: T }
@@ -360,9 +367,13 @@ export const apiService = {
         'Authentication required',
       );
       if (res.kind === 'ok') {
-        return res.data.user ?? null;
+        const me = res.data.user ?? null;
+        setActiveCloudActorPhone(me?.phone || null);
+        return me;
       }
-      return staticBackend.getCurrentSession(memorySessionToken);
+      const localMe = staticBackend.getCurrentSession(memorySessionToken);
+      setActiveCloudActorPhone(localMe?.phone || null);
+      return localMe;
     } catch {
       return null;
     }
@@ -370,6 +381,7 @@ export const apiService = {
 
   async logoutSession(): Promise<void> {
     setMemorySessionToken(null);
+    setActiveCloudActorPhone(null);
     staticBackend.logoutSession();
     if (!staticModeDetected) {
       await fetch('/api/auth/logout', {
@@ -397,6 +409,7 @@ export const apiService = {
       );
       if (res.kind === 'ok') {
         setMemorySessionToken(res.data.token);
+        setActiveCloudActorPhone(res.data.user?.phone || null);
         void syncVolunteerProfileToCloud(res.data.user).catch(() => undefined);
         return res.data;
       }
@@ -415,6 +428,7 @@ export const apiService = {
       emailVerified: fbUser.emailVerified,
     });
     setMemorySessionToken(localSession.token);
+    setActiveCloudActorPhone(localSession.user?.phone || null);
     void syncVolunteerProfileToCloud(localSession.user).catch(() => undefined);
     return localSession;
   },
@@ -785,6 +799,7 @@ export const apiService = {
     }
 
     setMemorySessionToken(data.token);
+    setActiveCloudActorPhone(data.user?.phone || null);
     emitLocalRealtimeSync('users');
 
     if (appsScriptUrl) {
@@ -943,6 +958,7 @@ export const apiService = {
     }
 
     setMemorySessionToken(data.token);
+    setActiveCloudActorPhone(data.user?.phone || null);
     emitLocalRealtimeSync('auth');
 
     if (appsScriptUrl) {
@@ -1018,6 +1034,7 @@ export const apiService = {
         ? res.data
         : await staticBackend.resetPasswordWithCode(input);
     setMemorySessionToken(data.token);
+    setActiveCloudActorPhone(data.user?.phone || null);
     if (isFirebaseReady() && data.user) {
       void hashPasswordPortable(input.newPassword)
         .then((hash) => upsertCloudVolunteerAccount(data.user, hash))
@@ -1028,6 +1045,7 @@ export const apiService = {
 
   resetStaticBrowserAuth(): void {
     setMemorySessionToken(null);
+    setActiveCloudActorPhone(null);
     staticBackend.resetStaticBrowserAuth();
   },
 
@@ -1090,6 +1108,9 @@ export const apiService = {
       res.kind === 'ok'
         ? res.data
         : await staticBackend.updateProfile(sanitized, memorySessionToken);
+    if (result.user?.phone) {
+      setActiveCloudActorPhone(result.user.phone);
+    }
     emitLocalRealtimeSync('users');
     if (isFirebaseReady() && result.user) {
       void upsertCloudVolunteerAccount(result.user).catch(() => undefined);
@@ -1107,56 +1128,158 @@ export const apiService = {
     },
     appsScriptUrl?: string,
   ): Promise<{ shift: ShiftSlot; pendingAdminApproval: boolean }> {
-    const res = await tryBackendJson<{
-      shift: ShiftSlot;
-      pendingAdminApproval: boolean;
-    }>(
-      `/api/shifts/${encodeURIComponent(shift.id)}/book`,
-      {
-        method: 'POST',
-        headers: authHeaders(),
-        credentials: 'include',
-        body: JSON.stringify(options || {}),
-      },
-      'Failed to join shift',
-    );
-
-    const data =
-      res.kind === 'ok'
-        ? res.data
-        : staticBackend.bookShift(shift.id, options, memorySessionToken);
-
-    const updatedShift = data.shift as ShiftSlot;
-    emitLocalRealtimeSync('schedule');
-
-    void upsertCloudShift(
-      updatedShift,
-      hasLiveCloudSchedule()
-        ? undefined
-        : staticBackend.getSchedule(memorySessionToken).shifts,
-    ).catch(() => undefined);
-
-    if (appsScriptUrl) {
-      void callAppsScriptPost(appsScriptUrl, {
-        action: 'bookShift',
-        shiftId: shift.id,
-        category: shift.category,
-        date: shift.date,
-        timeRange: shift.timeRange,
-        activities: shift.activities.join(', '),
-        languages: user.languages,
-        role: options?.roleOverride || user.preferredRole,
-        volunteerName: user.fullName,
-        phone: user.phone,
-        email: user.email || '',
-        status: 'Pending',
-      }).catch(() => undefined);
+    const dedupKey = `${shift.id}::${user.id || normalizePhoneKey(user.phone)}`;
+    const existingInFlight = inFlightBookShiftRequests.get(dedupKey);
+    if (existingInFlight) {
+      return existingInFlight;
     }
 
-    return {
-      shift: updatedShift,
-      pendingAdminApproval: Boolean(data.pendingAdminApproval),
-    };
+    const requestPromise = (async () => {
+      if (user.phone) {
+        setActiveCloudActorPhone(user.phone);
+      }
+
+      const res = await tryBackendJson<{
+        shift: ShiftSlot;
+        pendingAdminApproval: boolean;
+      }>(
+        `/api/shifts/${encodeURIComponent(shift.id)}/book`,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+          credentials: 'include',
+          body: JSON.stringify(options || {}),
+        },
+        'Failed to join shift',
+      );
+
+      let updatedShift: ShiftSlot;
+      let pendingAdminApproval = false;
+
+      if (res.kind === 'ok') {
+        updatedShift = res.data.shift as ShiftSlot;
+        pendingAdminApproval = Boolean(res.data.pendingAdminApproval);
+
+        // Mirror newly joined participant to Cloud Firestore so cross-browser / static viewers stay in sync
+        if (isFirebaseReady()) {
+          const userPhoneKey = normalizePhoneKey(user.phone);
+          const matchedParticipant = updatedShift.participants.find(
+            (p) =>
+              p.volunteerId === user.id ||
+              (userPhoneKey.length >= 7 &&
+                normalizePhoneKey(p.phone) === userPhoneKey),
+          );
+          if (matchedParticipant) {
+            await joinCloudShiftParticipant(
+              updatedShift,
+              matchedParticipant,
+              user,
+            ).catch(() => undefined);
+          } else {
+            await upsertCloudShift(
+              updatedShift,
+              hasLiveCloudSchedule()
+                ? undefined
+                : staticBackend.getSchedule(memorySessionToken).shifts,
+              user,
+            ).catch(() => undefined);
+          }
+        }
+      } else {
+        // Static host mode: stage participant locally WITHOUT firing notification yet.
+        // Confirm Cloud Firestore save FIRST, then create the notification only on confirmed save!
+        const localBooked = staticBackend.bookShift(
+          shift.id,
+          { ...(options || {}), skipNotification: true },
+          memorySessionToken,
+        );
+        updatedShift = localBooked.shift;
+        pendingAdminApproval = Boolean(localBooked.pendingAdminApproval);
+
+        if (isFirebaseReady()) {
+          let cloudRes: { saved: boolean; shift: ShiftSlot };
+          try {
+            cloudRes = await joinCloudShiftParticipant(
+              localBooked.shift,
+              localBooked.participant,
+              user,
+            );
+          } catch (cloudErr) {
+            if (hasLiveCloudSchedule()) {
+              staticBackend.rollbackBookShift(
+                shift.id,
+                localBooked.participant.id,
+              );
+              throw new BackendApiError(
+                'Unable to save your shift signup to the cloud database. Please check your internet connection and try again.',
+                { isConnectionError: true },
+              );
+            }
+            console.warn(
+              '[CloudShift] Offline/fallback local shift join (no live cloud schedule):',
+              cloudErr,
+            );
+            cloudRes = { saved: false, shift: localBooked.shift };
+          }
+
+          if (cloudRes.saved) {
+            updatedShift = cloudRes.shift;
+            staticBackend.replaceShift(updatedShift);
+          } else if (hasLiveCloudSchedule()) {
+            staticBackend.rollbackBookShift(
+              shift.id,
+              localBooked.participant.id,
+            );
+            throw new BackendApiError(
+              'Unable to save your shift signup to the shared schedule. Please sign in again and retry.',
+              { status: 403 },
+            );
+          }
+        }
+
+        // Shift record is now confirmed saved — record the joined notification once.
+        staticBackend.recordBookedShiftNotification(
+          updatedShift.id,
+          localBooked.participant,
+          pendingAdminApproval,
+          memorySessionToken,
+        );
+      }
+
+      emitLocalRealtimeSync('schedule');
+      emitLocalRealtimeSync('notifications');
+
+      if (appsScriptUrl) {
+        void callAppsScriptPost(appsScriptUrl, {
+          action: 'bookShift',
+          shiftId: shift.id,
+          category: shift.category,
+          date: shift.date,
+          timeRange: shift.timeRange,
+          activities: shift.activities.join(', '),
+          languages: user.languages,
+          role: options?.roleOverride || user.preferredRole,
+          volunteerName: user.fullName,
+          phone: user.phone,
+          email: user.email || '',
+          status: 'Pending',
+        }).catch(() => undefined);
+      }
+
+      return {
+        shift: updatedShift,
+        pendingAdminApproval,
+      };
+    })();
+
+    inFlightBookShiftRequests.set(dedupKey, requestPromise);
+    try {
+      return await requestPromise;
+    } finally {
+      if (inFlightBookShiftRequests.get(dedupKey) === requestPromise) {
+        inFlightBookShiftRequests.delete(dedupKey);
+      }
+    }
   },
 
   async cancelShift(
@@ -1195,8 +1318,11 @@ export const apiService = {
           }
         : staticBackend.cancelShift(shift.id, options, memorySessionToken);
 
+    if (isFirebaseReady()) {
+      await upsertCloudShift(result.shift).catch(() => undefined);
+    }
     emitLocalRealtimeSync('schedule');
-    void upsertCloudShift(result.shift).catch(() => undefined);
+    emitLocalRealtimeSync('notifications');
     return result;
   },
 
@@ -1238,11 +1364,13 @@ export const apiService = {
             payload,
             memorySessionToken,
           );
-    emitLocalRealtimeSync('schedule');
-    void upsertCloudShift(result.shift).catch(() => undefined);
-    if (result.sourceShift) {
-      void upsertCloudShift(result.sourceShift).catch(() => undefined);
+    if (isFirebaseReady()) {
+      await upsertCloudShift(result.shift).catch(() => undefined);
+      if (result.sourceShift) {
+        await upsertCloudShift(result.sourceShift).catch(() => undefined);
+      }
     }
+    emitLocalRealtimeSync('schedule');
     return result;
   },
 
@@ -1270,8 +1398,10 @@ export const apiService = {
             note,
             memorySessionToken,
           );
+    if (isFirebaseReady()) {
+      await upsertCloudShift(updated).catch(() => undefined);
+    }
     emitLocalRealtimeSync('schedule');
-    void upsertCloudShift(updated).catch(() => undefined);
     return updated;
   },
 
@@ -1301,8 +1431,10 @@ export const apiService = {
             note,
             memorySessionToken,
           );
+    if (isFirebaseReady()) {
+      await upsertCloudShift(updated).catch(() => undefined);
+    }
     emitLocalRealtimeSync('schedule');
-    void upsertCloudShift(updated).catch(() => undefined);
     return updated;
   },
 
@@ -1333,8 +1465,10 @@ export const apiService = {
             memorySessionToken,
           );
 
+    if (isFirebaseReady()) {
+      await upsertCloudShift(updatedShift).catch(() => undefined);
+    }
     emitLocalRealtimeSync('schedule');
-    void upsertCloudShift(updatedShift).catch(() => undefined);
 
     if (appsScriptUrl) {
       void callAppsScriptPost(appsScriptUrl, {
@@ -1378,8 +1512,10 @@ export const apiService = {
             memorySessionToken,
           );
 
+    if (isFirebaseReady()) {
+      await upsertCloudShift(updatedShift).catch(() => undefined);
+    }
     emitLocalRealtimeSync('schedule');
-    void upsertCloudShift(updatedShift).catch(() => undefined);
 
     if (appsScriptUrl) {
       void callAppsScriptPost(appsScriptUrl, {

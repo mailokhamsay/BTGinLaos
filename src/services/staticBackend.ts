@@ -706,6 +706,32 @@ function collectParticipantTargets(
   };
 }
 
+const DEDUP_SHIFT_ACTIONS = new Set<ShiftNotificationAction>([
+  'joined',
+  'canceled',
+  'cancel_requested',
+  'completion_confirmed',
+  'completion_verified',
+]);
+const DEDUP_WINDOW_MS = 10 * 60 * 1000;
+
+function getNotificationDedupKey(n: {
+  action: ShiftNotificationAction;
+  shiftId: string;
+  volunteerPhone?: string;
+  volunteerName?: string;
+  targetUserIds?: string[];
+  actorName?: string;
+}): string {
+  const phoneKey = n.volunteerPhone ? phoneLookupKey(n.volunteerPhone) : '';
+  const identity =
+    phoneKey.length >= 7
+      ? `ph:${phoneKey}`
+      : (n.targetUserIds && n.targetUserIds[0]) ||
+        `nm:${(n.volunteerName || n.actorName || '').trim().toLowerCase()}`;
+  return `${n.action}::${n.shiftId}::${identity}`;
+}
+
 function recordShiftNotification(
   store: StaticStoreState,
   action: ShiftNotificationAction,
@@ -731,6 +757,28 @@ function recordShiftNotification(
   const readByUserIds =
     options?.markReadForActor && options.actor ? [options.actor.id] : [];
 
+  const displayName = participant.nickname?.trim() || participant.name;
+  const nowMs = Date.now();
+  const dedupKey = getNotificationDedupKey({
+    action,
+    shiftId: shift.id,
+    volunteerPhone: participant.phone,
+    volunteerName: displayName,
+    targetUserIds: participant.volunteerId ? [participant.volunteerId] : targets.targetUserIds,
+  });
+
+  if (DEDUP_SHIFT_ACTIONS.has(action)) {
+    const existingDup = store.notifications.find((n) => {
+      if (n.action !== action || n.shiftId !== shift.id) return false;
+      const ageMs = Math.abs(nowMs - new Date(n.createdAt).getTime());
+      if (Number.isFinite(ageMs) && ageMs > DEDUP_WINDOW_MS) return false;
+      return getNotificationDedupKey(n) === dedupKey;
+    });
+    if (existingDup) {
+      return existingDup;
+    }
+  }
+
   const notif: ShiftNotification = {
     id: makeId('notif-'),
     action,
@@ -739,7 +787,7 @@ function recordShiftNotification(
     shiftTimeRange: shift.timeRange,
     shiftActivities: [...shift.activities],
     shiftLeaders: shift.leaders.map((l) => normalizeLeaderName(l)).filter(Boolean),
-    volunteerName: participant.nickname?.trim() || participant.name,
+    volunteerName: displayName,
     volunteerPhone: participant.phone,
     volunteerRole: participant.role,
     participationMode: participant.participationMode,
@@ -754,7 +802,7 @@ function recordShiftNotification(
     targetUserNames: targets.targetUserNames,
     targetTab: options?.targetTab,
     readByUserIds,
-    createdAt: new Date().toISOString(),
+    createdAt: new Date(nowMs).toISOString(),
   };
   store.notifications = [notif, ...store.notifications].slice(0, 300);
   return notif;
@@ -920,9 +968,30 @@ function getNotificationsForViewer(
   store: StaticStoreState,
   user: StoredStaticUser,
 ): { notifications: ShiftNotification[]; unreadCount: number } {
-  const visible = store.notifications.filter((n) =>
+  const rawVisible = store.notifications.filter((n) =>
     isUserTargetedByNotification(store, user, n),
   );
+  // Collapse any legacy duplicate join/cancel notifications within the same 10-min window
+  const seenRecent = new Map<string, number>();
+  const visible: ShiftNotification[] = [];
+  for (const n of rawVisible) {
+    if (DEDUP_SHIFT_ACTIONS.has(n.action)) {
+      const key = getNotificationDedupKey(n);
+      const ts = new Date(n.createdAt).getTime();
+      const prevTs = seenRecent.get(key);
+      if (
+        prevTs !== undefined &&
+        Number.isFinite(ts) &&
+        Math.abs(prevTs - ts) <= DEDUP_WINDOW_MS
+      ) {
+        continue;
+      }
+      if (Number.isFinite(ts)) {
+        seenRecent.set(key, ts);
+      }
+    }
+    visible.push(n);
+  }
   const unreadCount = visible.filter(
     (n) => !n.readByUserIds.includes(user.id),
   ).length;
@@ -2058,9 +2127,14 @@ export const staticBackend = {
       roleOverride?: VolunteerRole;
       desk?: RegistrationDeskType;
       participationMode?: ParticipationMode;
+      skipNotification?: boolean;
     },
     tokenOverride?: string | null,
-  ): { shift: ShiftSlot; pendingAdminApproval: boolean } {
+  ): {
+    shift: ShiftSlot;
+    pendingAdminApproval: boolean;
+    participant: ShiftParticipant;
+  } {
     const store = loadStore();
     const user = requireAuthUser(store, tokenOverride);
     const idx = store.schedule.findIndex((s) => s.id === shiftId);
@@ -2069,7 +2143,9 @@ export const staticBackend = {
     const shift = store.schedule[idx];
     const userPhoneKey = phoneLookupKey(user.phone);
     const alreadyJoined = shift.participants.some(
-      (p) => p.volunteerId === user.id || phoneLookupKey(p.phone) === userPhoneKey,
+      (p) =>
+        p.volunteerId === user.id ||
+        (userPhoneKey.length >= 7 && phoneLookupKey(p.phone) === userPhoneKey),
     );
     if (alreadyJoined) {
       throw new StaticApiError(
@@ -2140,25 +2216,77 @@ export const staticBackend = {
       participants: [...shift.participants, newParticipant],
     };
 
-    recordShiftNotification(
-      store,
-      'joined',
-      store.schedule[idx],
-      newParticipant,
-      pendingAdminApproval,
-      {
-        actor: user,
-        targetParticipants: [newParticipant],
-        targetTab: 'schedule',
-        markReadForActor: !isLeadOrAdminRole(user.preferredRole),
-      },
-    );
+    if (!options?.skipNotification) {
+      recordShiftNotification(
+        store,
+        'joined',
+        store.schedule[idx],
+        newParticipant,
+        pendingAdminApproval,
+        {
+          actor: user,
+          targetParticipants: [newParticipant],
+          targetTab: 'schedule',
+          markReadForActor: !isLeadOrAdminRole(user.preferredRole),
+        },
+      );
+    }
     saveStore(store);
 
     return {
       shift: sanitizeScheduleForViewer([store.schedule[idx]], user)[0],
       pendingAdminApproval,
+      participant: newParticipant,
     };
+  },
+
+  recordBookedShiftNotification(
+    shiftId: string,
+    participant: ShiftParticipant,
+    pendingAdminApproval: boolean,
+    tokenOverride?: string | null,
+  ): void {
+    const store = loadStore();
+    const user = getCurrentUserFromStore(store, tokenOverride);
+    const shift = store.schedule.find((s) => s.id === shiftId);
+    if (!shift) return;
+    recordShiftNotification(
+      store,
+      'joined',
+      shift,
+      participant,
+      pendingAdminApproval,
+      {
+        actor: user,
+        targetParticipants: [participant],
+        targetTab: 'schedule',
+        markReadForActor: Boolean(user && !isLeadOrAdminRole(user.preferredRole)),
+      },
+    );
+    saveStore(store);
+  },
+
+  rollbackBookShift(shiftId: string, participantId: string): void {
+    const store = loadStore();
+    const idx = store.schedule.findIndex((s) => s.id === shiftId);
+    if (idx === -1) return;
+    const shift = store.schedule[idx];
+    const nextParticipants = shift.participants.filter(
+      (p) => p.id !== participantId,
+    );
+    if (nextParticipants.length !== shift.participants.length) {
+      store.schedule[idx] = { ...shift, participants: nextParticipants };
+      saveStore(store);
+    }
+  },
+
+  replaceShift(shift: ShiftSlot): void {
+    const store = loadStore();
+    const idx = store.schedule.findIndex((s) => s.id === shift.id);
+    if (idx >= 0) {
+      store.schedule[idx] = structuredClone(shift);
+      saveStore(store);
+    }
   },
 
   cancelShift(

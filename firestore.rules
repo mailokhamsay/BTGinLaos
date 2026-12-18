@@ -95,6 +95,7 @@ service cloud.firestore {
         'deskType',
         'isPrepWindow',
         'freshLeaderResetV1',
+        'lastActorAccountKey',
         'createdAt',
         'updatedAt'
       ]) &&
@@ -126,6 +127,7 @@ service cloud.firestore {
       (!('deskType' in data) || (data.deskType is string && data.deskType.size() <= 64)) &&
       (!('isPrepWindow' in data) || data.isPrepWindow is bool) &&
       (!('freshLeaderResetV1' in data) || data.freshLeaderResetV1 is bool) &&
+      (!('lastActorAccountKey' in data) || isValidPhoneAccountKey(data.lastActorAccountKey)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -362,15 +364,25 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         isAdmin();
-      allow update: if isVerifiedUser() &&
-        isValidId(shiftId) &&
+      allow update: if isValidId(shiftId) &&
         isValidShift(incoming(), shiftId) &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isAdmin() || (
             existing().status != 'Complete' &&
             existing().status != 'Not show up' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['participants', 'activityIdeas', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'participants',
+              'activityIdeas',
+              'lastActorAccountKey',
+              'updatedAt'
+            ]) && (
+              isVerifiedUser() || (
+                'lastActorAccountKey' in incoming() &&
+                isValidPhoneAccountKey(incoming().lastActorAccountKey) &&
+                exists(/databases/$(database)/documents/volunteerAccounts/$(incoming().lastActorAccountKey))
+              )
+            )
           )
         );
       allow delete: if isVerifiedUser() && isValidId(shiftId) && isAdmin();
