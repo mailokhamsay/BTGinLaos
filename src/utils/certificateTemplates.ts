@@ -61,7 +61,7 @@ export interface CertificateOverrideCitationParts {
   afterPeriod: string;
 }
 
-export type CertificateCitationSpanStyle = 'normal' | 'bold' | 'bold_gold';
+export type CertificateCitationSpanStyle = 'normal' | 'bold';
 
 export interface CertificateCitationSpan {
   text: string;
@@ -71,7 +71,7 @@ export interface CertificateCitationSpan {
 /**
  * Splits the exact artwork citation wording into styled spans so Preview,
  * Save PDF, Download PNG, and Print render "Bridge the Gap in Laos",
- * Certificate Type, and the overridden Month / Year in bold cleanly.
+ * Certificate Type, and the overridden Month / Year in the same bold color.
  */
 export function getCertificateOverrideCitationSegments(
   certificateType: CertificateType,
@@ -90,7 +90,7 @@ export function getCertificateOverrideCitationSegments(
         { text: ' as a ', style: 'normal' },
         { text: 'Volunteer Leader', style: 'bold' },
         { text: ' in ', style: 'normal' },
-        { text: period, style: 'bold_gold' },
+        { text: period, style: 'bold' },
         {
           text: '. Today, we would like to thank you for your kindness and collaboration.',
           style: 'normal',
@@ -103,7 +103,7 @@ export function getCertificateOverrideCitationSegments(
         { text: ' to ', style: 'normal' },
         { text: 'Bridge the Gap in Laos', style: 'bold' },
         { text: ' in ', style: 'normal' },
-        { text: period, style: 'bold_gold' },
+        { text: period, style: 'bold' },
         {
           text: '. Today, we would like to thank you for your kindness and generosity.',
           style: 'normal',
@@ -116,7 +116,7 @@ export function getCertificateOverrideCitationSegments(
         { text: ' and generous donations to ', style: 'normal' },
         { text: 'Bridge the Gap in Laos', style: 'bold' },
         { text: ' in ', style: 'normal' },
-        { text: period, style: 'bold_gold' },
+        { text: period, style: 'bold' },
         {
           text: '. Today, we would like to thank you for your kindness and collaboration.',
           style: 'normal',
@@ -133,7 +133,7 @@ export function getCertificateOverrideCitationSegments(
         { text: ' as a ', style: 'normal' },
         { text: 'Volunteer', style: 'bold' },
         { text: ' in ', style: 'normal' },
-        { text: period, style: 'bold_gold' },
+        { text: period, style: 'bold' },
         {
           text: '. Today, we would like to thank you for your kindness and collaboration.',
           style: 'normal',

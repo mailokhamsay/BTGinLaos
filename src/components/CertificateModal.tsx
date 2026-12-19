@@ -193,7 +193,7 @@ function drawOverrideCitationCanvas(
     const baselineY = firstBaselineY + idx * lineHeight;
     for (const tok of lineTokens) {
       ctx.font = getTokenFont(tok.style, fontSize);
-      ctx.fillStyle = tok.style === 'bold_gold' ? '#9A7228' : '#433A2E';
+      ctx.fillStyle = '#433A2E';
       ctx.fillText(tok.text, cursorX, baselineY);
       cursorX += ctx.measureText(tok.text).width;
     }
@@ -1274,7 +1274,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                         {isLo ? 'ລັອກແລ້ວ' : 'Frozen'}
                       </span>
                     ) : hasPeriodOverride ? (
-                      <span className="text-[10px] font-bold text-[#9A7228]">
+                      <span className="text-[10px] font-bold text-[#111111]">
                         {isLo ? 'ກຳນົດເອງ' : 'Custom override'}
                       </span>
                     ) : (
@@ -1591,7 +1591,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                         {isLo ? 'ເດືອນ / ປີ' : 'Month / Year'}
                       </span>
                       {hasPeriodOverride ? (
-                        <span className="text-[10px] font-bold text-[#9A7228]">
+                        <span className="text-[10px] font-bold text-[#111111]">
                           {isLo ? 'ກຳນົດເອງ' : 'Custom override'}
                         </span>
                       ) : (
@@ -2266,14 +2266,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                       }}
                     >
                       {overrideCitationSegments.map((seg, idx) =>
-                        seg.style === 'bold_gold' ? (
-                          <strong
-                            key={idx}
-                            className="font-bold text-[#9A7228]"
-                          >
-                            {seg.text}
-                          </strong>
-                        ) : seg.style === 'bold' ? (
+                        seg.style === 'bold' ? (
                           <strong
                             key={idx}
                             className="font-bold text-[#433A2E]"
