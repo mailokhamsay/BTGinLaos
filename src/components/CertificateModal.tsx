@@ -22,15 +22,24 @@ import { apiService } from '../services/apiService.ts';
 import { UI_COPY } from '../data/translations.ts';
 import {
   buildCertificateApprovedWhatsAppPayload,
-  getCertificateCitationParts,
   getCertificateTypeLabel,
   getModeLabel,
   getRoleLabel,
   getSpokenLangLabel,
-  inferProjectPeriodLabel,
   normalizeCertificateNameKey,
   ProjectCertificateReleaseStatus,
 } from '../utils/shiftHelpers.ts';
+
+import {
+  CERT_ARTWORK_DEFAULT_PERIOD,
+  CERT_CANVAS_HEIGHT,
+  CERT_CANVAS_WIDTH,
+  getCertificateCoverP1Url,
+  getCertificateOverrideCitationText,
+  getCertificatePageP2Url,
+  hasCustomCertificatePeriodOverride,
+  loadHtmlImage,
+} from '../utils/certificateTemplates.ts';
 
 interface CertificateModalProps {
   open: boolean;
@@ -70,11 +79,9 @@ interface CertificateModalProps {
   onClose: () => void;
 }
 
-const COVER_TEMPLATE_SRC = './assets/aistudio/1_3b30d4b1.png';
-
 type PreviewPageMode = 'both' | 'page1' | 'page2';
 
-function drawStyledCitationCanvas(
+function drawOverrideCitationCanvas(
   ctx: CanvasRenderingContext2D,
   centerX: number,
   startY: number,
@@ -83,179 +90,66 @@ function drawStyledCitationCanvas(
   certificateType: CertificateType,
   periodLabel: string,
 ) {
-  const citation = getCertificateCitationParts(certificateType, periodLabel);
-  const segments: Array<{ text: string; bold: boolean }> = [
-    { text: citation.prefix, bold: false },
-    { text: citation.brand, bold: true },
-    { text: citation.suffix, bold: false },
-  ];
+  const fullText = getCertificateOverrideCitationText(
+    certificateType,
+    periodLabel,
+  );
+  const words = fullText.split(/\s+/).filter(Boolean);
 
-  const tokens: Array<{ word: string; bold: boolean }> = [];
-  for (const seg of segments) {
-    const parts = seg.text.split(/(\s+)/);
-    for (const part of parts) {
-      if (!part) continue;
-      tokens.push({ word: part, bold: seg.bold });
+  ctx.font = '400 39px Georgia, "Times New Roman", serif';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#433A2E';
+
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (current && ctx.measureText(candidate).width > maxWidth) {
+      lines.push(current);
+      current = word;
+    } else {
+      current = candidate;
     }
   }
+  if (current) lines.push(current);
 
-  const lines: Array<Array<{ word: string; bold: boolean }>> = [];
-  let currentLine: Array<{ word: string; bold: boolean }> = [];
-  let currentWidth = 0;
-
-  for (const token of tokens) {
-    ctx.font = `${token.bold ? '700' : '400'} 34px "Plus Jakarta Sans", sans-serif`;
-    const w = ctx.measureText(token.word).width;
-    if (
-      currentLine.length > 0 &&
-      currentWidth + w > maxWidth &&
-      token.word.trim().length > 0
-    ) {
-      while (
-        currentLine.length > 0 &&
-        currentLine[currentLine.length - 1].word.trim() === ''
-      ) {
-        currentLine.pop();
-      }
-      lines.push(currentLine);
-      currentLine = [];
-      currentWidth = 0;
-    }
-    if (currentLine.length === 0 && token.word.trim() === '') {
-      continue;
-    }
-    currentLine.push(token);
-    currentWidth += w;
-  }
-  if (currentLine.length > 0) {
-    while (
-      currentLine.length > 0 &&
-      currentLine[currentLine.length - 1].word.trim() === ''
-    ) {
-      currentLine.pop();
-    }
-    if (currentLine.length > 0) lines.push(currentLine);
-  }
-
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#1D3557';
-
-  lines.forEach((lineTokens, idx) => {
-    let totalW = 0;
-    for (const tok of lineTokens) {
-      ctx.font = `${tok.bold ? '700' : '400'} 34px "Plus Jakarta Sans", sans-serif`;
-      totalW += ctx.measureText(tok.word).width;
-    }
-    let cursorX = centerX - totalW / 2;
-    const y = startY + idx * lineHeight;
-    for (const tok of lineTokens) {
-      ctx.font = `${tok.bold ? '700' : '400'} 34px "Plus Jakarta Sans", sans-serif`;
-      ctx.fillText(tok.word, cursorX, y);
-      cursorX += ctx.measureText(tok.word).width;
-    }
+  const blockStartY =
+    lines.length <= 2 ? startY + Math.round(lineHeight * 0.42) : startY;
+  lines.forEach((line, idx) => {
+    ctx.fillText(line, centerX, blockStartY + idx * lineHeight);
   });
 }
 
-function drawJustaSignatureCanvas(
-  ctx: CanvasRenderingContext2D,
-  centerX: number,
-  baseY: number,
-) {
-  ctx.save();
-  ctx.translate(centerX - 140, baseY - 108);
-  ctx.scale(1.15, 1.15);
-  ctx.strokeStyle = '#111827';
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = 3.2;
-
-  ctx.beginPath();
-  ctx.moveTo(22, 18);
-  ctx.bezierCurveTo(38, 10, 44, 14, 41, 44);
-  ctx.bezierCurveTo(39, 68, 35, 84, 24, 82);
-  ctx.bezierCurveTo(14, 80, 14, 52, 27, 46);
-  ctx.bezierCurveTo(36, 42, 46, 56, 52, 56);
-  ctx.bezierCurveTo(58, 56, 61, 44, 65, 44);
-  ctx.bezierCurveTo(68, 44, 69, 57, 74, 57);
-  ctx.bezierCurveTo(79, 57, 83, 41, 88, 42);
-  ctx.bezierCurveTo(92, 43, 93, 56, 98, 56);
-  ctx.bezierCurveTo(103, 56, 107, 25, 110, 25);
-  ctx.bezierCurveTo(112, 25, 110, 56, 116, 56);
-  ctx.bezierCurveTo(121, 56, 125, 43, 130, 44);
-  ctx.bezierCurveTo(135, 45, 135, 56, 142, 56);
-  ctx.bezierCurveTo(148, 56, 152, 42, 158, 44);
-  ctx.bezierCurveTo(163, 46, 162, 57, 168, 56);
-  ctx.bezierCurveTo(175, 55, 182, 24, 189, 26);
-  ctx.bezierCurveTo(194, 28, 186, 58, 194, 57);
-  ctx.bezierCurveTo(201, 56, 206, 44, 212, 46);
-  ctx.bezierCurveTo(217, 48, 216, 57, 224, 56);
-  ctx.bezierCurveTo(230, 55, 234, 44, 239, 46);
-  ctx.bezierCurveTo(243, 48, 244, 57, 248, 55);
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.moveTo(100, 35);
-  ctx.lineTo(123, 33);
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawPresidentSignatureCanvas(
-  ctx: CanvasRenderingContext2D,
-  centerX: number,
-  baseY: number,
-) {
-  ctx.save();
-  ctx.translate(centerX - 165, baseY - 115);
-  ctx.scale(1.18, 1.18);
-  ctx.strokeStyle = '#111827';
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = 3.0;
-
-  ctx.beginPath();
-  ctx.moveTo(22, 88);
-  ctx.bezierCurveTo(85, 55, 145, 18, 156, 14);
-  ctx.bezierCurveTo(162, 12, 132, 34, 122, 46);
-  ctx.bezierCurveTo(108, 62, 118, 66, 136, 56);
-  ctx.bezierCurveTo(156, 44, 174, 26, 170, 22);
-  ctx.bezierCurveTo(164, 18, 140, 40, 144, 52);
-  ctx.bezierCurveTo(148, 62, 184, 38, 222, 18);
-  ctx.lineTo(278, 8);
-  ctx.bezierCurveTo(244, 24, 130, 74, 78, 84);
-  ctx.bezierCurveTo(64, 87, 74, 70, 95, 58);
-  ctx.bezierCurveTo(114, 48, 128, 58, 112, 72);
-  ctx.stroke();
-  ctx.restore();
-}
-
-async function loadCoverImage(): Promise<HTMLImageElement | null> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = COVER_TEMPLATE_SRC;
-  });
+interface CertificateCanvasPayload {
+  fullName: string;
+  certificateType: CertificateType;
+  periodOverride?: string;
 }
 
 async function renderCertificateCanvases(
-  fullName: string,
-  certificateType: CertificateType,
-  periodLabel: string,
+  input: CertificateCanvasPayload,
 ): Promise<{ page1: HTMLCanvasElement; page2: HTMLCanvasElement }> {
   if (document.fonts?.ready) {
     await document.fonts.ready;
   }
 
-  const coverImg = await loadCoverImage();
+  const { fullName, certificateType, periodOverride } = input;
+  const coverUrl = getCertificateCoverP1Url();
+  const page2Url = getCertificatePageP2Url(certificateType);
 
-  // Page 1: Official Thank You Cover
+  const [coverImg, page2Img] = await Promise.all([
+    loadHtmlImage(coverUrl),
+    loadHtmlImage(page2Url),
+  ]);
+
+  // Page 1: Official Thank You Cover (A4 landscape, clean artwork only)
   const page1 = document.createElement('canvas');
-  page1.width = 1414;
-  page1.height = 2000;
+  page1.width = CERT_CANVAS_WIDTH;
+  page1.height = CERT_CANVAS_HEIGHT;
   const ctx1 = page1.getContext('2d');
   if (ctx1) {
+    ctx1.imageSmoothingEnabled = true;
+    ctx1.imageSmoothingQuality = 'high';
     ctx1.fillStyle = '#FFFFFF';
     ctx1.fillRect(0, 0, page1.width, page1.height);
     if (coverImg) {
@@ -263,94 +157,58 @@ async function renderCertificateCanvases(
     }
   }
 
-  // Page 2: Official Certificate of Appreciation
+  // Page 2: Official Certificate of Appreciation (A4 landscape matched by CertificateType)
   const page2 = document.createElement('canvas');
-  page2.width = 1414;
-  page2.height = 2000;
+  page2.width = CERT_CANVAS_WIDTH;
+  page2.height = CERT_CANVAS_HEIGHT;
   const ctx = page2.getContext('2d');
   if (ctx) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, page2.width, page2.height);
 
-    if (coverImg) {
-      ctx.drawImage(coverImg, 0, 0, page2.width, page2.height);
+    if (page2Img) {
+      ctx.drawImage(page2Img, 0, 0, page2.width, page2.height);
     }
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 412, page2.width, 1134);
-
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#E21836';
-    ctx.font = '700 108px "Fredoka", "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('CERTIFICATE', page2.width / 2, 465);
-
-    ctx.font = '700 66px "Fredoka", "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('OF APPRECIATION', page2.width / 2, 560);
-
-    ctx.fillStyle = '#1D3557';
-    ctx.font = '700 32px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(
-      'THIS CERTIFICATE IS PROUDLY PRESENTED TO:',
-      page2.width / 2,
-      645,
-    );
-
-    // Official certificate ALWAYS uses English Full Name only (never Nickname)
+    // Dynamic Full Name centered cleanly over the gold script placeholder line
     const cleanName = fullName.trim();
-    let scriptSize = 112;
-    ctx.font = `400 ${scriptSize}px "Alex Brush", cursive`;
-    while (ctx.measureText(cleanName).width > 1060 && scriptSize > 58) {
-      scriptSize -= 4;
+    if (cleanName) {
+      let scriptSize = 144;
       ctx.font = `400 ${scriptSize}px "Alex Brush", cursive`;
+      while (ctx.measureText(cleanName).width > 1340 && scriptSize > 72) {
+        scriptSize -= 4;
+        ctx.font = `400 ${scriptSize}px "Alex Brush", cursive`;
+      }
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = '#C69D42';
+      ctx.shadowColor = 'rgba(115, 86, 28, 0.24)';
+      ctx.shadowBlur = 3;
+      ctx.shadowOffsetX = 1.5;
+      ctx.shadowOffsetY = 2;
+      ctx.fillText(cleanName, page2.width / 2, 640);
+      ctx.restore();
     }
-    ctx.fillStyle = '#1D3557';
-    ctx.fillText(cleanName, page2.width / 2, 825);
 
-    ctx.strokeStyle = '#DF1E26';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(162, 908);
-    ctx.lineTo(page2.width - 162, 908);
-    ctx.stroke();
-
-    drawStyledCitationCanvas(
-      ctx,
-      page2.width / 2,
-      984,
-      1080,
-      54,
-      certificateType,
-      periodLabel,
-    );
-
-    const leftCenterX = 395;
-    const rightCenterX = 1005;
-    const sigLineY = 1485;
-
-    drawJustaSignatureCanvas(ctx, leftCenterX, sigLineY);
-    drawPresidentSignatureCanvas(ctx, rightCenterX, sigLineY);
-
-    ctx.strokeStyle = '#DF1E26';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(leftCenterX - 205, sigLineY);
-    ctx.lineTo(leftCenterX + 205, sigLineY);
-    ctx.moveTo(rightCenterX - 235, sigLineY);
-    ctx.lineTo(rightCenterX + 235, sigLineY);
-    ctx.stroke();
-
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#1D3557';
-    ctx.font = '700 34px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('Justa van Slooten', leftCenterX, sigLineY + 56);
-    ctx.fillText('Just de Mol van Otterloo', rightCenterX, sigLineY + 56);
-
-    ctx.font = '500 26px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('TEAM LEADER', leftCenterX, sigLineY + 102);
-    ctx.fillText('& COORDINATOR', leftCenterX, sigLineY + 138);
-
-    ctx.fillText('PRESIDENT OF BRIDGE THE', rightCenterX, sigLineY + 102);
-    ctx.fillText('GAP FOUNDATION', rightCenterX, sigLineY + 138);
+    // Optional Month/Year override: only replace the citation band when an explicit override is entered
+    if (hasCustomCertificatePeriodOverride(periodOverride)) {
+      ctx.save();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(220, 746, page2.width - 440, 188);
+      drawOverrideCitationCanvas(
+        ctx,
+        page2.width / 2,
+        804,
+        1420,
+        54,
+        certificateType,
+        periodOverride!.trim(),
+      );
+      ctx.restore();
+    }
   }
 
   return { page1, page2 };
@@ -394,7 +252,7 @@ async function triggerHiddenIframePrint(
 
       iframeDoc.open();
       iframeDoc.write(
-        '<!doctype html><html><head><meta charset="utf-8"><style>@page{size:A4 portrait;margin:0}html,body{margin:0;padding:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}.sheet{width:210mm;height:297mm;margin:0;padding:0;overflow:hidden;page-break-after:always;break-after:page}.sheet:last-child{page-break-after:auto;break-after:auto}.sheet img{display:block;width:100%;height:100%;object-fit:contain}</style></head><body></body></html>',
+        '<!doctype html><html><head><meta charset="utf-8"><style>@page{size:A4 landscape;margin:0}html,body{margin:0;padding:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}.sheet{width:297mm;height:210mm;margin:0;padding:0;overflow:hidden;page-break-after:always;break-after:page}.sheet:last-child{page-break-after:auto;break-after:auto}.sheet img{display:block;width:100%;height:100%;object-fit:contain}</style></head><body></body></html>',
       );
       iframeDoc.close();
       iframeDoc.title = documentTitle;
@@ -487,6 +345,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   const copy = UI_COPY[lang];
   const isLo = lang === 'lo';
   const [downloadingPng, setDownloadingPng] = useState(false);
+  const [savingPdf, setSavingPdf] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [printNotice, setPrintNotice] = useState<string | null>(null);
@@ -510,9 +369,14 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   useEffect(() => {
     if (summary) {
       setSelectedType(summary.certificateType);
-      setPeriodInput(
-        summary.periodLabel || inferProjectPeriodLabel(summary.completedDates),
-      );
+      // Keep periodInput empty by default so the pristine "January 2027" artwork text stays untouched
+      // unless an explicit custom date override was saved or entered.
+      const savedOverride =
+        summary.verified &&
+        hasCustomCertificatePeriodOverride(summary.periodLabel)
+          ? summary.periodLabel.trim()
+          : '';
+      setPeriodInput(savedOverride);
       setNoteInput(summary.verificationNote || '');
       setLeaderNoteInput(summary.leaderVerificationNote || '');
       setEarlyNoteInput(summary.earlyRequestNote || '');
@@ -557,9 +421,6 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
 
   if (!open || !summary) return null;
 
-  const defaultPeriod =
-    summary.periodLabel || inferProjectPeriodLabel(summary.completedDates);
-
   const isSelfSummary = Boolean(
     currentUser &&
       (normalizeCertificateNameKey(currentUser.fullName) === summary.key ||
@@ -572,9 +433,20 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   const isVerified = Boolean(summary.verified);
   const canDownloadOrPrint = isVerified;
   const activeType = canVerify ? selectedType : summary.certificateType;
-  const activePeriod =
-    canVerify && periodInput.trim() ? periodInput.trim() : defaultPeriod;
-  const citation = getCertificateCitationParts(activeType, activePeriod);
+  const savedPeriodOverride =
+    isVerified && hasCustomCertificatePeriodOverride(summary.periodLabel)
+      ? summary.periodLabel.trim()
+      : '';
+  const activePeriodOverride = canVerify
+    ? periodInput.trim()
+    : savedPeriodOverride;
+  const hasPeriodOverride =
+    hasCustomCertificatePeriodOverride(activePeriodOverride);
+  const displayPeriod = hasPeriodOverride
+    ? activePeriodOverride
+    : CERT_ARTWORK_DEFAULT_PERIOD;
+  const coverP1Url = getCertificateCoverP1Url();
+  const pageP2Url = getCertificatePageP2Url(activeType);
 
   const safeFileName =
     summary.fullName
@@ -592,7 +464,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
       await onVerifyChange({
         fullName: summary.fullName,
         certificateType: selectedType,
-        periodLabel: periodInput.trim() || defaultPeriod,
+        periodLabel: periodInput.trim() || CERT_ARTWORK_DEFAULT_PERIOD,
         verified,
         note: noteInput.trim() || undefined,
         source: summary.source,
@@ -635,7 +507,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
         fullName: summary.fullName,
         leaderVerified,
         note: leaderNoteInput.trim() || undefined,
-        periodLabel: defaultPeriod,
+        periodLabel: displayPeriod,
         certificateType: summary.certificateType,
       });
       setVerifyFeedback(
@@ -668,7 +540,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
     try {
       await onRequestEarlyCertificate({
         note: earlyNoteInput.trim() || undefined,
-        periodLabel: defaultPeriod,
+        periodLabel: displayPeriod,
       });
       setVerifyFeedback(
         isLo
@@ -695,19 +567,51 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   ) => {
     const { jsPDF } = await import('jspdf');
     const pdf = new jsPDF({
-      orientation: 'portrait',
+      orientation: 'landscape',
       unit: 'mm',
       format: 'a4',
       compress: true,
     });
 
-    pdf.addImage(page1Data, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
-    pdf.addPage('a4', 'portrait');
-    pdf.addImage(page2Data, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+    pdf.addImage(page1Data, 'JPEG', 0, 0, 297, 210, undefined, 'FAST');
+    pdf.addPage('a4', 'landscape');
+    pdf.addImage(page2Data, 'JPEG', 0, 0, 297, 210, undefined, 'FAST');
     if (autoPrint) {
       pdf.autoPrint();
     }
     return pdf;
+  };
+
+  const buildCurrentCanvasInput = (): CertificateCanvasPayload => ({
+    fullName: summary.fullName,
+    certificateType: activeType,
+    periodOverride: hasPeriodOverride ? activePeriodOverride : undefined,
+  });
+
+  const handleSaveCertificatePdf = async () => {
+    if (!canDownloadOrPrint || savingPdf) return;
+    setSavingPdf(true);
+    setExportError(null);
+    setPrintNotice(null);
+
+    try {
+      const { page1, page2 } = await renderCertificateCanvases(
+        buildCurrentCanvasInput(),
+      );
+      const page1Data = page1.toDataURL('image/jpeg', 0.96);
+      const page2Data = page2.toDataURL('image/jpeg', 0.96);
+      const pdf = await buildCertificatePdfDocument(page1Data, page2Data, false);
+      const fileName = `BtG-Certificate-${safeFileName}.pdf`;
+      pdf.save(fileName);
+    } catch {
+      setExportError(
+        isLo
+          ? 'ບໍ່ສາມາດບັນທຶກໄຟລ໌ PDF ໄດ້.'
+          : 'Could not save the certificate PDF.',
+      );
+    } finally {
+      setSavingPdf(false);
+    }
   };
 
   const handlePrintCertificate = async () => {
@@ -718,9 +622,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
 
     try {
       const { page1, page2 } = await renderCertificateCanvases(
-        summary.fullName,
-        activeType,
-        activePeriod,
+        buildCurrentCanvasInput(),
       );
       const page1Data = page1.toDataURL('image/jpeg', 0.95);
       const page2Data = page2.toDataURL('image/jpeg', 0.96);
@@ -781,17 +683,32 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
     setExportError(null);
     try {
       const { page2 } = await renderCertificateCanvases(
-        summary.fullName,
-        activeType,
-        activePeriod,
+        buildCurrentCanvasInput(),
       );
-      const url = page2.toDataURL('image/png');
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `BtG-Certificate-${safeFileName}.png`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      const fileName = `BtG-Certificate-${safeFileName}.png`;
+      await new Promise<void>((resolve) => {
+        page2.toBlob((blob) => {
+          if (blob) {
+            const blobUrl = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = blobUrl;
+            link.download = fileName;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            window.setTimeout(() => URL.revokeObjectURL(blobUrl), 30_000);
+          } else {
+            const url = page2.toDataURL('image/png');
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = fileName;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+          }
+          resolve();
+        }, 'image/png');
+      });
     } catch {
       setExportError(
         isLo
@@ -805,11 +722,13 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
 
   const cleanDisplayName = summary.fullName.trim();
   const scriptFontSizeCqw =
-    cleanDisplayName.length > 32
-      ? '4.9cqw'
-      : cleanDisplayName.length > 24
-        ? '6.0cqw'
-        : '7.5cqw';
+    cleanDisplayName.length > 34
+      ? '4.4cqw'
+      : cleanDisplayName.length > 26
+        ? '5.4cqw'
+        : cleanDisplayName.length > 18
+          ? '6.4cqw'
+          : '7.2cqw';
 
   const hasShiftRecord =
     summary.completedCount >= 1 ||
@@ -855,7 +774,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
       aria-modal="true"
       aria-labelledby="certificate-modal-title"
     >
-      <div className="certificate-modal-dialog my-auto w-full max-w-4xl rounded-2xl bg-white border border-neutral-200 shadow-2xl overflow-hidden text-[#111111] print:my-0 print:max-w-none print:rounded-none print:border-0 print:shadow-none print:overflow-visible">
+      <div className="certificate-modal-dialog my-auto w-full max-w-5xl rounded-2xl bg-white border border-neutral-200 shadow-2xl overflow-hidden text-[#111111] print:my-0 print:max-w-none print:rounded-none print:border-0 print:shadow-none print:overflow-visible">
         {/* 1. Modal Header & Document Export Toolbar */}
         <div className="no-print relative flex flex-wrap items-center justify-between gap-4 border-b border-[#E04D05] px-5 sm:px-6 pr-14 sm:pr-16 py-4 bg-[#FB5A0A] text-white">
           <div className="flex items-center gap-3 min-w-0">
@@ -874,11 +793,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                   {getCertificateTypeLabel(activeType, lang)}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>{activePeriod}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono-tabular">
-                  {isLo ? 'ລະຫັດ' : 'ID'}: {summary.certificateId}
-                </span>
+                <span>{displayPeriod}</span>
               </div>
             </div>
           </div>
@@ -989,8 +904,8 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                 <span className="inline-flex items-center gap-1.5 font-semibold text-neutral-700">
                   <UserCheck className="h-3.5 w-3.5 text-[#FB5A0A]" />
                   {isLo
-                    ? 'ຂໍ້ມູນຜູ້ຮັບໃບຢັ້ງຢືນ ແລະ ສະຫຼຸບການເຂົ້າຮ່ວມ'
-                    : 'Recipient Record & Attendance Summary'}
+                    ? 'ຂໍ້ມູນຜູ້ຮັບໃບຢັ້ງຢືນ'
+                    : 'Recipient Record'}
                 </span>
                 <span>
                   {loadingProfile
@@ -1077,35 +992,6 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                     )}
                   </dd>
                 </div>
-                <div>
-                  <dt className="text-[11px] text-neutral-500">
-                    {isLo
-                      ? 'ທັງໝົດ | ສຳເລັດ | ຍົກເລີກ / ບໍ່ມາ'
-                      : 'Total Shifts | Completed | Cancel / No-show'}
-                  </dt>
-                  <dd className="mt-0.5 font-mono-tabular font-semibold text-[#111111]">
-                    <span>{summary.totalJoinedCount}</span>
-                    <span className="mx-1.5 text-neutral-300">|</span>
-                    <span className="text-emerald-700">{summary.completedCount}</span>
-                    <span className="mx-1.5 text-neutral-300">|</span>
-                    <span
-                      className={
-                        summary.cancelOrNoShowCount > 0
-                          ? 'text-rose-700'
-                          : 'text-neutral-500'
-                      }
-                    >
-                      {summary.cancelOrNoShowCount}
-                    </span>
-                    {approvedSnapshotCount !== null && (
-                      <span className="block text-[11px] font-normal text-emerald-800 mt-0.5">
-                        {isLo
-                          ? `ນັບໃນໃບຢັ້ງຢືນ: ${approvedSnapshotCount} ຮອບ${summary.approvedShiftDates?.length ? ` (${summary.approvedShiftDates.join(', ')})` : ''}`
-                          : `Counted on certificate: ${approvedSnapshotCount} shift${approvedSnapshotCount === 1 ? '' : 's'}${summary.approvedShiftDates?.length ? ` (${summary.approvedShiftDates.join(', ')})` : ''}`}
-                      </span>
-                    )}
-                  </dd>
-                </div>
               </dl>
 
               {resolvedProfile &&
@@ -1150,13 +1036,15 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
 
                 <div>
                   <label className="block text-[11px] font-semibold text-neutral-700 mb-1">
-                    {isLo ? 'ເດືອນ / ປີ (ພາສາອັງກິດ)' : 'Month / Year'}
+                    {isLo
+                      ? 'ເດືອນ / ປີ (ປ່ຽນແທນຄ່າເລີ່ມຕົ້ນ - ບໍ່ບັງຄັບ)'
+                      : 'Month / Year (Optional Override)'}
                   </label>
                   <input
                     type="text"
                     value={periodInput}
                     onChange={(e) => setPeriodInput(e.target.value)}
-                    placeholder="January 2027"
+                    placeholder="January 2027 (Artwork default)"
                     className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                   />
                 </div>
@@ -1308,26 +1196,6 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                   </span>
                 )}
               </div>
-              <div className="text-xs font-mono-tabular font-semibold text-[#111111]">
-                <span className="text-[11px] font-normal text-neutral-500 mr-2">
-                  {isLo
-                    ? 'ທັງໝົດ | ສຳເລັດ | ຍົກເລີກ/ບໍ່ມາ:'
-                    : 'Total Shifts | Completed | Cancel / No-show:'}
-                </span>
-                <span>{summary.totalJoinedCount}</span>
-                <span className="mx-1.5 text-neutral-300">|</span>
-                <span className="text-emerald-700">{summary.completedCount}</span>
-                <span className="mx-1.5 text-neutral-300">|</span>
-                <span
-                  className={
-                    summary.cancelOrNoShowCount > 0
-                      ? 'text-rose-700'
-                      : 'text-neutral-500'
-                  }
-                >
-                  {summary.cancelOrNoShowCount}
-                </span>
-              </div>
             </div>
 
             {!isVerified && (
@@ -1455,8 +1323,8 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
               <span className="truncate">
                 {canDownloadOrPrint
                   ? isLo
-                    ? 'A4 ແນວຕັ້ງ · 2 ໜ້າ'
-                    : 'A4 Portrait · 2 Pages'
+                    ? 'A4 ແນວນອນ · 2 ໜ້າ'
+                    : 'A4 Landscape · 2 Pages'
                   : isLo
                     ? 'ຕົວຢ່າງເພື່ອກວດສອບ · ລັອກບັນທຶກ/ດາວໂຫຼດ/ພິມ ຈົນກວ່າ Admin ອະນຸມັດ'
                     : 'Preview to verify details · Save, Download & Print locked until Admin approval'}
@@ -1469,27 +1337,27 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                   className="hidden md:block h-4 w-px bg-neutral-200 shrink-0"
                   aria-hidden="true"
                 />
-                <div className="grid grid-cols-[1fr_auto] sm:flex items-center gap-2 w-full sm:w-auto shrink-0">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
                   <button
                     type="button"
-                    onClick={handlePrintCertificate}
-                    disabled={printing}
-                    className="min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#FB5A0A] px-4 sm:px-3.5 py-2 sm:py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#E04D05] disabled:opacity-60 whitespace-nowrap shrink-0"
+                    onClick={handleSaveCertificatePdf}
+                    disabled={savingPdf || printing}
+                    className="min-h-[38px] sm:min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#FB5A0A] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#E04D05] disabled:opacity-60 whitespace-nowrap shrink-0"
                   >
-                    <Printer className="h-3.5 w-3.5 shrink-0" />
-                    {printing
+                    <FileText className="h-3.5 w-3.5 shrink-0" />
+                    {savingPdf
                       ? isLo
-                        ? 'ກຳລັງກະກຽມ...'
-                        : 'Preparing...'
+                        ? 'ກຳລັງບັນທຶກ...'
+                        : 'Saving PDF...'
                       : isLo
-                        ? 'ພິມ / PDF'
-                        : 'Print/PDF'}
+                        ? 'ບັນທຶກ PDF'
+                        : 'Save PDF'}
                   </button>
                   <button
                     type="button"
                     onClick={handleDownloadCertificatePng}
                     disabled={downloadingPng}
-                    className="min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-200 bg-[#FCFCFA] px-3.5 sm:px-3 py-2 sm:py-1.5 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-[#111111] disabled:opacity-60 whitespace-nowrap shrink-0"
+                    className="min-h-[38px] sm:min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-200 bg-[#FCFCFA] px-3 py-1.5 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-[#111111] disabled:opacity-60 whitespace-nowrap shrink-0"
                     title={copy.certificates.downloadPngBtn}
                   >
                     <Download className="h-3.5 w-3.5 shrink-0" />
@@ -1497,14 +1365,31 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                       ? isLo
                         ? 'ກຳລັງບັນທຶກ...'
                         : 'Saving...'
-                      : 'PNG'}
+                      : isLo
+                        ? 'ດາວໂຫຼດ PNG'
+                        : 'Download PNG'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePrintCertificate}
+                    disabled={printing || savingPdf}
+                    className="min-h-[38px] sm:min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#111111] transition-colors hover:bg-neutral-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    <Printer className="h-3.5 w-3.5 shrink-0" />
+                    {printing
+                      ? isLo
+                        ? 'ກຳລັງພິມ...'
+                        : 'Printing...'
+                      : isLo
+                        ? 'ພິມ'
+                        : 'Print'}
                   </button>
                 </div>
               </>
             ) : (
               <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-900 whitespace-nowrap shrink-0">
                 <Lock className="h-3 w-3 shrink-0" />
-                {isLo ? 'ລັອກ Save / Print' : 'Save & Print Locked'}
+                {isLo ? 'ລັອກ Save PDF / PNG / ພິມ' : 'Save PDF, PNG & Print Locked'}
               </span>
             )}
           </div>
@@ -1739,11 +1624,11 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
               canDownloadOrPrint ? 'print-certificate-stack' : 'no-print'
             } ${
               previewMode === 'both'
-                ? 'grid grid-cols-1 lg:grid-cols-2 gap-6 max-w-[1160px] mx-auto items-start print:block print:max-w-none print:gap-0'
+                ? 'grid grid-cols-1 xl:grid-cols-2 gap-6 max-w-[1320px] mx-auto items-start print:block print:max-w-none print:gap-0'
                 : 'flex flex-col items-center gap-6 print:block print:gap-0'
             }`}
           >
-            {/* PAGE 1: Official Thank You Cover */}
+            {/* PAGE 1: Official Thank You Cover (Clean A4 Landscape Artwork) */}
             <div
               className={`w-full flex flex-col items-center print:block ${
                 previewMode === 'page2' ? 'hidden print:block' : ''
@@ -1757,10 +1642,10 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
               <div
                 className={`${
                   canDownloadOrPrint ? 'print-cert-page print-cert-page-first' : ''
-                } relative w-full max-w-[600px] aspect-[1414/2000] bg-white shadow-[0_12px_36px_rgba(17,17,17,0.12)] ring-1 ring-black/5 overflow-hidden print:max-w-none print:shadow-none print:ring-0`}
+                } relative w-full max-w-[780px] aspect-[2000/1414] bg-white shadow-[0_12px_36px_rgba(17,17,17,0.12)] ring-1 ring-black/5 overflow-hidden print:max-w-none print:shadow-none print:ring-0`}
               >
                 <img
-                  src={COVER_TEMPLATE_SRC}
+                  src={coverP1Url}
                   alt="Bridge the Gap Laos Thank You Cover"
                   className="h-full w-full object-cover select-none"
                 />
@@ -1769,14 +1654,14 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                     <span className="rounded-xl border-2 border-[#FB5A0A] bg-white/95 px-4 py-2 text-xs font-bold uppercase tracking-wider text-[#111111] shadow-sm text-center">
                       {isLo
                         ? 'ຕົວຢ່າງເທົ່ານັ້ນ — ລໍຖ້າ Admin ອະນຸມັດກ່ອນບັນທຶກ / ພິມ'
-                        : 'Preview Only — Pending Admin Approval'}
+                        : 'PREVIEW ONLY — PENDING ADMIN APPROVAL'}
                     </span>
                   </div>
                 )}
               </div>
             </div>
 
-            {/* PAGE 2: Official Certificate of Appreciation (English Only, Full Name Only) */}
+            {/* PAGE 2: Official Certificate of Appreciation (Type-Matched A4 Landscape Artwork + Full Name Overlay) */}
             <div
               className={`w-full flex flex-col items-center print:block ${
                 previewMode === 'page1' ? 'hidden print:block' : ''
@@ -1790,149 +1675,81 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
               <div
                 className={`${
                   canDownloadOrPrint ? 'print-cert-page' : ''
-                } relative w-full max-w-[600px] aspect-[1414/2000] bg-white shadow-[0_12px_36px_rgba(17,17,17,0.12)] ring-1 ring-black/5 overflow-hidden select-none print:max-w-none print:shadow-none print:ring-0`}
+                } relative w-full max-w-[780px] aspect-[2000/1414] bg-white shadow-[0_12px_36px_rgba(17,17,17,0.12)] ring-1 ring-black/5 overflow-hidden select-none print:max-w-none print:shadow-none print:ring-0`}
                 style={{ containerType: 'inline-size' }}
               >
                 <img
-                  src={COVER_TEMPLATE_SRC}
-                  alt=""
-                  aria-hidden="true"
+                  src={pageP2Url}
+                  alt={`${getCertificateTypeLabel(activeType, 'en')} Certificate of Appreciation`}
                   className="pointer-events-none absolute inset-0 h-full w-full object-cover"
                 />
 
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 bg-white"
-                  style={{ top: '20.6%', bottom: '22.7%' }}
-                />
-
                 {!canDownloadOrPrint && (
-                  <div className="no-print pointer-events-none absolute top-4 right-4 z-20 rounded-lg border border-[#FB5A0A] bg-white/95 px-3 py-1 text-[11px] font-bold text-[#111111] shadow-xs">
-                    {isLo
-                      ? 'ຕົວຢ່າງ · ລັອກບັນທຶກ / ພິມ'
-                      : 'PREVIEW ONLY · PENDING APPROVAL'}
-                  </div>
+                  <>
+                    <div className="no-print pointer-events-none absolute top-3.5 right-3.5 z-20 rounded-lg border border-[#FB5A0A] bg-white/95 px-3 py-1 text-[11px] font-bold text-[#111111] shadow-xs">
+                      {isLo
+                        ? 'ຕົວຢ່າງ · ລັອກບັນທຶກ / ພິມ'
+                        : 'PREVIEW ONLY — PENDING ADMIN APPROVAL'}
+                    </div>
+                    <div className="no-print pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+                      <span className="-rotate-12 rounded-xl border-2 border-[#FB5A0A]/75 bg-white/80 px-4 py-1.5 text-[11px] sm:text-xs font-extrabold uppercase tracking-widest text-[#FB5A0A] shadow-xs backdrop-blur-[1px]">
+                        {isLo
+                          ? 'ຕົວຢ່າງເທົ່ານັ້ນ — ລໍຖ້າ ADMIN ອະນຸມັດ'
+                          : 'PREVIEW ONLY — PENDING ADMIN APPROVAL'}
+                      </span>
+                    </div>
+                  </>
                 )}
 
-                  <div className="relative z-10 flex h-full w-full flex-col items-center text-center px-[10%]">
-                    <div style={{ marginTop: '23.8%' }}>
-                      <h3
-                        className="font-cert-display font-bold uppercase text-[#E21836] leading-[1.02] tracking-[0.05em]"
-                        style={{ fontSize: '7.5cqw' }}
-                      >
-                        CERTIFICATE
-                      </h3>
-                      <p
-                        className="font-cert-display font-bold uppercase text-[#E21836] tracking-[0.04em] mt-[0.6cqw]"
-                        style={{ fontSize: '4.6cqw' }}
-                      >
-                        OF APPRECIATION
-                      </p>
-                    </div>
-
-                    <p
-                      className="mt-[3.2%] font-bold uppercase text-[#1D3557] tracking-[0.07em]"
-                      style={{ fontSize: '2.25cqw' }}
-                    >
-                      THIS CERTIFICATE IS PROUDLY PRESENTED TO:
-                    </p>
-
-                    <div className="mt-[4.5%] w-full flex items-center justify-center min-h-[9.5%]">
-                      <p
-                        className="font-cert-script text-[#1D3557] leading-none px-2 break-words"
-                        style={{ fontSize: scriptFontSizeCqw }}
-                      >
-                        {cleanDisplayName}
-                      </p>
-                    </div>
-
-                    <div className="mt-[2.6%] h-[2px] w-[92%] bg-[#DF1E26]" />
-
-                    <p
-                      className="mt-[4%] max-w-[94%] text-[#1D3557] leading-[1.58]"
-                      style={{ fontSize: '2.4cqw' }}
-                    >
-                      {citation.prefix}
-                      <strong className="font-bold">{citation.brand}</strong>
-                      {citation.suffix}
-                    </p>
-
-                    <div className="mt-auto mb-[16.5%] grid w-full grid-cols-2 gap-[6%] items-end">
-                      <div className="flex flex-col items-center">
-                        <svg
-                          viewBox="0 0 265 95"
-                          className="w-[74%] h-auto text-slate-900 mb-1"
-                          fill="none"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M22 18 C38 10, 44 14, 41 44 C39 68, 35 84, 24 82 C14 80, 14 52, 27 46 C36 42, 46 56, 52 56 C58 56, 61 44, 65 44 C68 44, 69 57, 74 57 C79 57, 83 41, 88 42 C92 43, 93 56, 98 56 C103 56, 107 25, 110 25 C112 25, 110 56, 116 56 C121 56, 125 43, 130 44 C135 45, 135 56, 142 56 C148 56, 152 42, 158 44 C163 46, 162 57, 168 56 C175 55, 182 24, 189 26 C194 28, 186 58, 194 57 C201 56, 206 44, 212 46 C217 48, 216 57, 224 56 C230 55, 234 44, 239 46 C243 48, 244 57, 248 55"
-                            stroke="currentColor"
-                            strokeWidth="3.2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                          <path
-                            d="M100 35 L123 33"
-                            stroke="currentColor"
-                            strokeWidth="3"
-                            strokeLinecap="round"
-                          />
-                        </svg>
-                        <div className="w-[90%] border-t-[1.5px] border-[#DF1E26] pt-[1.2cqw]">
-                          <p
-                            className="font-bold text-[#1D3557]"
-                            style={{ fontSize: '2.35cqw' }}
-                          >
-                            Justa van Slooten
-                          </p>
-                          <p
-                            className="mt-[0.3cqw] uppercase tracking-[0.03em] text-[#1D3557] leading-tight"
-                            style={{ fontSize: '1.78cqw' }}
-                          >
-                            TEAM LEADER
-                            <br />
-                            &amp; COORDINATOR
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col items-center">
-                        <svg
-                          viewBox="0 0 295 95"
-                          className="w-[82%] h-auto text-slate-900 mb-1"
-                          fill="none"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M22 88 C85 55, 145 18, 156 14 C162 12, 132 34, 122 46 C108 62, 118, 66, 136, 56 C156, 44, 174, 26, 170, 22 C164, 18, 140, 40, 144, 52 C148, 62, 184, 38, 222, 18 L278 8 C244 24, 130 74, 78 84 C64 87, 74 70, 95 58 C114 48, 128 58, 112 72"
-                            stroke="currentColor"
-                            strokeWidth="3"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                        <div className="w-[96%] border-t-[1.5px] border-[#DF1E26] pt-[1.2cqw]">
-                          <p
-                            className="font-bold text-[#1D3557]"
-                            style={{ fontSize: '2.35cqw' }}
-                          >
-                            Just de Mol van Otterloo
-                          </p>
-                          <p
-                            className="mt-[0.3cqw] uppercase tracking-[0.03em] text-[#1D3557] leading-tight"
-                            style={{ fontSize: '1.78cqw' }}
-                          >
-                            PRESIDENT OF BRIDGE THE
-                            <br />
-                            GAP FOUNDATION
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
+                {/* Dynamic Full Name positioned directly over the gold script placeholder line */}
+                <div
+                  className="pointer-events-none absolute z-10 flex items-end justify-center text-center"
+                  style={{
+                    top: '35.2%',
+                    height: '12.6%',
+                    left: '11%',
+                    right: '11%',
+                    paddingBottom: '1.1%',
+                  }}
+                >
+                  <p
+                    className="font-cert-script text-[#C69D42] leading-[1.05] px-2 max-w-full truncate"
+                    style={{
+                      fontSize: scriptFontSizeCqw,
+                      textShadow: '0.09cqw 0.13cqw 0.16cqw rgba(115, 86, 28, 0.24)',
+                    }}
+                  >
+                    {cleanDisplayName}
+                  </p>
                 </div>
+
+                {/* Optional Month/Year Date Override (only shown when Admin enters a custom date) */}
+                {hasPeriodOverride && (
+                  <div
+                    className="pointer-events-none absolute z-10 flex items-center justify-center bg-white px-[3.5%] text-center"
+                    style={{
+                      top: '52.8%',
+                      height: '13.2%',
+                      left: '11%',
+                      right: '11%',
+                    }}
+                  >
+                    <p
+                      className="text-[#433A2E] leading-[1.4]"
+                      style={{
+                        fontFamily: 'Georgia, "Times New Roman", serif',
+                        fontSize: '1.96cqw',
+                      }}
+                    >
+                      {getCertificateOverrideCitationText(
+                        activeType,
+                        activePeriodOverride,
+                      )}
+                    </p>
+                  </div>
+                )}
               </div>
+            </div>
           </div>
         </div>
       </div>

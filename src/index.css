@@ -114,7 +114,7 @@
 }
 
 @page {
-  size: A4 portrait;
+  size: A4 landscape;
   margin: 0;
 }
 
@@ -159,7 +159,7 @@
     left: 0;
     top: 0;
     display: block !important;
-    width: 210mm;
+    width: 297mm;
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
@@ -171,9 +171,9 @@
   }
   body:not([data-print-target="schedule"]) .print-cert-page {
     display: block !important;
-    width: 210mm !important;
-    max-width: 210mm !important;
-    height: 297mm !important;
+    width: 297mm !important;
+    max-width: 297mm !important;
+    height: 210mm !important;
     margin: 0 !important;
     padding: 0 !important;
     box-shadow: none !important;

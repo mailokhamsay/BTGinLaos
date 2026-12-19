@@ -2342,7 +2342,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                               ? ` · ນັບ ${approvedSnapshot} ຮອບທີ່ອະນຸມັດ`
                               : ` · ${approvedSnapshot} verified shift${approvedSnapshot === 1 ? '' : 's'} counted`
                             : ''
-                        } — ${isLo ? 'ລະຫັດ' : 'ID'}: ${myCertificateSummary.certificateId}`
+                        }`
                       : myCertificateSummary.leaderVerified
                         ? isLo
                           ? `ຜູ້ນຳອາສາກວດສອບແລ້ວ (${myCertificateSummary.leaderVerifiedBy || 'Leader'}) · ລໍຖ້າ Admin ອະນຸມັດສຸດທ້າຍ (ເບິ່ງຕົວຢ່າງໄດ້, ລັອກ Save/Print)`
