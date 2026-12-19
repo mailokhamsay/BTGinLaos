@@ -1537,6 +1537,100 @@ export function buildCertificateApprovedWhatsAppPayload(params: {
   };
 }
 
+export const BTG_PUBLIC_APP_URL = 'https://mailokhamsay.github.io/BTGinLaos/';
+
+export function normalizeWhatsAppPhoneForInvite(
+  phone?: string | null,
+): string | null {
+  let digits = (phone || '').replace(/\D/g, '');
+  if (!digits) return null;
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith('856020') || digits.startsWith('856030')) {
+    digits = `856${digits.slice(4)}`;
+  } else if (digits.startsWith('020') || digits.startsWith('030')) {
+    digits = `856${digits.slice(1)}`;
+  } else if (
+    (digits.startsWith('20') || digits.startsWith('30')) &&
+    digits.length >= 9 &&
+    digits.length <= 10
+  ) {
+    digits = `856${digits}`;
+  }
+  if (digits.startsWith('85620') && digits.length < 11) {
+    return null;
+  }
+  if (digits.length < 9 || digits.length > 15) {
+    return null;
+  }
+  return digits;
+}
+
+export interface VolunteerLeaderOnboardingWhatsAppPayload {
+  waNumber: string | null;
+  validPhone: boolean;
+  hasAccessCode: boolean;
+  canChat: boolean;
+  message: string;
+  whatsappUrl: string | null;
+  disabledReasonEn?: string;
+  disabledReasonLo?: string;
+}
+
+export function buildVolunteerLeaderOnboardingWhatsAppPayload(params: {
+  phone?: string | null;
+  accessCode?: string | null;
+}): VolunteerLeaderOnboardingWhatsAppPayload {
+  const waNumber = normalizeWhatsAppPhoneForInvite(params.phone);
+  const validPhone = Boolean(waNumber);
+  const cleanCode = (params.accessCode || '').trim();
+  const hasAccessCode = cleanCode.length > 0;
+
+  const message = hasAccessCode
+    ? `Thank you for being part of us as a Volunteer Leader for Bridge the Gap in Laos (Jan 2027)! Your account is ready, so please register with Individual Access Code: ${cleanCode} at ${BTG_PUBLIC_APP_URL}`
+    : '';
+
+  if (!validPhone) {
+    return {
+      waNumber: null,
+      validPhone: false,
+      hasAccessCode,
+      canChat: false,
+      message,
+      whatsappUrl: null,
+      disabledReasonEn:
+        'Missing or invalid phone number. Edit this leader to enter a valid WhatsApp phone number (e.g. 02098007890).',
+      disabledReasonLo:
+        'ບໍ່ມີເບີໂທ ຫຼື ເບີໂທບໍ່ຖືກຕ້ອງ. ກະລຸນາແກ້ໄຂເພື່ອໃສ່ເບີ WhatsApp ທີ່ຖືກຕ້ອງ (ຕົວຢ່າງ: 02098007890).',
+    };
+  }
+
+  if (!hasAccessCode) {
+    return {
+      waNumber,
+      validPhone: true,
+      hasAccessCode: false,
+      canChat: false,
+      message,
+      whatsappUrl: null,
+      disabledReasonEn:
+        'Access Code not stored for this legacy entry. Click Edit and re-save an Individual Access Code to send the WhatsApp invite.',
+      disabledReasonLo:
+        'ບໍ່ມີລະຫັດສ່ວນບຸກຄົນທີ່ບັນທຶກໄວ້ສຳລັບລາຍການເກົ່ານີ້. ກົດ ແກ້ໄຂ ແລະ ບັນທຶກລະຫັດໃໝ່ເພື່ອສົ່ງຂໍ້ຄວາມ WhatsApp.',
+    };
+  }
+
+  return {
+    waNumber,
+    validPhone: true,
+    hasAccessCode: true,
+    canChat: true,
+    message,
+    whatsappUrl: `https://wa.me/${waNumber}?text=${encodeURIComponent(message)}`,
+  };
+}
+
 export function getShiftCapacityState(shift: ShiftSlot): {
   count: number;
   regularCount: number;

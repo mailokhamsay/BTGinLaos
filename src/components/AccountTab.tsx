@@ -48,6 +48,7 @@ import {
   aggregateVolunteerCertificates,
   buildEmergencyLeadWhatsAppLink,
   buildShiftLeadAndAdminWhatsAppLinks,
+  buildVolunteerLeaderOnboardingWhatsAppPayload,
   formatCycleLabel,
   formatDateTimeWithYear,
   formatDateWithYear,
@@ -242,6 +243,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [leadGrantPhone, setLeadGrantPhone] = useState('');
   const [leadGrantLang, setLeadGrantLang] = useState<SpokenLanguages>('LA+EN');
   const [leadGrantCode, setLeadGrantCode] = useState('');
+  const [recentlyAuthorizedGrant, setRecentlyAuthorizedGrant] =
+    useState<VolunteerLeadGrant | null>(null);
   const [revokeGrantTarget, setRevokeGrantTarget] =
     useState<VolunteerLeadGrant | null>(null);
 
@@ -1084,6 +1087,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       if (res.directory) {
         onDirectoryUpdated?.(res.directory);
       }
+      setRecentlyAuthorizedGrant({
+        ...res.grant,
+        accessCode: res.grant.accessCode || trimmedCode || undefined,
+      });
       setEditingGrantId(null);
       setLeadGrantName('');
       setLeadGrantPhone('');
@@ -1117,6 +1124,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       setLeadGrants(res.grants);
       if (res.directory) {
         onDirectoryUpdated?.(res.directory);
+      }
+      if (recentlyAuthorizedGrant?.id === revokeGrantTarget.id) {
+        setRecentlyAuthorizedGrant(null);
       }
       if (editingGrantId === revokeGrantTarget.id) {
         setEditingGrantId(null);
@@ -3280,6 +3290,74 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             </div>
           </form>
 
+          {recentlyAuthorizedGrant &&
+            (() => {
+              const bannerInvite = buildVolunteerLeaderOnboardingWhatsAppPayload(
+                {
+                  phone: recentlyAuthorizedGrant.phone,
+                  accessCode: recentlyAuthorizedGrant.accessCode,
+                },
+              );
+              const bannerDisabledReason = isLo
+                ? bannerInvite.disabledReasonLo
+                : bannerInvite.disabledReasonEn;
+              return (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-950"
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="font-bold text-emerald-950">
+                        {isLo
+                          ? `ອະນຸມັດຜູ້ນຳອາສາ ${recentlyAuthorizedGrant.fullName} ແລ້ວ`
+                          : `Authorized ${recentlyAuthorizedGrant.fullName} as Volunteer Leader`}
+                      </p>
+                      <p className="text-[11px] text-emerald-800 mt-0.5">
+                        {bannerInvite.canChat
+                          ? isLo
+                            ? `ພ້ອມສົ່ງລະຫັດສ່ວນບຸກຄົນ (${recentlyAuthorizedGrant.accessCode}) ຜ່ານ WhatsApp ໄປທີ່ ${recentlyAuthorizedGrant.phone}.`
+                            : `Ready to send Individual Access Code (${recentlyAuthorizedGrant.accessCode}) via WhatsApp to ${recentlyAuthorizedGrant.phone}.`
+                          : bannerDisabledReason}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {bannerInvite.canChat && bannerInvite.whatsappUrl ? (
+                      <a
+                        href={bannerInvite.whatsappUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-[#FB5A0A] bg-white px-3 py-1.5 text-xs font-semibold text-[#FB5A0A] transition-colors hover:bg-orange-50 whitespace-nowrap"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                        {isLo ? 'ສົ່ງຄຳເຊີນ WhatsApp' : 'Chat Invite'}
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        title={bannerDisabledReason}
+                        className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-400 cursor-not-allowed whitespace-nowrap"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        {isLo ? 'ສົ່ງຄຳເຊີນ WhatsApp' : 'Chat Invite'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setRecentlyAuthorizedGrant(null)}
+                      aria-label={isLo ? 'ປິດແຈ້ງເຕືອນ' : 'Dismiss banner'}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-emerald-700 hover:bg-emerald-100 transition-colors"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
           {leadGrants.length === 0 ? (
             <p className="text-xs text-slate-500">
               {isLo
@@ -3312,67 +3390,111 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {leadGrants.map((grant) => (
-                    <tr key={grant.id}>
-                      <td className="px-3 py-2 font-semibold text-[#111111]">
-                        {grant.fullName}
-                      </td>
-                      <td className="px-3 py-2 font-mono-tabular text-slate-700">
-                        {grant.phone}
-                      </td>
-                      <td className="px-3 py-2 text-slate-700">
-                        {getSpokenLangLabel(grant.languages || 'LA+EN', lang)}
-                      </td>
-                      <td className="px-3 py-2">
-                        {grant.registeredUserId ? (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
-                            <CheckCircle2 className="h-3 w-3" />
-                            {isLo ? 'ລົງທະບຽນແລ້ວ' : 'Registered'}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
-                            {isLo ? 'ລໍຖ້າລົງທະບຽນ' : 'Awaiting Registration'}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-slate-500">
-                        {formatDateWithYear(
-                          new Date(grant.updatedAt || grant.createdAt)
-                            .toISOString()
-                            .slice(0, 10),
-                          lang,
-                        )}{' '}
-                        · {isLo ? 'ໂດຍ ' : 'by '}
-                        {grant.createdBy}
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingGrantId(grant.id);
-                              setLeadGrantName(grant.fullName);
-                              setLeadGrantPhone(grant.phone);
-                              setLeadGrantLang(grant.languages || 'LA+EN');
-                              setLeadGrantCode('');
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111111] hover:bg-slate-50"
-                          >
-                            <KeyRound className="h-3 w-3" />
-                            {isLo ? 'ແກ້ໄຂ' : 'Edit'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setRevokeGrantTarget(grant)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            {isLo ? 'ຖອນສິດ' : 'Revoke'}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                  {leadGrants.map((grant) => {
+                    const invite = buildVolunteerLeaderOnboardingWhatsAppPayload(
+                      {
+                        phone: grant.phone,
+                        accessCode: grant.accessCode,
+                      },
+                    );
+                    const disabledReason = isLo
+                      ? invite.disabledReasonLo
+                      : invite.disabledReasonEn;
+                    return (
+                      <tr key={grant.id}>
+                        <td className="px-3 py-2 font-semibold text-[#111111]">
+                          {grant.fullName}
+                        </td>
+                        <td className="px-3 py-2 font-mono-tabular text-slate-700">
+                          <div>{grant.phone || '—'}</div>
+                          {!invite.validPhone && (
+                            <div className="mt-0.5 text-[10px] font-sans font-medium text-amber-700">
+                              {isLo
+                                ? 'ເບີໂທບໍ່ຖືກຕ້ອງສຳລັບ WhatsApp'
+                                : 'Invalid/missing phone for WhatsApp'}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-slate-700">
+                          {getSpokenLangLabel(grant.languages || 'LA+EN', lang)}
+                        </td>
+                        <td className="px-3 py-2">
+                          {grant.registeredUserId ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                              <CheckCircle2 className="h-3 w-3" />
+                              {isLo ? 'ລົງທະບຽນແລ້ວ' : 'Registered'}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                              {isLo ? 'ລໍຖ້າລົງທະບຽນ' : 'Awaiting Registration'}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-slate-500">
+                          {formatDateWithYear(
+                            new Date(grant.updatedAt || grant.createdAt)
+                              .toISOString()
+                              .slice(0, 10),
+                            lang,
+                          )}{' '}
+                          · {isLo ? 'ໂດຍ ' : 'by '}
+                          {grant.createdBy}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {invite.canChat && invite.whatsappUrl ? (
+                              <a
+                                href={invite.whatsappUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={
+                                  isLo
+                                    ? `ສົ່ງຂໍ້ຄວາມ WhatsApp ພ້ອມລະຫັດສ່ວນບຸກຄົນໄປຫາ ${grant.fullName}`
+                                    : `Open WhatsApp invite for ${grant.fullName} with Individual Access Code`
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#FB5A0A] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#FB5A0A] hover:bg-orange-50 transition-colors whitespace-nowrap"
+                              >
+                                <MessageCircle className="h-3 w-3 text-[#FB5A0A]" />
+                                {isLo ? 'ສົນທະນາ' : 'Chat'}
+                              </a>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled
+                                title={disabledReason}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-400 cursor-not-allowed whitespace-nowrap"
+                              >
+                                <MessageCircle className="h-3 w-3" />
+                                {isLo ? 'ສົນທະນາ' : 'Chat'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingGrantId(grant.id);
+                                setLeadGrantName(grant.fullName);
+                                setLeadGrantPhone(grant.phone);
+                                setLeadGrantLang(grant.languages || 'LA+EN');
+                                setLeadGrantCode('');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111111] hover:bg-slate-50"
+                            >
+                              <KeyRound className="h-3 w-3" />
+                              {isLo ? 'ແກ້ໄຂ' : 'Edit'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRevokeGrantTarget(grant)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              {isLo ? 'ຖອນສິດ' : 'Revoke'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

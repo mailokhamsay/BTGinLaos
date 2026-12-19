@@ -81,6 +81,7 @@ interface StoredStaticLeadGrant {
   phone: string;
   languages?: SpokenLanguages;
   codeHash: string;
+  accessCode?: string;
   createdBy: string;
   createdAt: string;
   updatedAt?: string;
@@ -502,6 +503,7 @@ function sanitizeLeadGrant(
     fullName: grant.fullName,
     phone: grant.phone,
     languages: normalizeSpokenLanguages(grant.languages || registered?.languages),
+    accessCode: grant.accessCode,
     createdBy: grant.createdBy,
     createdAt: grant.createdAt,
     updatedAt: grant.updatedAt,
@@ -4998,6 +5000,8 @@ export const staticBackend = {
         phone: cleanPhone,
         languages: cleanLang,
         codeHash: nextCodeHash,
+        accessCode:
+          trimmedCode.length >= 4 ? trimmedCode : previousGrant.accessCode,
         createdBy: admin.fullName,
         updatedAt: nowIso,
       };
@@ -5009,6 +5013,7 @@ export const staticBackend = {
         phone: cleanPhone,
         languages: cleanLang,
         codeHash: nextCodeHash,
+        accessCode: trimmedCode,
         createdBy: admin.fullName,
         createdAt: nowIso,
       };

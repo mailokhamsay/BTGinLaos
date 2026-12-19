@@ -113,6 +113,7 @@ interface StoredVolunteerLeadGrant {
   phone: string;
   languages?: SpokenLanguages;
   codeHash: string;
+  encryptedAccessCode?: string;
   createdBy: string;
   createdAt: string;
   updatedAt?: string;
@@ -1178,6 +1179,46 @@ function removeLeadGrantFromDirectory(_grant: {
   return true;
 }
 
+function getLeadCodeCipherKey(): Buffer {
+  return crypto
+    .createHash('sha256')
+    .update(`${SESSION_SECRET}:btg-lead-invite-code-v1`)
+    .digest();
+}
+
+function encryptLeadAccessCode(plain: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getLeadCodeCipherKey(), iv);
+  const encrypted = Buffer.concat([
+    cipher.update(plain, 'utf8'),
+    cipher.final(),
+  ]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function decryptLeadAccessCode(payload?: string): string | undefined {
+  if (!payload || typeof payload !== 'string') return undefined;
+  const parts = payload.split(':');
+  if (parts.length !== 3) return undefined;
+  try {
+    const iv = Buffer.from(parts[0], 'hex');
+    const tag = Buffer.from(parts[1], 'hex');
+    const data = Buffer.from(parts[2], 'hex');
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      getLeadCodeCipherKey(),
+      iv,
+    );
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
+    const code = decrypted.toString('utf8').trim();
+    return code || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function sanitizeLeadGrant(grant: StoredVolunteerLeadGrant): VolunteerLeadGrant {
   const registered = usersByPhone.get(phoneLookupKey(grant.phone));
   return {
@@ -1185,6 +1226,7 @@ function sanitizeLeadGrant(grant: StoredVolunteerLeadGrant): VolunteerLeadGrant 
     fullName: grant.fullName,
     phone: grant.phone,
     languages: normalizeSpokenLanguages(grant.languages || registered?.languages),
+    accessCode: decryptLeadAccessCode(grant.encryptedAccessCode),
     createdBy: grant.createdBy,
     createdAt: grant.createdAt,
     updatedAt: grant.updatedAt,
@@ -4654,6 +4696,10 @@ async function createServer() {
         languages: cleanLang,
         codeHash:
           trimmedCode.length >= 4 ? hashSecret(trimmedCode) : previousGrant.codeHash,
+        encryptedAccessCode:
+          trimmedCode.length >= 4
+            ? encryptLeadAccessCode(trimmedCode)
+            : previousGrant.encryptedAccessCode,
         createdBy: req.authUser!.fullName,
         updatedAt: nowIso,
       };
@@ -4665,6 +4711,7 @@ async function createServer() {
         phone: cleanPhone,
         languages: cleanLang,
         codeHash: hashSecret(trimmedCode),
+        encryptedAccessCode: encryptLeadAccessCode(trimmedCode),
         createdBy: req.authUser!.fullName,
         createdAt: nowIso,
       };
