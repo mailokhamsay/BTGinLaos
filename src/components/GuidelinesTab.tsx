@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Download,
   Edit3,
   ExternalLink,
   FileText,
@@ -10,6 +11,7 @@ import {
   Plus,
   Trash2,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import { DriveFileItem, UILanguage, VolunteerUser } from '../types/volunteer.ts';
 import {
@@ -22,6 +24,15 @@ import { UI_COPY } from '../data/translations.ts';
 import { listDriveFiles } from '../services/workspaceService.ts';
 import { isLeadOrAdminRole } from '../utils/shiftHelpers.ts';
 import { type SupportDirectoryState } from '../services/apiService.ts';
+import { HospitalMapModal } from './HospitalMapModal.tsx';
+import {
+  checkHospitalMapPdfAvailable,
+  downloadHospitalMapAsset,
+  getMahosotMapImageUrl,
+  getMahosotMapPdfUrl,
+  MAHOSOT_MAP_DOWNLOAD_FILENAME,
+  MAHOSOT_MAP_PDF_DOWNLOAD_FILENAME,
+} from '../utils/hospitalMap.ts';
 
 const DEFAULT_GOOGLE_MAPS_URL =
   'https://www.google.com/maps/search/?api=1&query=Mahosot+Hospital+Vientiane+Laos';
@@ -73,10 +84,52 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
 
   const [openBriefId, setOpenBriefId] = useState<string | null>('reg-desk');
   const [mapModalOpen, setMapModalOpen] = useState(false);
+  const [downloadingMapPng, setDownloadingMapPng] = useState(false);
+  const [downloadingMapPdf, setDownloadingMapPdf] = useState(false);
+  const [mapPdfAvailable, setMapPdfAvailable] = useState(false);
   const [driveModalOpen, setDriveModalOpen] = useState(false);
   const [driveDocs, setDriveDocs] = useState<DriveFileItem[]>([]);
   const [driveLoading, setDriveLoading] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
+
+  const mahosotMapUrl = getMahosotMapImageUrl();
+  const mahosotMapPdfUrl = getMahosotMapPdfUrl();
+
+  useEffect(() => {
+    let active = true;
+    void checkHospitalMapPdfAvailable().then((available) => {
+      if (active) setMapPdfAvailable(available);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleDownloadMapPng = async (
+    e: React.MouseEvent<HTMLAnchorElement>,
+  ) => {
+    e.preventDefault();
+    if (downloadingMapPng) return;
+    setDownloadingMapPng(true);
+    try {
+      await downloadHospitalMapAsset({ format: 'png' });
+    } finally {
+      setDownloadingMapPng(false);
+    }
+  };
+
+  const handleDownloadMapPdf = async (
+    e: React.MouseEvent<HTMLAnchorElement>,
+  ) => {
+    e.preventDefault();
+    if (downloadingMapPdf) return;
+    setDownloadingMapPdf(true);
+    try {
+      await downloadHospitalMapAsset({ format: 'pdf' });
+    } finally {
+      setDownloadingMapPdf(false);
+    }
+  };
 
   // Admin inline link editor state
   const [editLinksOpen, setEditLinksOpen] = useState(false);
@@ -503,67 +556,121 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
       {/* Top Quick Action Cards */}
       <div className="grid gap-4 md:grid-cols-2">
         <div className="rounded-2xl bg-white border border-neutral-200 p-6 flex flex-col justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold text-[#FB5A0A]">
-              {copy.locationBadge}
-            </p>
-            <h2 className="mt-1 text-lg font-bold text-[#111111]">
-              {copy.guidelines.seeMap}
-            </h2>
-            <p className="mt-1 text-sm text-neutral-700">
-              {lang === 'lo'
-                ? 'ເບິ່ງແຜນຜັງຊັ້ນ 4 ໂຊນ A (ພະແນກສັນຍະກຳ), ຫ້ອງ 9/10 ແລະ ຈຸດຕ້ອນຮັບ.'
-                : 'View the 4th Floor Zone A Surgery Wing floor plan, Room 9/10 toy storage, and nurse reception.'}
-            </p>
+          <div className="space-y-3">
+            <div>
+              <p className="text-xs font-semibold text-[#FB5A0A]">
+                {copy.locationBadge}
+              </p>
+              <h2 className="mt-1 text-lg font-bold text-[#111111]">
+                {lang === 'lo'
+                  ? 'ແຜນທີ່ ໂຮງໝໍ ມະໂຫສົດ'
+                  : 'Map of Mahosot Hospital'}
+              </h2>
+              <p className="mt-1 text-sm text-neutral-700">
+                {lang === 'lo'
+                  ? 'ເບິ່ງແຜນທີ່ໂຮງໝໍມະໂຫສົດສະບັບອັບເດດ: ໂຊນ A/B/C/D, ບ່ອນຈອດລົດ (P), ທາງເຂົ້າ-ອອກ ແລະ ລະຫັດ QR ແຜນທີ່ອອນລາຍ.'
+                  : 'Updated Mahosot Hospital visual map with Zones A–D, Car/Bike Parking (P), entrances, and Online Map QR code.'}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setMapModalOpen(true)}
+              className="group relative block w-full overflow-hidden rounded-xl border border-neutral-200 bg-white text-left focus:outline-none focus:ring-2 focus:ring-[#FB5A0A]"
+              aria-label={
+                lang === 'lo'
+                  ? 'ຄລິກເພື່ອຂະຫຍາຍແຜນທີ່ ໂຮງໝໍ ມະໂຫສົດ'
+                  : 'Click to zoom and preview Map of Mahosot Hospital'
+              }
+            >
+              <img
+                src={mahosotMapUrl}
+                alt={
+                  lang === 'lo'
+                    ? 'ແຜນທີ່ ໂຮງໝໍ ມະໂຫສົດ — Bridge the Gap in Laos'
+                    : 'Map of Mahosot Hospital — Bridge the Gap in Laos'
+                }
+                loading="lazy"
+                className="block w-full max-h-56 object-contain bg-white transition-transform duration-200 group-hover:scale-[1.01]"
+              />
+              <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-[#111111]/80 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm backdrop-blur-xs group-hover:bg-[#FB5A0A] transition-colors">
+                <ZoomIn className="h-3.5 w-3.5" />
+                {lang === 'lo' ? 'ຄລິກເພື່ອຂະຫຍາຍ' : 'Zoom / Preview'}
+              </span>
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {customMapUrl ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMapModalOpen(true)}
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#FB5A0A] px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-[#E04D05] whitespace-nowrap shrink-0"
+            >
+              <MapPin className="h-4 w-4 shrink-0" />
+              {copy.guidelines.seeMap}
+            </button>
+
+            <a
+              href={mahosotMapUrl}
+              download={MAHOSOT_MAP_DOWNLOAD_FILENAME}
+              onClick={handleDownloadMapPng}
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#FB5A0A] bg-orange-50 px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#111111] hover:bg-orange-100 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Download className="h-4 w-4 text-[#FB5A0A] shrink-0" />
+              {downloadingMapPng
+                ? lang === 'lo'
+                  ? 'ກຳລັງດາວໂຫຼດ...'
+                  : 'Downloading...'
+                : lang === 'lo'
+                  ? 'ດາວໂຫຼດແຜນທີ່'
+                  : 'Download Map'}
+            </a>
+
+            {mapPdfAvailable && (
               <a
-                href={customMapUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-[#FB5A0A] px-4 py-2 text-sm font-semibold text-white hover:bg-[#E04D05] whitespace-nowrap shrink-0"
+                href={mahosotMapPdfUrl}
+                download={MAHOSOT_MAP_PDF_DOWNLOAD_FILENAME}
+                onClick={handleDownloadMapPdf}
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
               >
-                <MapPin className="h-4 w-4" />
-                {copy.guidelines.seeMap}
-                <ExternalLink className="h-3.5 w-3.5" />
+                <FileText className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
+                {downloadingMapPdf
+                  ? lang === 'lo'
+                    ? 'ກຳລັງດາວໂຫຼດ...'
+                    : 'Downloading...'
+                  : 'PDF'}
               </a>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setMapModalOpen(true)}
-                className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-[#FB5A0A] px-4 py-2 text-sm font-semibold text-white hover:bg-[#E04D05] whitespace-nowrap shrink-0"
-              >
-                <MapPin className="h-4 w-4" />
-                {copy.guidelines.seeMap}
-              </button>
             )}
-            {customMapUrl && (
-              <button
-                type="button"
-                onClick={() => setMapModalOpen(true)}
-                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
-              >
-                {lang === 'lo' ? 'ແຜນຜັງຊັ້ນ 4' : '4F Floor Plan'}
-              </button>
-            )}
+
             <a
               href={googleMapsUrl}
               target="_blank"
               rel="noreferrer"
-              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-sm font-medium text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs sm:text-sm font-medium text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
             >
               Google Maps
-              <ExternalLink className="h-3.5 w-3.5" />
+              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
             </a>
+
+            {customMapUrl && (
+              <a
+                href={customMapUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-medium text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
+              >
+                {lang === 'lo' ? 'ລິ້ງແຜນທີ່ເພີ່ມເຕີມ' : 'Map Link'}
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+              </a>
+            )}
+
             {isAdminOrLead && (
               <button
                 type="button"
                 onClick={openLinksEditor}
-                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FB5A0A]/20 whitespace-nowrap shrink-0"
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FB5A0A]/20 whitespace-nowrap shrink-0"
               >
-                <Edit3 className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                <Edit3 className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
                 {lang === 'lo' ? 'ແກ້ໄຂລິ້ງ' : 'Edit Link'}
               </button>
             )}
@@ -1440,86 +1547,13 @@ export const GuidelinesTab: React.FC<GuidelinesTabProps> = ({
         </div>
       </section>
 
-      {/* Embedded Map Modal */}
-      {mapModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="map-modal-title"
-        >
-          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-neutral-200 shadow-2xl p-6">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h3 id="map-modal-title" className="text-lg font-bold text-[#111111]">
-                  {lang === 'lo'
-                    ? 'ໂຮງໝໍມະໂຫສົດ — ຕຶກໃໝ່, ຊັ້ນ 4, ໂຊນ A (ພະແນກສັນຍະກຳ)'
-                    : 'Mahosot Hospital — 4th Floor, Zone A (Department of Surgery)'}
-                </h3>
-                <p className="mt-0.5 text-xs text-neutral-600">
-                  {lang === 'lo'
-                    ? 'ຈຸດຕ້ອນຮັບພະຍາບານ, ຫ້ອງເກັບເຄື່ອງຫຼິ້ນ 9/10 ແລະ ເຂດຫຼິ້ນເດັກນ້ອຍ'
-                    : 'Nurse reception desk, Room 9/10 toy storage, and children play zone'}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMapModalOpen(false)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 hover:text-[#111111]"
-                aria-label={copy.common.close}
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="mt-4 overflow-hidden rounded-xl border border-neutral-200 bg-[#FCFCFA]">
-              <img
-                src="./src/assets/images/mahosot_floorplan_diagram_1796637980722.jpg"
-                alt={
-                  lang === 'lo'
-                    ? 'ແຜນຜັງໂຮງໝໍມະໂຫສົດ ຊັ້ນ 4 ໂຊນ A'
-                    : 'Mahosot Hospital 4th Floor Zone A Floor Plan'
-                }
-                referrerPolicy="no-referrer"
-                className="w-full object-contain max-h-[460px]"
-              />
-            </div>
-
-            <div className="mt-4 grid gap-3 sm:grid-cols-3 text-xs text-neutral-800">
-              <div className="rounded-xl bg-[#FCFCFA] border border-neutral-200 p-3">
-                <p className="font-semibold text-[#111111]">
-                  {lang === 'lo' ? 'ຈຸດຕ້ອນຮັບ ແລະ ໂຕະພະຍາບານ' : 'Reception & Nurse Desk'}
-                </p>
-                <p className="mt-1">
-                  {lang === 'lo'
-                    ? 'ເຊັນໃບລົງຊື່ເຂົ້າຮ່ວມ, ຮັບກະແຈຫ້ອງ 10 ແລະ ປ້າຍອາສາ.'
-                    : 'Sign attendance sheet, collect Room 10 key & badges.'}
-                </p>
-              </div>
-              <div className="rounded-xl bg-[#FCFCFA] border border-neutral-200 p-3">
-                <p className="font-semibold text-[#111111]">
-                  {lang === 'lo' ? 'ຫ້ອງເກັບເຄື່ອງ 9 / 10' : 'Room 9 / Room 10 Storage'}
-                </p>
-                <p className="mt-1">
-                  {lang === 'lo'
-                    ? 'ກ່ອງເຄື່ອງຫຼິ້ນສີດຳ, ເສື່ອປູຫຼິ້ນທີ່ສະອາດ ແລະ ອຸປະກອນສິລະປະ.'
-                    : 'Black toy box, clean volunteer play mats, art supplies.'}
-                </p>
-              </div>
-              <div className="rounded-xl bg-[#FCFCFA] border border-neutral-200 p-3">
-                <p className="font-semibold text-[#111111]">
-                  {lang === 'lo' ? 'ເຂດຫຼິ້ນເດັກນ້ອຍ' : 'Children Play Zone'}
-                </p>
-                <p className="mt-1">
-                  {lang === 'lo'
-                    ? 'ຮັກສາເຄື່ອງຫຼິ້ນໃນເຂດເສື່ອໂຊນ A ແລະ ທຳຄວາມສະອາດຫຼັງຈົບຮອບ.'
-                    : 'Keep toys inside Zone A mat area; sanitize after shift.'}
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Zoomable Mahosot Hospital Visual Map Lightbox */}
+      <HospitalMapModal
+        open={mapModalOpen}
+        lang={lang}
+        googleMapsUrl={googleMapsUrl}
+        onClose={() => setMapModalOpen(false)}
+      />
 
       {/* Google Drive Documents Modal */}
       {driveModalOpen && (

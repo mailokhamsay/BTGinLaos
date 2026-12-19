@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Clock,
+  Download,
   Edit3,
   ExternalLink,
+  MapPin,
   MessageCircle,
   Phone,
   Users,
@@ -31,6 +33,12 @@ import {
   resolveLeaderDisplayName,
 } from '../utils/shiftHelpers.ts';
 import { type SupportDirectoryState } from '../services/apiService.ts';
+import { HospitalMapModal } from './HospitalMapModal.tsx';
+import {
+  downloadHospitalMapAsset,
+  getMahosotMapImageUrl,
+  MAHOSOT_MAP_DOWNLOAD_FILENAME,
+} from '../utils/hospitalMap.ts';
 
 interface SupportTabProps {
   lang: UILanguage;
@@ -57,6 +65,25 @@ export const SupportTab: React.FC<SupportTabProps> = ({
   const whatsappUrl = directory?.whatsappInviteUrl || WHATSAPP_GROUP_INVITE_URL;
 
   const [showAllLeaders, setShowAllLeaders] = useState(true);
+  const [mapModalOpen, setMapModalOpen] = useState(false);
+  const [downloadingMapPng, setDownloadingMapPng] = useState(false);
+  const mahosotMapUrl = getMahosotMapImageUrl();
+  const googleMapsUrl =
+    directory?.googleMapsUrl?.trim() ||
+    'https://www.google.com/maps/search/?api=1&query=Mahosot+Hospital+Vientiane+Laos';
+
+  const handleDownloadMapPng = async (
+    e: React.MouseEvent<HTMLAnchorElement>,
+  ) => {
+    e.preventDefault();
+    if (downloadingMapPng) return;
+    setDownloadingMapPng(true);
+    try {
+      await downloadHospitalMapAsset({ format: 'png' });
+    } finally {
+      setDownloadingMapPng(false);
+    }
+  };
 
   // Admin directory editing state
   const [editContactsOpen, setEditContactsOpen] = useState(false);
@@ -639,13 +666,36 @@ export const SupportTab: React.FC<SupportTabProps> = ({
                 {hospitalContact.phone}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <a
                 href={`tel:${hospitalContact.phone.replace(/\s+/g, '')}`}
-                className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA]"
+                className="min-h-[40px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap"
               >
-                <Phone className="h-3.5 w-3.5" />
+                <Phone className="h-3.5 w-3.5 shrink-0" />
                 {copy.support.callNow}
+              </a>
+              <button
+                type="button"
+                onClick={() => setMapModalOpen(true)}
+                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-[#FCFCFA] whitespace-nowrap shrink-0"
+              >
+                <MapPin className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
+                {lang === 'lo' ? 'ແຜນທີ່' : 'View Map'}
+              </button>
+              <a
+                href={mahosotMapUrl}
+                download={MAHOSOT_MAP_DOWNLOAD_FILENAME}
+                onClick={handleDownloadMapPng}
+                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#FB5A0A] bg-orange-50 px-3 py-2 text-xs font-semibold text-[#111111] hover:bg-orange-100 whitespace-nowrap shrink-0"
+              >
+                <Download className="h-3.5 w-3.5 text-[#FB5A0A] shrink-0" />
+                {downloadingMapPng
+                  ? lang === 'lo'
+                    ? 'ກຳລັງໂຫຼດ...'
+                    : 'Downloading...'
+                  : lang === 'lo'
+                    ? 'ດາວໂຫຼດແຜນທີ່'
+                    : 'Download Map'}
               </a>
             </div>
           </div>
@@ -692,6 +742,13 @@ export const SupportTab: React.FC<SupportTabProps> = ({
           </div>
         </div>
       </section>
+
+      <HospitalMapModal
+        open={mapModalOpen}
+        lang={lang}
+        googleMapsUrl={googleMapsUrl}
+        onClose={() => setMapModalOpen(false)}
+      />
     </div>
   );
 };
