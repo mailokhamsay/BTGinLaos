@@ -1258,6 +1258,18 @@ export default function App() {
     setGuidelines(updated);
   };
 
+  const handleSaveCertificateDetails = async (payload: {
+    fullName: string;
+    certificateType?: CertificateType;
+    periodLabel?: string;
+    note?: string;
+    leaderVerificationNote?: string;
+    source?: 'shift' | 'manual';
+  }) => {
+    const res = await apiService.saveCertificateDetails(payload);
+    setCertificateRecords(res.certificateRecords);
+  };
+
   const handleVerifyCertificate = async (payload: {
     fullName: string;
     certificateType: CertificateType;
@@ -2218,6 +2230,7 @@ export default function App() {
                   refreshNotifications();
                   void fetchSchedule({ silent: true });
                 }}
+                onSaveCertificateDetails={handleSaveCertificateDetails}
                 onVerifyCertificate={handleVerifyCertificate}
                 onLeaderVerifyCertificate={handleLeaderVerifyCertificate}
                 onRequestEarlyCertificate={handleRequestEarlyCertificate}

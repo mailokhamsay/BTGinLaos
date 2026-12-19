@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   CheckCircle2,
   Download,
@@ -8,6 +9,7 @@ import {
   Lock,
   MessageCircle,
   Printer,
+  Save,
   ShieldCheck,
   UserCheck,
   X,
@@ -34,8 +36,9 @@ import {
   CERT_ARTWORK_DEFAULT_PERIOD,
   CERT_CANVAS_HEIGHT,
   CERT_CANVAS_WIDTH,
+  CertificateCitationSpanStyle,
   getCertificateCoverP1Url,
-  getCertificateOverrideCitationText,
+  getCertificateOverrideCitationSegments,
   getCertificatePageP2Url,
   hasCustomCertificatePeriodOverride,
   loadHtmlImage,
@@ -48,7 +51,16 @@ interface CertificateModalProps {
   currentUser?: VolunteerUser | null;
   canVerify?: boolean;
   canLeaderVerify?: boolean;
+  defaultProjectPeriod?: string;
   projectReleaseStatus?: ProjectCertificateReleaseStatus;
+  onSaveDetails?: (payload: {
+    fullName: string;
+    certificateType?: CertificateType;
+    periodLabel?: string;
+    note?: string;
+    leaderVerificationNote?: string;
+    source?: 'shift' | 'manual';
+  }) => Promise<void>;
   onVerifyChange?: (payload: {
     fullName: string;
     certificateType: CertificateType;
@@ -84,39 +96,107 @@ type PreviewPageMode = 'both' | 'page1' | 'page2';
 function drawOverrideCitationCanvas(
   ctx: CanvasRenderingContext2D,
   centerX: number,
-  startY: number,
+  bandTopY: number,
+  bandHeight: number,
   maxWidth: number,
-  lineHeight: number,
   certificateType: CertificateType,
   periodLabel: string,
 ) {
-  const fullText = getCertificateOverrideCitationText(
+  const segments = getCertificateOverrideCitationSegments(
     certificateType,
     periodLabel,
   );
-  const words = fullText.split(/\s+/).filter(Boolean);
 
-  ctx.font = '400 39px Georgia, "Times New Roman", serif';
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#433A2E';
-
-  const lines: string[] = [];
-  let current = '';
-  for (const word of words) {
-    const candidate = current ? `${current} ${word}` : word;
-    if (current && ctx.measureText(candidate).width > maxWidth) {
-      lines.push(current);
-      current = word;
-    } else {
-      current = candidate;
+  const tokens: Array<{ text: string; style: CertificateCitationSpanStyle }> =
+    [];
+  for (const seg of segments) {
+    const pieces = seg.text.split(/(\s+)/);
+    for (const piece of pieces) {
+      if (!piece) continue;
+      tokens.push({ text: piece, style: seg.style });
     }
   }
-  if (current) lines.push(current);
 
-  const blockStartY =
-    lines.length <= 2 ? startY + Math.round(lineHeight * 0.42) : startY;
-  lines.forEach((line, idx) => {
-    ctx.fillText(line, centerX, blockStartY + idx * lineHeight);
+  const getTokenFont = (
+    style: CertificateCitationSpanStyle,
+    fontSize: number,
+  ) =>
+    `${style === 'normal' ? '400' : '700'} ${fontSize}px Georgia, "Times New Roman", serif`;
+
+  const layoutLines = (fontSize: number) => {
+    const lines: Array<
+      Array<{ text: string; style: CertificateCitationSpanStyle }>
+    > = [];
+    let currentLine: Array<{
+      text: string;
+      style: CertificateCitationSpanStyle;
+    }> = [];
+    let currentWidth = 0;
+
+    for (const tok of tokens) {
+      ctx.font = getTokenFont(tok.style, fontSize);
+      const w = ctx.measureText(tok.text).width;
+      if (
+        currentLine.length > 0 &&
+        currentWidth + w > maxWidth &&
+        tok.text.trim().length > 0
+      ) {
+        while (
+          currentLine.length > 0 &&
+          currentLine[currentLine.length - 1].text.trim() === ''
+        ) {
+          currentLine.pop();
+        }
+        if (currentLine.length > 0) lines.push(currentLine);
+        currentLine = [];
+        currentWidth = 0;
+      }
+      if (currentLine.length === 0 && tok.text.trim() === '') continue;
+      currentLine.push(tok);
+      currentWidth += w;
+    }
+    if (currentLine.length > 0) {
+      while (
+        currentLine.length > 0 &&
+        currentLine[currentLine.length - 1].text.trim() === ''
+      ) {
+        currentLine.pop();
+      }
+      if (currentLine.length > 0) lines.push(currentLine);
+    }
+    return lines;
+  };
+
+  let fontSize = 38;
+  let lines = layoutLines(fontSize);
+  while (lines.length > 3 && fontSize > 30) {
+    fontSize -= 2;
+    lines = layoutLines(fontSize);
+  }
+  const lineHeight = Math.round(fontSize * 1.38);
+  const totalHeight = (lines.length - 1) * lineHeight + fontSize;
+  const firstBaselineY =
+    bandTopY +
+    Math.round((bandHeight - totalHeight) / 2) +
+    Math.round(fontSize * 0.82);
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+
+  lines.forEach((lineTokens, idx) => {
+    let lineWidth = 0;
+    for (const tok of lineTokens) {
+      ctx.font = getTokenFont(tok.style, fontSize);
+      lineWidth += ctx.measureText(tok.text).width;
+    }
+    let cursorX = centerX - lineWidth / 2;
+    const baselineY = firstBaselineY + idx * lineHeight;
+    for (const tok of lineTokens) {
+      ctx.font = getTokenFont(tok.style, fontSize);
+      ctx.fillStyle = tok.style === 'bold_gold' ? '#9A7228' : '#433A2E';
+      ctx.fillText(tok.text, cursorX, baselineY);
+      cursorX += ctx.measureText(tok.text).width;
+    }
   });
 }
 
@@ -197,13 +277,13 @@ async function renderCertificateCanvases(
     if (hasCustomCertificatePeriodOverride(periodOverride)) {
       ctx.save();
       ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(220, 746, page2.width - 440, 188);
+      ctx.fillRect(210, 742, page2.width - 420, 196);
       drawOverrideCitationCanvas(
         ctx,
         page2.width / 2,
-        804,
-        1420,
-        54,
+        742,
+        196,
+        1480,
         certificateType,
         periodOverride!.trim(),
       );
@@ -334,7 +414,9 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   currentUser,
   canVerify = false,
   canLeaderVerify = false,
+  defaultProjectPeriod = CERT_ARTWORK_DEFAULT_PERIOD,
   projectReleaseStatus,
+  onSaveDetails,
   onVerifyChange,
   onLeaderVerifyChange,
   onRequestEarlyCertificate,
@@ -349,6 +431,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   const [printing, setPrinting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [printNotice, setPrintNotice] = useState<string | null>(null);
+  const [savingDetails, setSavingDetails] = useState(false);
   const [savingVerify, setSavingVerify] = useState(false);
   const [savingLeaderVerify, setSavingLeaderVerify] = useState(false);
   const [submittingEarlyReq, setSubmittingEarlyReq] = useState(false);
@@ -365,27 +448,36 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
     null,
   );
   const [loadingProfile, setLoadingProfile] = useState(false);
+  const prevSummaryKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (summary) {
-      setSelectedType(summary.certificateType);
-      // Keep periodInput empty by default so the pristine "January 2027" artwork text stays untouched
-      // unless an explicit custom date override was saved or entered.
-      const savedOverride =
-        summary.verified &&
-        hasCustomCertificatePeriodOverride(summary.periodLabel)
-          ? summary.periodLabel.trim()
-          : '';
-      setPeriodInput(savedOverride);
-      setNoteInput(summary.verificationNote || '');
-      setLeaderNoteInput(summary.leaderVerificationNote || '');
-      setEarlyNoteInput(summary.earlyRequestNote || '');
+    if (!open || !summary) {
+      prevSummaryKeyRef.current = null;
+      return;
+    }
+    const isDifferentRecipient = prevSummaryKeyRef.current !== summary.key;
+    prevSummaryKeyRef.current = summary.key;
+
+    setSelectedType(summary.certificateType);
+    // Keep Month / Year blank by default unless an explicit custom override
+    // (different from the template's "January 2027") is saved on this record.
+    const savedOverride = hasCustomCertificatePeriodOverride(
+      summary.periodLabel,
+    )
+      ? (summary.periodLabel || '').trim()
+      : '';
+    setPeriodInput(savedOverride);
+    setNoteInput(summary.verificationNote || '');
+    setLeaderNoteInput(summary.leaderVerificationNote || '');
+    setEarlyNoteInput(summary.earlyRequestNote || '');
+
+    if (isDifferentRecipient) {
       setVerifyError(null);
       setVerifyFeedback(null);
       setExportError(null);
       setPrintNotice(null);
     }
-  }, [summary]);
+  }, [open, summary]);
 
   useEffect(() => {
     if (!open || !summary || !canVerify) {
@@ -429,58 +521,156 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   const resolvedProfile =
     matchedProfile || (isSelfSummary ? currentUser ?? null : null);
 
-  // Immediately unlocks Save PDF, Download PNG, and Print once Admin approves
+  // Immediately unlocks Save PDF, Download PNG, and Print once Admin approves.
+  // Approval Freeze: once approved, lock Full Name, Certificate Type, and Month / Year
+  // to the approved snapshot so later edits cannot silently alter exported certificates.
   const isVerified = Boolean(summary.verified);
   const canDownloadOrPrint = isVerified;
-  const activeType = canVerify ? selectedType : summary.certificateType;
-  const savedPeriodOverride =
-    isVerified && hasCustomCertificatePeriodOverride(summary.periodLabel)
-      ? summary.periodLabel.trim()
-      : '';
-  const activePeriodOverride = canVerify
-    ? periodInput.trim()
-    : savedPeriodOverride;
+  const canEditDetails = !isVerified && (canVerify || canLeaderVerify);
+  const activeFullName = summary.fullName;
+  const activeType = isVerified
+    ? summary.certificateType
+    : canEditDetails
+      ? selectedType
+      : summary.certificateType;
+  const savedPeriodCanonical = hasCustomCertificatePeriodOverride(
+    summary.periodLabel,
+  )
+    ? (summary.periodLabel || '').trim().replace(/\s+/g, ' ')
+    : '';
+  const currentPeriodCanonical = hasCustomCertificatePeriodOverride(periodInput)
+    ? periodInput.trim().replace(/\s+/g, ' ')
+    : '';
+  const activePeriodRaw = isVerified
+    ? savedPeriodCanonical
+    : canEditDetails
+      ? currentPeriodCanonical
+      : savedPeriodCanonical;
   const hasPeriodOverride =
-    hasCustomCertificatePeriodOverride(activePeriodOverride);
+    hasCustomCertificatePeriodOverride(activePeriodRaw);
+  const defaultPeriodLabel =
+    defaultProjectPeriod?.trim() || CERT_ARTWORK_DEFAULT_PERIOD;
   const displayPeriod = hasPeriodOverride
-    ? activePeriodOverride
-    : CERT_ARTWORK_DEFAULT_PERIOD;
+    ? activePeriodRaw
+    : defaultPeriodLabel;
+  const overrideCitationSegments = hasPeriodOverride
+    ? getCertificateOverrideCitationSegments(activeType, activePeriodRaw)
+    : null;
   const coverP1Url = getCertificateCoverP1Url();
   const pageP2Url = getCertificatePageP2Url(activeType);
 
+  const savedAdminNote = (summary.verificationNote || '').trim();
+  const savedLeaderNote = (summary.leaderVerificationNote || '').trim();
+
+  const hasAdminUnsavedChanges = isVerified
+    ? noteInput.trim() !== savedAdminNote
+    : selectedType !== summary.certificateType ||
+      currentPeriodCanonical !== savedPeriodCanonical ||
+      noteInput.trim() !== savedAdminNote;
+
+  const hasLeaderUnsavedChanges =
+    !isVerified &&
+    (selectedType !== summary.certificateType ||
+      currentPeriodCanonical !== savedPeriodCanonical ||
+      leaderNoteInput.trim() !== savedLeaderNote);
+
   const safeFileName =
-    summary.fullName
+    activeFullName
       .trim()
       .replace(/[^a-zA-Z0-9\u0E80-\u0EFF]+/g, '_')
       .replace(/^_+|_+$/g, '') || 'Volunteer';
 
+  const handleSaveCertificateChanges = async (actorRole: 'admin' | 'leader') => {
+    if (!onSaveDetails) return;
+    if (actorRole === 'admin' && !canVerify) return;
+    if (actorRole === 'leader' && !canLeaderVerify && !canVerify) return;
+
+    setSavingDetails(true);
+    setVerifyError(null);
+    setVerifyFeedback(null);
+    try {
+      const nextPeriodToPersist = isVerified
+        ? summary.periodLabel?.trim() || CERT_ARTWORK_DEFAULT_PERIOD
+        : currentPeriodCanonical || CERT_ARTWORK_DEFAULT_PERIOD;
+      await onSaveDetails({
+        fullName: activeFullName,
+        certificateType: isVerified ? summary.certificateType : selectedType,
+        periodLabel: nextPeriodToPersist,
+        ...(actorRole === 'admin'
+          ? { note: noteInput.trim() }
+          : { leaderVerificationNote: leaderNoteInput.trim() }),
+        source: summary.source,
+      });
+      if (!isVerified && !currentPeriodCanonical) {
+        setPeriodInput('');
+      }
+      setVerifyFeedback(
+        isVerified
+          ? isLo
+            ? 'ບັນທຶກໝາຍເຫດແລ້ວ (ຂໍ້ມູນໃບຢັ້ງຢືນທີ່ອະນຸມັດແລ້ວຍັງຖືກລັອກ).'
+            : 'Changes saved (approved certificate fields remain frozen).'
+          : isLo
+            ? 'ບັນທຶກການປ່ຽນແປງແລ້ວ — ພ້ອມຢືນຢັນ ຫຼື ອະນຸມັດ.'
+            : 'Changes saved — ready to verify or approve.',
+      );
+    } catch (err) {
+      setVerifyError(
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ບໍ່ສາມາດບັນທຶກການປ່ຽນແປງໄດ້.'
+            : 'Failed to save certificate changes.',
+      );
+    } finally {
+      setSavingDetails(false);
+    }
+  };
+
   const handleToggleVerify = async (verified: boolean) => {
     if (!onVerifyChange || !canVerify) return;
+    if (verified && !isVerified && hasAdminUnsavedChanges) {
+      setVerifyError(
+        isLo
+          ? 'ກະລຸນາກົດ "ບັນທຶກການປ່ຽນແປງ" ກ່ອນອະນຸມັດໃບຢັ້ງຢືນ.'
+          : 'Please click Save Changes before approving this certificate.',
+      );
+      return;
+    }
     setSavingVerify(true);
     setVerifyError(null);
     setVerifyFeedback(null);
     try {
       const wasVerifiedBefore = isVerified;
+      const lockedType =
+        wasVerifiedBefore && verified ? summary.certificateType : selectedType;
+      const lockedPeriod =
+        wasVerifiedBefore && verified
+          ? summary.periodLabel?.trim() || CERT_ARTWORK_DEFAULT_PERIOD
+          : currentPeriodCanonical || CERT_ARTWORK_DEFAULT_PERIOD;
       await onVerifyChange({
-        fullName: summary.fullName,
-        certificateType: selectedType,
-        periodLabel: periodInput.trim() || CERT_ARTWORK_DEFAULT_PERIOD,
+        fullName: activeFullName,
+        certificateType: lockedType,
+        periodLabel: lockedPeriod,
         verified,
-        note: noteInput.trim() || undefined,
+        note: noteInput.trim(),
         source: summary.source,
       });
       setVerifyFeedback(
         verified
-          ? isLo
-            ? 'ອະນຸມັດແລ້ວ — ຜູ້ໃຊ້ສາມາດບັນທຶກ PDF ແລະ ພິມໃບຢັ້ງຢືນໄດ້ທັນທີ.'
-            : 'Approved — Save PDF and Print are now unlocked for this user.'
+          ? wasVerifiedBefore
+            ? isLo
+              ? 'ບັນທຶກໝາຍເຫດແລ້ວ (ຂໍ້ມູນໃບຢັ້ງຢືນຖືກລັອກຕາມການອະນຸມັດ).'
+              : 'Verification note saved (approved certificate fields remain frozen).'
+            : isLo
+              ? 'ອະນຸມັດ ແລະ ລັອກຂໍ້ມູນໃບຢັ້ງຢືນແລ້ວ — ຜູ້ໃຊ້ສາມາດບັນທຶກ PDF ແລະ ພິມໄດ້ທັນທີ.'
+              : 'Approved & frozen — Save PDF, Download PNG, and Print are now unlocked.'
           : isLo
-            ? 'ຍົກເລີກການອະນຸມັດແລ້ວ.'
-            : 'Approval revoked.',
+            ? 'ຍົກເລີກການອະນຸມັດແລ້ວ — ປົດລັອກໃຫ້ແກ້ໄຂປະເພດ ແລະ ເດືອນ/ປີ ໄດ້.'
+            : 'Approval revoked — Certificate Type and Month / Year unlocked for editing.',
       );
       if (verified && !wasVerifiedBefore) {
         onApprovedNotifyWhatsApp?.({
-          volunteerName: summary.fullName,
+          volunteerName: activeFullName,
           volunteerPhone: resolvedProfile?.phone || summary.phones?.[0],
         });
       }
@@ -499,16 +689,24 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
 
   const handleToggleLeaderVerify = async (leaderVerified: boolean) => {
     if (!onLeaderVerifyChange || (!canLeaderVerify && !canVerify)) return;
+    if (leaderVerified && hasLeaderUnsavedChanges) {
+      setVerifyError(
+        isLo
+          ? 'ກະລຸນາກົດ "ບັນທຶກການປ່ຽນແປງ" ກ່ອນຢືນຢັນຂັ້ນຕອນທີ 1.'
+          : 'Please click Save Changes before completing Step 1 verification.',
+      );
+      return;
+    }
     setSavingLeaderVerify(true);
     setVerifyError(null);
     setVerifyFeedback(null);
     try {
       await onLeaderVerifyChange({
-        fullName: summary.fullName,
+        fullName: activeFullName,
         leaderVerified,
-        note: leaderNoteInput.trim() || undefined,
-        periodLabel: displayPeriod,
-        certificateType: summary.certificateType,
+        note: leaderNoteInput.trim(),
+        periodLabel: currentPeriodCanonical || CERT_ARTWORK_DEFAULT_PERIOD,
+        certificateType: activeType,
       });
       setVerifyFeedback(
         leaderVerified
@@ -583,9 +781,9 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   };
 
   const buildCurrentCanvasInput = (): CertificateCanvasPayload => ({
-    fullName: summary.fullName,
+    fullName: activeFullName,
     certificateType: activeType,
-    periodOverride: hasPeriodOverride ? activePeriodOverride : undefined,
+    periodOverride: hasPeriodOverride ? activePeriodRaw : undefined,
   });
 
   const handleSaveCertificatePdf = async () => {
@@ -788,12 +986,28 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
               >
                 {copy.certificates.title}
               </h2>
-              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-white/85">
-                <span className="font-semibold text-white">
-                  {getCertificateTypeLabel(activeType, lang)}
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-white/90">
+                <strong className="font-bold text-white">
+                  Bridge the Gap in Laos
+                </strong>
+                <span aria-hidden="true">·</span>
+                <span>
+                  <strong className="font-bold text-white">
+                    {isLo ? 'ປະເພດໃບຢັ້ງຢືນ:' : 'Certificate Type:'}
+                  </strong>{' '}
+                  <strong className="font-bold text-white">
+                    {getCertificateTypeLabel(activeType, lang)}
+                  </strong>
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>{displayPeriod}</span>
+                <span>
+                  <strong className="font-bold text-white">
+                    {isLo ? 'ເດືອນ / ປີ:' : 'Month / Year:'}
+                  </strong>{' '}
+                  <strong className="font-bold text-white">
+                    {displayPeriod}
+                  </strong>
+                </span>
               </div>
             </div>
           </div>
@@ -1009,15 +1223,30 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
             <div className="border-t border-neutral-200/80 pt-3.5 space-y-3">
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-neutral-700 mb-1">
-                    {isLo ? 'ປະເພດໃບຢັ້ງຢືນ' : 'Certificate Type'}
+                  <label className="flex items-center justify-between gap-1 text-[11px] font-bold text-[#111111] mb-1">
+                    <span className="font-bold">
+                      {isLo ? 'ປະເພດໃບຢັ້ງຢືນ' : 'Certificate Type'}
+                    </span>
+                    {isVerified && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
+                        <Lock className="h-2.5 w-2.5" />
+                        {isLo ? 'ລັອກແລ້ວ' : 'Frozen'}
+                      </span>
+                    )}
                   </label>
                   <select
-                    value={selectedType}
-                    onChange={(e) =>
-                      setSelectedType(e.target.value as CertificateType)
-                    }
-                    className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    value={isVerified ? summary.certificateType : selectedType}
+                    disabled={isVerified}
+                    onChange={(e) => {
+                      setSelectedType(e.target.value as CertificateType);
+                      setVerifyError(null);
+                      setVerifyFeedback(null);
+                    }}
+                    className={`w-full min-h-[38px] rounded-lg border px-3 py-1.5 text-xs focus:border-[#FB5A0A] focus:outline-none ${
+                      isVerified
+                        ? 'border-neutral-200 bg-neutral-100 text-neutral-600 cursor-not-allowed'
+                        : 'border-neutral-300 bg-white text-[#111111]'
+                    }`}
                   >
                     <option value="volunteer">
                       {getCertificateTypeLabel('volunteer', lang)}
@@ -1035,17 +1264,50 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-semibold text-neutral-700 mb-1">
-                    {isLo
-                      ? 'ເດືອນ / ປີ (ປ່ຽນແທນຄ່າເລີ່ມຕົ້ນ - ບໍ່ບັງຄັບ)'
-                      : 'Month / Year (Optional Override)'}
+                  <label className="flex items-center justify-between gap-1 text-[11px] font-bold text-[#111111] mb-1">
+                    <span className="font-bold">
+                      {isLo ? 'ເດືອນ / ປີ' : 'Month / Year'}
+                    </span>
+                    {isVerified ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
+                        <Lock className="h-2.5 w-2.5" />
+                        {isLo ? 'ລັອກແລ້ວ' : 'Frozen'}
+                      </span>
+                    ) : hasPeriodOverride ? (
+                      <span className="text-[10px] font-bold text-[#9A7228]">
+                        {isLo ? 'ກຳນົດເອງ' : 'Custom override'}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-medium text-neutral-500">
+                        {isLo
+                          ? `ຄ່າເລີ່ມຕົ້ນ: ${defaultPeriodLabel}`
+                          : `Default: ${defaultPeriodLabel}`}
+                      </span>
+                    )}
                   </label>
                   <input
                     type="text"
-                    value={periodInput}
-                    onChange={(e) => setPeriodInput(e.target.value)}
-                    placeholder="January 2027 (Artwork default)"
-                    className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    value={isVerified ? savedPeriodCanonical : periodInput}
+                    disabled={isVerified}
+                    onChange={(e) => {
+                      setPeriodInput(e.target.value);
+                      setVerifyError(null);
+                      setVerifyFeedback(null);
+                    }}
+                    placeholder={
+                      isVerified
+                        ? isLo
+                          ? `ຄ່າເລີ່ມຕົ້ນ: ${defaultPeriodLabel}`
+                          : `Default: ${defaultPeriodLabel}`
+                        : isLo
+                          ? `ພິມເພື່ອປ່ຽນແປງ (ຄ່າເລີ່ມຕົ້ນ: ${defaultPeriodLabel})`
+                          : `Type to override (default: ${defaultPeriodLabel})`
+                    }
+                    className={`w-full min-h-[38px] rounded-lg border px-3 py-1.5 text-xs focus:border-[#FB5A0A] focus:outline-none ${
+                      isVerified
+                        ? 'border-neutral-200 bg-neutral-100 text-neutral-600 cursor-not-allowed'
+                        : 'border-neutral-300 bg-white text-[#111111]'
+                    }`}
                   />
                 </div>
 
@@ -1058,7 +1320,11 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                   <input
                     type="text"
                     value={noteInput}
-                    onChange={(e) => setNoteInput(e.target.value)}
+                    onChange={(e) => {
+                      setNoteInput(e.target.value);
+                      setVerifyError(null);
+                      setVerifyFeedback(null);
+                    }}
                     placeholder={
                       isLo
                         ? 'ບໍ່ບັງຄັບ (ຕົວຢ່າງ: ເຂົ້າຮ່ວມ 2027-01-10)'
@@ -1068,6 +1334,24 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                   />
                 </div>
               </div>
+
+              {hasAdminUnsavedChanges && (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+                >
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+                    {isVerified
+                      ? isLo
+                        ? 'ມີການແກ້ໄຂທີ່ຍັງບໍ່ໄດ້ບັນທຶກ — ກົດ "ບັນທຶກການປ່ຽນແປງ" ເພື່ອບັນທຶກໝາຍເຫດ.'
+                        : 'Unsaved changes — click Save Changes to persist your updated note.'
+                      : isLo
+                        ? 'ມີການແກ້ໄຂທີ່ຍັງບໍ່ໄດ້ບັນທຶກ — ກົດ "ບັນທຶກການປ່ຽນແປງ" ກ່ອນອະນຸມັດໃບຢັ້ງຢືນ.'
+                        : 'Unsaved changes — click Save Changes before approving this certificate.'}
+                  </span>
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
                 <div className="min-w-0 text-xs">
@@ -1079,24 +1363,108 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                     </p>
                   ) : (
                     <p className="text-neutral-500">
-                      {isVerified
-                        ? isLo
-                          ? 'ຜູ້ຮັບສາມາດບັນທຶກ PDF, ດາວໂຫຼດ PNG ແລະ ພິມໃບຢັ້ງຢືນທັງ 2 ໜ້າໄດ້ແລ້ວ.'
-                          : 'Recipient can now Save PDF, Download PNG, and Print both pages.'
-                        : isLo
-                          ? 'ເມື່ອ Admin ອະນຸມັດແລ້ວ ຜູ້ຮັບຈະສາມາດບັນທຶກ PDF ແລະ ພິມໃບຢັ້ງຢືນໄດ້ທັນທີ.'
-                          : 'Admin approval freezes the verified shift snapshot and unlocks Save PDF, Download PNG, and Print.'}
+                      {isVerified ? (
+                        isLo ? (
+                          <>
+                            ຊື່ເຕັມ,{' '}
+                            <strong className="font-bold text-[#111111]">
+                              ປະເພດໃບຢັ້ງຢືນ
+                            </strong>{' '}
+                            ແລະ{' '}
+                            <strong className="font-bold text-[#111111]">
+                              ເດືອນ / ປີ
+                            </strong>{' '}
+                            ຖືກລັອກຕາມການອະນຸມັດແລ້ວ — ຕ້ອງຍົກເລີກການອະນຸມັດກ່ອນຫາກຕ້ອງການແກ້ໄຂ.
+                          </>
+                        ) : (
+                          <>
+                            Full Name,{' '}
+                            <strong className="font-bold text-[#111111]">
+                              Certificate Type
+                            </strong>
+                            , and{' '}
+                            <strong className="font-bold text-[#111111]">
+                              Month / Year
+                            </strong>{' '}
+                            are frozen at approval — revoke approval first to edit.
+                          </>
+                        )
+                      ) : isLo ? (
+                        <>
+                          ປ່ອຍ{' '}
+                          <strong className="font-bold text-[#111111]">
+                            ເດືອນ / ປີ
+                          </strong>{' '}
+                          ວ່າງໄວ້ເພື່ອໃຊ້ຄ່າເລີ່ມຕົ້ນ ({defaultPeriodLabel}). ກົດ{' '}
+                          <strong className="font-bold text-[#111111]">
+                            ບັນທຶກການປ່ຽນແປງ
+                          </strong>{' '}
+                          ກ່ອນອະນຸມັດ.
+                        </>
+                      ) : (
+                        <>
+                          Leave{' '}
+                          <strong className="font-bold text-[#111111]">
+                            Month / Year
+                          </strong>{' '}
+                          blank for default ({defaultPeriodLabel}). Click{' '}
+                          <strong className="font-bold text-[#111111]">
+                            Save Changes
+                          </strong>{' '}
+                          before approving.
+                        </>
+                      )}
                     </p>
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {onSaveDetails && (
+                    <button
+                      type="button"
+                      disabled={savingDetails || savingVerify || !hasAdminUnsavedChanges}
+                      onClick={() => handleSaveCertificateChanges('admin')}
+                      className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap ${
+                        hasAdminUnsavedChanges
+                          ? 'bg-[#FB5A0A] text-white hover:bg-[#E04D05] shadow-xs'
+                          : 'border border-neutral-300 bg-white text-neutral-500 cursor-not-allowed'
+                      }`}
+                      title={
+                        hasAdminUnsavedChanges
+                          ? isLo
+                            ? 'ບັນທຶກການແກ້ໄຂປະເພດ, ເດືອນ/ປີ ແລະ ໝາຍເຫດ'
+                            : 'Save edits to Certificate Type, Month / Year, and Note'
+                          : isLo
+                            ? 'ບັນທຶກການປ່ຽນແປງທັງໝົດແລ້ວ'
+                            : 'All changes saved'
+                      }
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      {savingDetails
+                        ? isLo
+                          ? 'ກຳລັງບັນທຶກ...'
+                          : 'Saving...'
+                        : isLo
+                          ? 'ບັນທຶກການປ່ຽນແປງ'
+                          : 'Save Changes'}
+                    </button>
+                  )}
+
                   {!isVerified ? (
                     <button
                       type="button"
-                      disabled={savingVerify}
+                      disabled={
+                        savingVerify || savingDetails || hasAdminUnsavedChanges
+                      }
                       onClick={() => handleToggleVerify(true)}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-60 whitespace-nowrap"
+                      title={
+                        hasAdminUnsavedChanges
+                          ? isLo
+                            ? 'ກະລຸນາບັນທຶກການປ່ຽນແປງກ່ອນອະນຸມັດ'
+                            : 'Save changes before approving'
+                          : undefined
+                      }
+                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       {savingVerify
@@ -1116,7 +1484,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                       <a
                         href={
                           buildCertificateApprovedWhatsAppPayload({
-                            volunteerName: summary.fullName,
+                            volunteerName: activeFullName,
                             volunteerPhone:
                               resolvedProfile?.phone || summary.phones?.[0],
                             adminName: currentUser?.fullName,
@@ -1132,21 +1500,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                       </a>
                       <button
                         type="button"
-                        disabled={savingVerify}
-                        onClick={() => handleToggleVerify(true)}
-                        className="min-h-[38px] rounded-lg bg-[#111111] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-neutral-800 disabled:opacity-60 whitespace-nowrap"
-                      >
-                        {savingVerify
-                          ? isLo
-                            ? 'ກຳລັງບັນທຶກ...'
-                            : 'Saving...'
-                          : isLo
-                            ? 'ບັນທຶກການແກ້ໄຂ'
-                            : 'Save Details'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingVerify}
+                        disabled={savingVerify || savingDetails}
                         onClick={() => handleToggleVerify(false)}
                         className="min-h-[38px] rounded-lg border border-rose-300 bg-white px-3.5 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-50 disabled:opacity-60 whitespace-nowrap"
                       >
@@ -1199,53 +1553,222 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
             </div>
 
             {!isVerified && (
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <input
-                  type="text"
-                  value={leaderNoteInput}
-                  onChange={(e) => setLeaderNoteInput(e.target.value)}
-                  placeholder={
-                    isLo
-                      ? 'ໝາຍເຫດການກວດສອບຂອງຜູ້ນຳອາສາ (ບໍ່ບັງຄັບ)...'
-                      : 'Leader verification note (optional)...'
-                  }
-                  className="flex-1 min-w-[220px] min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-                />
-                <div className="flex items-center gap-2 shrink-0">
-                  {!summary.leaderVerified ? (
-                    <button
-                      type="button"
-                      disabled={savingLeaderVerify}
-                      onClick={() => handleToggleLeaderVerify(true)}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#E04D05] disabled:opacity-60 whitespace-nowrap"
+              <div className="space-y-3 pt-1">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="flex items-center justify-between gap-1 text-[11px] font-bold text-[#111111] mb-1">
+                      <span className="font-bold">
+                        {isLo ? 'ປະເພດໃບຢັ້ງຢືນ' : 'Certificate Type'}
+                      </span>
+                    </label>
+                    <select
+                      value={selectedType}
+                      onChange={(e) => {
+                        setSelectedType(e.target.value as CertificateType);
+                        setVerifyError(null);
+                        setVerifyFeedback(null);
+                      }}
+                      className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                     >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {savingLeaderVerify
-                        ? isLo
-                          ? 'ກຳລັງຢືນຢັນ...'
-                          : 'Verifying...'
-                        : isLo
-                          ? 'ຢືນຢັນຂໍ້ມູນອາສາ (ຂັ້ນຕອນທີ 1)'
-                          : 'Verify Record (Step 1)'}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={savingLeaderVerify}
-                      onClick={() => handleToggleLeaderVerify(false)}
-                      className="min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-60 whitespace-nowrap"
-                    >
-                      {isLo ? 'ຍົກເລີກການຢືນຢັນຂັ້ນຕອນທີ 1' : 'Undo Step 1 Verify'}
-                    </button>
-                  )}
+                      <option value="volunteer">
+                        {getCertificateTypeLabel('volunteer', lang)}
+                      </option>
+                      <option value="volunteer_leader">
+                        {getCertificateTypeLabel('volunteer_leader', lang)}
+                      </option>
+                      <option value="fundraising">
+                        {getCertificateTypeLabel('fundraising', lang)}
+                      </option>
+                      <option value="donation">
+                        {getCertificateTypeLabel('donation', lang)}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="flex items-center justify-between gap-1 text-[11px] font-bold text-[#111111] mb-1">
+                      <span className="font-bold">
+                        {isLo ? 'ເດືອນ / ປີ' : 'Month / Year'}
+                      </span>
+                      {hasPeriodOverride ? (
+                        <span className="text-[10px] font-bold text-[#9A7228]">
+                          {isLo ? 'ກຳນົດເອງ' : 'Custom override'}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-medium text-neutral-500">
+                          {isLo
+                            ? `ຄ່າເລີ່ມຕົ້ນ: ${defaultPeriodLabel}`
+                            : `Default: ${defaultPeriodLabel}`}
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="text"
+                      value={periodInput}
+                      onChange={(e) => {
+                        setPeriodInput(e.target.value);
+                        setVerifyError(null);
+                        setVerifyFeedback(null);
+                      }}
+                      placeholder={
+                        isLo
+                          ? `ພິມເພື່ອປ່ຽນແປງ (ຄ່າເລີ່ມຕົ້ນ: ${defaultPeriodLabel})`
+                          : `Type to override (default: ${defaultPeriodLabel})`
+                      }
+                      className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-neutral-700 mb-1">
+                      {isLo
+                        ? 'ໝາຍເຫດການຢືນຢັນ'
+                        : 'Attendance / Verification Note'}
+                    </label>
+                    <input
+                      type="text"
+                      value={leaderNoteInput}
+                      onChange={(e) => {
+                        setLeaderNoteInput(e.target.value);
+                        setVerifyError(null);
+                        setVerifyFeedback(null);
+                      }}
+                      placeholder={
+                        isLo
+                          ? 'ໝາຍເຫດການກວດສອບຂອງຜູ້ນຳອາສາ...'
+                          : 'Optional verification note...'
+                      }
+                      className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {hasLeaderUnsavedChanges && (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      <AlertTriangle className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+                      {isLo
+                        ? 'ມີການແກ້ໄຂທີ່ຍັງບໍ່ໄດ້ບັນທຶກ — ກົດ "ບັນທຶກການປ່ຽນແປງ" ກ່ອນຢືນຢັນຂັ້ນຕອນທີ 1.'
+                        : 'Unsaved changes — click Save Changes before verifying (Step 1).'}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 text-xs">
+                    {verifyError ? (
+                      <p className="font-medium text-rose-700">{verifyError}</p>
+                    ) : verifyFeedback ? (
+                      <p className="font-medium text-emerald-700">
+                        {verifyFeedback}
+                      </p>
+                    ) : (
+                      <p className="text-neutral-500">
+                        {isLo ? (
+                          <>
+                            ປ່ອຍ{' '}
+                            <strong className="font-bold text-[#111111]">
+                              ເດືອນ / ປີ
+                            </strong>{' '}
+                            ວ່າງໄວ້ເພື່ອໃຊ້ຄ່າເລີ່ມຕົ້ນ ({defaultPeriodLabel}). ກົດ{' '}
+                            <strong className="font-bold text-[#111111]">
+                              ບັນທຶກການປ່ຽນແປງ
+                            </strong>{' '}
+                            ກ່ອນຢືນຢັນ.
+                          </>
+                        ) : (
+                          <>
+                            Leave{' '}
+                            <strong className="font-bold text-[#111111]">
+                              Month / Year
+                            </strong>{' '}
+                            blank for default ({defaultPeriodLabel}). Click{' '}
+                            <strong className="font-bold text-[#111111]">
+                              Save Changes
+                            </strong>{' '}
+                            before verifying.
+                          </>
+                        )}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                    {onSaveDetails && (
+                      <button
+                        type="button"
+                        disabled={
+                          savingDetails ||
+                          savingLeaderVerify ||
+                          !hasLeaderUnsavedChanges
+                        }
+                        onClick={() => handleSaveCertificateChanges('leader')}
+                        className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap ${
+                          hasLeaderUnsavedChanges
+                            ? 'bg-[#111111] text-white hover:bg-neutral-800 shadow-xs'
+                            : 'border border-neutral-300 bg-white text-neutral-500 cursor-not-allowed'
+                        }`}
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        {savingDetails
+                          ? isLo
+                            ? 'ກຳລັງບັນທຶກ...'
+                            : 'Saving...'
+                          : isLo
+                            ? 'ບັນທຶກການປ່ຽນແປງ'
+                            : 'Save Changes'}
+                      </button>
+                    )}
+
+                    {!summary.leaderVerified ? (
+                      <button
+                        type="button"
+                        disabled={
+                          savingLeaderVerify ||
+                          savingDetails ||
+                          hasLeaderUnsavedChanges
+                        }
+                        onClick={() => handleToggleLeaderVerify(true)}
+                        title={
+                          hasLeaderUnsavedChanges
+                            ? isLo
+                              ? 'ກະລຸນາບັນທຶກການປ່ຽນແປງກ່ອນຢືນຢັນ'
+                              : 'Save changes before verifying'
+                            : undefined
+                        }
+                        className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#FB5A0A] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#E04D05] disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {savingLeaderVerify
+                          ? isLo
+                            ? 'ກຳລັງຢືນຢັນ...'
+                            : 'Verifying...'
+                          : isLo
+                            ? 'ຢືນຢັນ (ຂັ້ນຕອນ 1)'
+                            : 'Verify (Step 1)'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={savingLeaderVerify || savingDetails}
+                        onClick={() => handleToggleLeaderVerify(false)}
+                        className="min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-60 whitespace-nowrap"
+                      >
+                        {isLo ? 'ຍົກເລີກຂັ້ນຕອນ 1' : 'Undo Step 1'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
 
-            {verifyError && (
+            {isVerified && verifyError && (
               <p className="text-xs font-medium text-rose-700">{verifyError}</p>
             )}
-            {verifyFeedback && (
+            {isVerified && verifyFeedback && (
               <p className="text-xs font-medium text-emerald-700">
                 {verifyFeedback}
               </p>
@@ -1723,27 +2246,43 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                   </p>
                 </div>
 
-                {/* Optional Month/Year Date Override (only shown when Admin enters a custom date) */}
-                {hasPeriodOverride && (
+                {/* Conditional Month/Year Date Override (only rendered when period differs from template's "January 2027") */}
+                {hasPeriodOverride && overrideCitationSegments && (
                   <div
-                    className="pointer-events-none absolute z-10 flex items-center justify-center bg-white px-[3.5%] text-center"
+                    className="pointer-events-none absolute z-10 flex items-center justify-center bg-white px-[3.2%] text-center"
                     style={{
-                      top: '52.8%',
-                      height: '13.2%',
-                      left: '11%',
-                      right: '11%',
+                      top: '52.5%',
+                      height: '13.8%',
+                      left: '10.5%',
+                      right: '10.5%',
                     }}
                   >
                     <p
-                      className="text-[#433A2E] leading-[1.4]"
+                      className="text-[#433A2E] leading-[1.38]"
                       style={{
                         fontFamily: 'Georgia, "Times New Roman", serif',
-                        fontSize: '1.96cqw',
+                        fontSize:
+                          activePeriodRaw.length > 22 ? '1.78cqw' : '1.9cqw',
                       }}
                     >
-                      {getCertificateOverrideCitationText(
-                        activeType,
-                        activePeriodOverride,
+                      {overrideCitationSegments.map((seg, idx) =>
+                        seg.style === 'bold_gold' ? (
+                          <strong
+                            key={idx}
+                            className="font-bold text-[#9A7228]"
+                          >
+                            {seg.text}
+                          </strong>
+                        ) : seg.style === 'bold' ? (
+                          <strong
+                            key={idx}
+                            className="font-bold text-[#433A2E]"
+                          >
+                            {seg.text}
+                          </strong>
+                        ) : (
+                          <React.Fragment key={idx}>{seg.text}</React.Fragment>
+                        ),
                       )}
                     </p>
                   </div>

@@ -44,35 +44,161 @@ export function getCertificatePageP2Url(
 /**
  * Returns true when an explicit Month/Year date override differs from the
  * "January 2027" text baked into the artwork templates.
+ * Blank values or "January 2027" (case/whitespace-insensitive) return false
+ * so no duplicate date overlay is drawn over the artwork.
  */
 export function hasCustomCertificatePeriodOverride(
   periodOverride?: string | null,
 ): boolean {
-  const trimmed = (periodOverride || '').trim();
-  if (!trimmed) return false;
-  return trimmed.toLowerCase() !== CERT_ARTWORK_DEFAULT_PERIOD.toLowerCase();
+  const normalized = (periodOverride || '').trim().replace(/\s+/g, ' ');
+  if (!normalized) return false;
+  return normalized.toLowerCase() !== CERT_ARTWORK_DEFAULT_PERIOD.toLowerCase();
+}
+
+export interface CertificateOverrideCitationParts {
+  beforePeriod: string;
+  period: string;
+  afterPeriod: string;
+}
+
+export type CertificateCitationSpanStyle = 'normal' | 'bold' | 'bold_gold';
+
+export interface CertificateCitationSpan {
+  text: string;
+  style: CertificateCitationSpanStyle;
 }
 
 /**
- * Matches the exact baked citation wording of each certificate template when
- * an Admin enters a custom Month/Year date override.
+ * Splits the exact artwork citation wording into styled spans so Preview,
+ * Save PDF, Download PNG, and Print render "Bridge the Gap in Laos",
+ * Certificate Type, and the overridden Month / Year in bold cleanly.
  */
+export function getCertificateOverrideCitationSegments(
+  certificateType: CertificateType,
+  periodLabel: string,
+): CertificateCitationSpan[] {
+  const period =
+    periodLabel.trim().replace(/\s+/g, ' ') || CERT_ARTWORK_DEFAULT_PERIOD;
+  switch (certificateType) {
+    case 'volunteer_leader':
+      return [
+        {
+          text: 'For your excellent and generous contribution to ',
+          style: 'normal',
+        },
+        { text: 'Bridge the Gap in Laos', style: 'bold' },
+        { text: ' as a ', style: 'normal' },
+        { text: 'Volunteer Leader', style: 'bold' },
+        { text: ' in ', style: 'normal' },
+        { text: period, style: 'bold_gold' },
+        {
+          text: '. Today, we would like to thank you for your kindness and collaboration.',
+          style: 'normal',
+        },
+      ];
+    case 'donation':
+      return [
+        { text: 'For your ', style: 'normal' },
+        { text: 'generous donation', style: 'bold' },
+        { text: ' to ', style: 'normal' },
+        { text: 'Bridge the Gap in Laos', style: 'bold' },
+        { text: ' in ', style: 'normal' },
+        { text: period, style: 'bold_gold' },
+        {
+          text: '. Today, we would like to thank you for your kindness and generosity.',
+          style: 'normal',
+        },
+      ];
+    case 'fundraising':
+      return [
+        { text: 'For your excellent ', style: 'normal' },
+        { text: 'fundraising activity', style: 'bold' },
+        { text: ' and generous donations to ', style: 'normal' },
+        { text: 'Bridge the Gap in Laos', style: 'bold' },
+        { text: ' in ', style: 'normal' },
+        { text: period, style: 'bold_gold' },
+        {
+          text: '. Today, we would like to thank you for your kindness and collaboration.',
+          style: 'normal',
+        },
+      ];
+    case 'volunteer':
+    default:
+      return [
+        {
+          text: 'For your excellent and generous contribution to ',
+          style: 'normal',
+        },
+        { text: 'Bridge the Gap in Laos', style: 'bold' },
+        { text: ' as a ', style: 'normal' },
+        { text: 'Volunteer', style: 'bold' },
+        { text: ' in ', style: 'normal' },
+        { text: period, style: 'bold_gold' },
+        {
+          text: '. Today, we would like to thank you for your kindness and collaboration.',
+          style: 'normal',
+        },
+      ];
+  }
+}
+
+/**
+ * Splits the exact artwork citation wording around the overridden Month/Year
+ * so Preview, Save PDF, Download PNG, and Print can style the overridden date
+ * harmoniously in the certificate's gold & dark charcoal serif palette.
+ */
+export function getCertificateOverrideCitationParts(
+  certificateType: CertificateType,
+  periodLabel: string,
+): CertificateOverrideCitationParts {
+  const period =
+    periodLabel.trim().replace(/\s+/g, ' ') || CERT_ARTWORK_DEFAULT_PERIOD;
+  switch (certificateType) {
+    case 'volunteer_leader':
+      return {
+        beforePeriod:
+          'For your excellent and generous contribution to Bridge the Gap in Laos as a Volunteer Leader in ',
+        period,
+        afterPeriod:
+          '. Today, we would like to thank you for your kindness and collaboration.',
+      };
+    case 'donation':
+      return {
+        beforePeriod:
+          'For your generous donation to Bridge the Gap in Laos in ',
+        period,
+        afterPeriod:
+          '. Today, we would like to thank you for your kindness and generosity.',
+      };
+    case 'fundraising':
+      return {
+        beforePeriod:
+          'For your excellent fundraising activity and generous donations to Bridge the Gap in Laos in ',
+        period,
+        afterPeriod:
+          '. Today, we would like to thank you for your kindness and collaboration.',
+      };
+    case 'volunteer':
+    default:
+      return {
+        beforePeriod:
+          'For your excellent and generous contribution to Bridge the Gap in Laos as a Volunteer in ',
+        period,
+        afterPeriod:
+          '. Today, we would like to thank you for your kindness and collaboration.',
+      };
+  }
+}
+
 export function getCertificateOverrideCitationText(
   certificateType: CertificateType,
   periodLabel: string,
 ): string {
-  const period = periodLabel.trim() || CERT_ARTWORK_DEFAULT_PERIOD;
-  switch (certificateType) {
-    case 'volunteer_leader':
-      return `For your excellent and generous contribution to Bridge the Gap in Laos as a Volunteer Leader in ${period}. Today, we would like to thank you for your kindness and collaboration.`;
-    case 'donation':
-      return `For your generous donation to Bridge the Gap in Laos in ${period}. Today, we would like to thank you for your kindness and generosity.`;
-    case 'fundraising':
-      return `For your excellent fundraising activity and generous donations to Bridge the Gap in Laos in ${period}. Today, we would like to thank you for your kindness and collaboration.`;
-    case 'volunteer':
-    default:
-      return `For your excellent and generous contribution to Bridge the Gap in Laos as a Volunteer in ${period}. Today, we would like to thank you for your kindness and collaboration.`;
-  }
+  const parts = getCertificateOverrideCitationParts(
+    certificateType,
+    periodLabel,
+  );
+  return `${parts.beforePeriod}${parts.period}${parts.afterPeriod}`;
 }
 
 export function loadHtmlImage(url: string): Promise<HTMLImageElement | null> {

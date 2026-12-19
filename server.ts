@@ -4868,6 +4868,116 @@ async function createServer() {
     };
   };
 
+  // Save certificate details (Certificate Type, Month / Year, Note) before Leader Verification or Admin Approval
+  app.post(
+    '/api/certificates/save-details',
+    requireLeadOrAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const actor = req.authUser!;
+      const {
+        fullName,
+        certificateType,
+        periodLabel,
+        note,
+        leaderVerificationNote,
+        source,
+      } = (req.body || {}) as {
+        fullName?: string;
+        certificateType?: CertificateType;
+        periodLabel?: string;
+        note?: string;
+        leaderVerificationNote?: string;
+        source?: 'shift' | 'manual';
+      };
+
+      if (typeof fullName !== 'string' || fullName.trim().length < 2) {
+        res.status(400).json({ error: 'Recipient full name is required.' });
+        return;
+      }
+
+      const validTypes: CertificateType[] = [
+        'volunteer',
+        'volunteer_leader',
+        'fundraising',
+        'donation',
+      ];
+      const cleanName = fullName.trim().replace(/\s+/g, ' ').slice(0, 100);
+      const key = normalizeCertKey(cleanName);
+
+      let existing = certificateApprovalsStore.get(key);
+      for (const [k, rec] of certificateApprovalsStore.entries()) {
+        if (
+          normalizeCertKey(rec.fullName || rec.key) === key ||
+          normalizeCertKey(k) === key
+        ) {
+          if (!existing) existing = rec;
+          if (k !== key) certificateApprovalsStore.delete(k);
+        }
+      }
+
+      const isAlreadyApproved = Boolean(existing?.verified);
+      if (isAlreadyApproved && actor.preferredRole !== 'Admin') {
+        res.status(409).json({
+          error:
+            'This certificate is already approved and frozen by Admin.',
+        });
+        return;
+      }
+
+      const normalizedType: CertificateType = validTypes.includes(
+        certificateType as CertificateType,
+      )
+        ? (certificateType as CertificateType)
+        : existing?.certificateType || 'volunteer';
+
+      const cleanPeriod =
+        typeof periodLabel === 'string'
+          ? periodLabel.trim().length > 0
+            ? periodLabel.trim().slice(0, 80)
+            : 'January 2027'
+          : existing?.periodLabel || 'January 2027';
+
+      const nextAdminNote =
+        actor.preferredRole === 'Admin' && typeof note === 'string'
+          ? note.trim()
+            ? note.trim().slice(0, 160)
+            : undefined
+          : existing?.note;
+
+      const nextLeaderNote =
+        typeof leaderVerificationNote === 'string'
+          ? leaderVerificationNote.trim()
+            ? leaderVerificationNote.trim().slice(0, 160)
+            : undefined
+          : existing?.leaderVerificationNote;
+
+      // Approval Freeze: never alter Full Name, Certificate Type, or Month / Year of an approved certificate
+      const record: CertificateVerificationRecord = {
+        ...(existing || {}),
+        key,
+        fullName: existing?.fullName || cleanName,
+        certificateType: isAlreadyApproved
+          ? existing!.certificateType
+          : normalizedType,
+        periodLabel: isAlreadyApproved ? existing!.periodLabel : cleanPeriod,
+        verified: existing?.verified ?? false,
+        note: nextAdminNote,
+        leaderVerificationNote: nextLeaderNote,
+        source:
+          source === 'manual' || existing?.source === 'manual'
+            ? 'manual'
+            : 'shift',
+      };
+
+      certificateApprovalsStore.set(key, record);
+      saveStoreToDisk();
+      res.json({
+        record,
+        certificateRecords: Array.from(certificateApprovalsStore.values()),
+      });
+    },
+  );
+
   // Step 1: Volunteer Leader verifies volunteer's record & attendance (Admin can also verify directly, e.g. when no Volunteer Leader is assigned)
   app.post(
     '/api/lead/certificates/verify-record',
@@ -4918,8 +5028,10 @@ async function createServer() {
         : existing?.certificateType || 'volunteer';
 
       const cleanPeriod =
-        typeof periodLabel === 'string' && periodLabel.trim().length >= 3
-          ? periodLabel.trim().slice(0, 50)
+        typeof periodLabel === 'string'
+          ? periodLabel.trim().length > 0
+            ? periodLabel.trim().slice(0, 80)
+            : 'January 2027'
           : existing?.periodLabel || 'January 2027';
 
       const nextLeaderVerified =
@@ -4927,21 +5039,35 @@ async function createServer() {
       const nowIso = new Date().toISOString();
       const actor = req.authUser!;
       const cleanNote =
-        typeof note === 'string' && note.trim()
-          ? note.trim().slice(0, 160)
+        typeof note === 'string'
+          ? note.trim()
+            ? note.trim().slice(0, 160)
+            : undefined
           : existing?.leaderVerificationNote;
 
+      // Approval Freeze: never alter Full Name, Certificate Type, or Month/Year of an already-approved certificate
+      const isAlreadyApproved = Boolean(existing?.verified);
       const record: CertificateVerificationRecord = {
         ...(existing || {}),
         key,
         fullName: existing?.fullName || cleanName,
-        certificateType: normalizedType,
-        periodLabel: cleanPeriod,
+        certificateType: isAlreadyApproved
+          ? existing!.certificateType
+          : normalizedType,
+        periodLabel: isAlreadyApproved ? existing!.periodLabel : cleanPeriod,
         verified: existing?.verified ?? false,
         source: existing?.source === 'manual' ? 'manual' : 'shift',
-        leaderVerified: nextLeaderVerified,
-        leaderVerifiedBy: nextLeaderVerified ? actor.fullName : undefined,
-        leaderVerifiedAt: nextLeaderVerified ? nowIso : undefined,
+        leaderVerified: isAlreadyApproved ? true : nextLeaderVerified,
+        leaderVerifiedBy: isAlreadyApproved
+          ? existing?.leaderVerifiedBy || actor.fullName
+          : nextLeaderVerified
+            ? actor.fullName
+            : undefined,
+        leaderVerifiedAt: isAlreadyApproved
+          ? existing?.leaderVerifiedAt || nowIso
+          : nextLeaderVerified
+            ? nowIso
+            : undefined,
         leaderVerificationNote: nextLeaderVerified ? cleanNote : undefined,
       };
 
@@ -5152,13 +5278,26 @@ async function createServer() {
       }
 
       const cleanPeriod =
-        typeof periodLabel === 'string' && periodLabel.trim().length >= 3
-          ? periodLabel.trim().slice(0, 50)
+        typeof periodLabel === 'string'
+          ? periodLabel.trim().length > 0
+            ? periodLabel.trim().slice(0, 80)
+            : 'January 2027'
           : existing?.periodLabel || 'January 2027';
 
       const isVerified = typeof verified === 'boolean' ? verified : true;
+      const isFrozenApproved = Boolean(existing?.verified && isVerified);
       const nowIso = new Date().toISOString();
-      const targetFullName = existing?.fullName || cleanName;
+      // Approval Freeze: lock/snapshot Full Name, Certificate Type, and Month/Year once approved
+      // so subsequent edits cannot silently alter already-approved certificates unless revoked first.
+      const targetFullName = isFrozenApproved
+        ? existing!.fullName
+        : existing?.fullName || cleanName;
+      const frozenType: CertificateType = isFrozenApproved
+        ? existing!.certificateType
+        : normalizedType;
+      const frozenPeriod = isFrozenApproved
+        ? existing!.periodLabel
+        : cleanPeriod;
       const snapshot = computeVolunteerShiftSnapshot(targetFullName);
 
       // Preserve approved shift snapshot once approved (early-request volunteers may join future shifts later,
@@ -5188,14 +5327,20 @@ async function createServer() {
       const record: CertificateVerificationRecord = {
         key,
         fullName: targetFullName,
-        certificateType: normalizedType,
-        periodLabel: cleanPeriod,
+        certificateType: frozenType,
+        periodLabel: frozenPeriod,
         verified: isVerified,
-        verifiedBy: isVerified ? req.authUser!.fullName : undefined,
+        verifiedBy: isVerified
+          ? existing?.verified
+            ? existing.verifiedBy || req.authUser!.fullName
+            : req.authUser!.fullName
+          : undefined,
         verifiedAt: isVerified ? existing?.verifiedAt || nowIso : undefined,
         note:
-          typeof note === 'string' && note.trim()
-            ? note.trim().slice(0, 160)
+          typeof note === 'string'
+            ? note.trim()
+              ? note.trim().slice(0, 160)
+              : undefined
             : existing?.note,
         source:
           source === 'manual' || existing?.source === 'manual'

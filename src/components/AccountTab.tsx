@@ -67,7 +67,6 @@ import {
   getShiftYear,
   getSpokenLangLabel,
   getStatusLabel,
-  inferProjectPeriodLabel,
   isExemptFromShiftLimit,
   isLeadOrAdminRole,
   isShiftWithin72Hours,
@@ -133,6 +132,14 @@ interface AccountTabProps {
   ) => Promise<void>;
   onEditShift?: (shift: ShiftSlot) => void;
   onShiftSaved: (updated: ShiftSlot) => void;
+  onSaveCertificateDetails?: (payload: {
+    fullName: string;
+    certificateType?: CertificateType;
+    periodLabel?: string;
+    note?: string;
+    leaderVerificationNote?: string;
+    source?: 'shift' | 'manual';
+  }) => Promise<void>;
   onVerifyCertificate: (payload: {
     fullName: string;
     certificateType: CertificateType;
@@ -185,6 +192,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   onVerifyCompletion,
   onEditShift,
   onShiftSaved,
+  onSaveCertificateDetails,
   onVerifyCertificate,
   onLeaderVerifyCertificate,
   onRequestEarlyCertificate,
@@ -265,13 +273,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     return missionDates[0] || new Date().toISOString().slice(0, 10);
   }, [shifts]);
 
-  const defaultProjectPeriod = useMemo(() => {
-    const missionDates = shifts
-      .filter((s) => !s.isPrepWindow && /^\d{4}-\d{2}-\d{2}$/.test(s.date))
-      .map((s) => s.date)
-      .sort();
-    return inferProjectPeriodLabel(missionDates);
-  }, [shifts]);
+  // Default certificate period matches artwork default ("January 2027")
+  const defaultProjectPeriod = 'January 2027';
 
   // Certificates & Online Volunteer Quick-Add state
   const profileSectionRef = useRef<HTMLElement | null>(null);
@@ -306,9 +309,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [customCertName, setCustomCertName] = useState('');
   const [customCertType, setCustomCertType] =
     useState<CertificateType>('donation');
-  const [customCertPeriod, setCustomCertPeriod] = useState(
-    () => defaultProjectPeriod,
-  );
+  const [customCertPeriod, setCustomCertPeriod] = useState('');
   const [customCertNote, setCustomCertNote] = useState('');
 
   useEffect(() => {
@@ -4056,13 +4057,12 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               </select>
               <input
                 type="text"
-                required
                 value={customCertPeriod}
                 onChange={(e) => setCustomCertPeriod(e.target.value)}
                 placeholder={
                   isLo
-                    ? `ເດືອນ / ປີ (ຕົວຢ່າງ: ${defaultProjectPeriod})`
-                    : `Month / Year (e.g. ${defaultProjectPeriod})`
+                    ? `ພິມເພື່ອປ່ຽນແປງ (ຄ່າເລີ່ມຕົ້ນ: ${defaultProjectPeriod})`
+                    : `Type to override (default: ${defaultProjectPeriod})`
                 }
                 className="lg:col-span-2 min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-[#111111]"
               />
@@ -5048,7 +5048,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         currentUser={currentUser}
         canVerify={isAdmin}
         canLeaderVerify={isLead}
+        defaultProjectPeriod={defaultProjectPeriod}
         projectReleaseStatus={projectReleaseStatus}
+        onSaveDetails={onSaveCertificateDetails}
         onVerifyChange={onVerifyCertificate}
         onLeaderVerifyChange={onLeaderVerifyCertificate}
         onRequestEarlyCertificate={onRequestEarlyCertificate}

@@ -4224,6 +4224,96 @@ export const staticBackend = {
     return store.guidelines;
   },
 
+  saveCertificateDetails(
+    payload: {
+      fullName: string;
+      certificateType?: CertificateType;
+      periodLabel?: string;
+      note?: string;
+      leaderVerificationNote?: string;
+      source?: 'shift' | 'manual';
+    },
+    tokenOverride?: string | null,
+  ): {
+    record: CertificateVerificationRecord;
+    certificateRecords: CertificateVerificationRecord[];
+  } {
+    const store = loadStore();
+    const user = requireLeadOrAdminUser(store, tokenOverride);
+    if (!payload.fullName || payload.fullName.trim().length < 2) {
+      throw new StaticApiError('Recipient full name is required.');
+    }
+
+    const cleanName = payload.fullName.trim().replace(/\s+/g, ' ').slice(0, 100);
+    const key = normalizeCertificateNameKey(cleanName);
+    const existing = store.certificateApprovals.find(
+      (r) =>
+        normalizeCertificateNameKey(r.fullName || r.key) === key ||
+        normalizeCertificateNameKey(r.key) === key,
+    );
+
+    const isAlreadyApproved = Boolean(existing?.verified);
+    if (isAlreadyApproved && user.preferredRole !== 'Admin') {
+      throw new StaticApiError(
+        'This certificate is already approved and frozen by Admin.',
+      );
+    }
+
+    const cleanPeriod =
+      typeof payload.periodLabel === 'string'
+        ? payload.periodLabel.trim().length > 0
+          ? payload.periodLabel.trim().slice(0, 80)
+          : 'January 2027'
+        : existing?.periodLabel || 'January 2027';
+
+    const nextAdminNote =
+      user.preferredRole === 'Admin' && typeof payload.note === 'string'
+        ? payload.note.trim()
+          ? payload.note.trim().slice(0, 160)
+          : undefined
+        : existing?.note;
+
+    const nextLeaderNote =
+      typeof payload.leaderVerificationNote === 'string'
+        ? payload.leaderVerificationNote.trim()
+          ? payload.leaderVerificationNote.trim().slice(0, 160)
+          : undefined
+        : existing?.leaderVerificationNote;
+
+    // Approval Freeze: never alter Full Name, Certificate Type, or Month / Year of an already-approved certificate
+    const record: CertificateVerificationRecord = {
+      ...(existing || {}),
+      key,
+      fullName: existing?.fullName || cleanName,
+      certificateType: isAlreadyApproved
+        ? existing!.certificateType
+        : payload.certificateType || existing?.certificateType || 'volunteer',
+      periodLabel: isAlreadyApproved ? existing!.periodLabel : cleanPeriod,
+      verified: existing?.verified ?? false,
+      note: nextAdminNote,
+      leaderVerificationNote: nextLeaderNote,
+      source:
+        payload.source === 'manual' || existing?.source === 'manual'
+          ? 'manual'
+          : 'shift',
+    };
+
+    store.certificateApprovals = [
+      ...store.certificateApprovals.filter(
+        (r) =>
+          normalizeCertificateNameKey(r.fullName || r.key) !== key &&
+          normalizeCertificateNameKey(r.key) !== key,
+      ),
+      record,
+    ];
+    saveStore(store);
+
+    return {
+      record,
+      certificateRecords: store.certificateApprovals,
+    };
+  },
+
   leadVerifyCertificateRecord(
     payload: {
       fullName: string;
@@ -4252,30 +4342,45 @@ export const staticBackend = {
     );
 
     const cleanPeriod =
-      typeof payload.periodLabel === 'string' && payload.periodLabel.trim().length >= 3
-        ? payload.periodLabel.trim().slice(0, 50)
+      typeof payload.periodLabel === 'string'
+        ? payload.periodLabel.trim().length > 0
+          ? payload.periodLabel.trim().slice(0, 80)
+          : 'January 2027'
         : existing?.periodLabel || 'January 2027';
 
     const nextLeaderVerified =
       typeof payload.leaderVerified === 'boolean' ? payload.leaderVerified : true;
     const nowIso = new Date().toISOString();
     const cleanNote =
-      typeof payload.note === 'string' && payload.note.trim()
-        ? payload.note.trim().slice(0, 160)
+      typeof payload.note === 'string'
+        ? payload.note.trim()
+          ? payload.note.trim().slice(0, 160)
+          : undefined
         : existing?.leaderVerificationNote;
 
+    // Approval Freeze: never alter Full Name, Certificate Type, or Month/Year of an already-approved certificate
+    const isAlreadyApproved = Boolean(existing?.verified);
     const record: CertificateVerificationRecord = {
       ...(existing || {}),
       key,
       fullName: existing?.fullName || cleanName,
-      certificateType:
-        payload.certificateType || existing?.certificateType || 'volunteer',
-      periodLabel: cleanPeriod,
+      certificateType: isAlreadyApproved
+        ? existing!.certificateType
+        : payload.certificateType || existing?.certificateType || 'volunteer',
+      periodLabel: isAlreadyApproved ? existing!.periodLabel : cleanPeriod,
       verified: existing?.verified ?? false,
       source: existing?.source === 'manual' ? 'manual' : 'shift',
-      leaderVerified: nextLeaderVerified,
-      leaderVerifiedBy: nextLeaderVerified ? user.fullName : undefined,
-      leaderVerifiedAt: nextLeaderVerified ? nowIso : undefined,
+      leaderVerified: isAlreadyApproved ? true : nextLeaderVerified,
+      leaderVerifiedBy: isAlreadyApproved
+        ? existing?.leaderVerifiedBy || user.fullName
+        : nextLeaderVerified
+          ? user.fullName
+          : undefined,
+      leaderVerifiedAt: isAlreadyApproved
+        ? existing?.leaderVerifiedAt || nowIso
+        : nextLeaderVerified
+          ? nowIso
+          : undefined,
       leaderVerificationNote: nextLeaderVerified ? cleanNote : undefined,
     };
 
@@ -4515,11 +4620,14 @@ export const staticBackend = {
     }
 
     const cleanPeriod =
-      typeof payload.periodLabel === 'string' && payload.periodLabel.trim().length >= 3
-        ? payload.periodLabel.trim().slice(0, 50)
+      typeof payload.periodLabel === 'string'
+        ? payload.periodLabel.trim().length > 0
+          ? payload.periodLabel.trim().slice(0, 80)
+          : 'January 2027'
         : existing?.periodLabel || 'January 2027';
 
     const isVerified = Boolean(payload.verified);
+    const isFrozenApproved = Boolean(existing?.verified && isVerified);
     const nowIso = new Date().toISOString();
     const approvedCompletedCount = isVerified
       ? existing?.verified && typeof existing.approvedCompletedCount === 'number'
@@ -4532,17 +4640,28 @@ export const staticBackend = {
         : Array.from(completedDatesSet).sort()
       : undefined;
 
+    // Approval Freeze: lock/snapshot Full Name, Certificate Type, and Month/Year once approved
     const record: CertificateVerificationRecord = {
       key,
-      fullName: existing?.fullName || cleanName,
-      certificateType: payload.certificateType,
-      periodLabel: cleanPeriod,
+      fullName: isFrozenApproved
+        ? existing!.fullName
+        : existing?.fullName || cleanName,
+      certificateType: isFrozenApproved
+        ? existing!.certificateType
+        : payload.certificateType,
+      periodLabel: isFrozenApproved ? existing!.periodLabel : cleanPeriod,
       verified: isVerified,
-      verifiedBy: isVerified ? user.fullName : undefined,
+      verifiedBy: isVerified
+        ? existing?.verified
+          ? existing.verifiedBy || user.fullName
+          : user.fullName
+        : undefined,
       verifiedAt: isVerified ? existing?.verifiedAt || nowIso : undefined,
       note:
-        typeof payload.note === 'string' && payload.note.trim()
-          ? payload.note.trim().slice(0, 160)
+        typeof payload.note === 'string'
+          ? payload.note.trim()
+            ? payload.note.trim().slice(0, 160)
+            : undefined
           : existing?.note,
       source:
         payload.source === 'manual' || existing?.source === 'manual'

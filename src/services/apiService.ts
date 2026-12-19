@@ -1932,6 +1932,39 @@ export const apiService = {
     return updated;
   },
 
+  async saveCertificateDetails(payload: {
+    fullName: string;
+    certificateType?: CertificateType;
+    periodLabel?: string;
+    note?: string;
+    leaderVerificationNote?: string;
+    source?: 'shift' | 'manual';
+  }): Promise<{
+    record: CertificateVerificationRecord;
+    certificateRecords: CertificateVerificationRecord[];
+  }> {
+    const res = await tryBackendJson<{
+      record: CertificateVerificationRecord;
+      certificateRecords: CertificateVerificationRecord[];
+    }>(
+      '/api/certificates/save-details',
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      },
+      'Failed to save certificate changes',
+    );
+    const result =
+      res.kind === 'ok'
+        ? res.data
+        : staticBackend.saveCertificateDetails(payload, memorySessionToken);
+    emitLocalRealtimeSync('certificates');
+    void saveCloudCertificateRecord(result.record).catch(() => undefined);
+    return result;
+  },
+
   async leadVerifyCertificateRecord(payload: {
     fullName: string;
     leaderVerified?: boolean;

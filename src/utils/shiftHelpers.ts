@@ -1025,16 +1025,12 @@ export function aggregateVolunteerCertificates(
     }
   }
 
-  const fallbackYr =
-    yearFilter && yearFilter !== 'all' ? yearFilter : undefined;
-
   return Array.from(map.entries())
     .map(([key, entry]) => {
       const rec =
         verificationByKey.get(key) ||
         verificationByKey.get(normalizeCertificateNameKey(entry.fullName));
       const completedDates = Array.from(entry.completedDates).sort();
-      const allDatesSorted = Array.from(entry.allDates).sort();
       const roles = Array.from(entry.roleSet);
       const defaultType: CertificateType = roles.some(
         (r) => r === 'Volunteer Lead' || r === 'Admin',
@@ -1046,12 +1042,7 @@ export function aggregateVolunteerCertificates(
             ? 'donation'
             : 'volunteer';
       const certificateType = rec?.certificateType || defaultType;
-      const periodLabel =
-        rec?.periodLabel?.trim() ||
-        inferProjectPeriodLabel(
-          completedDates.length > 0 ? completedDates : allDatesSorted,
-          fallbackYr,
-        );
+      const periodLabel = rec?.periodLabel?.trim() || 'January 2027';
       const isDonorOrFundraiser =
         certificateType === 'donation' || certificateType === 'fundraising';
       const eligible =
