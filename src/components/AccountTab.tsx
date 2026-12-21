@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Clock,
   Edit3,
+  Eye,
+  EyeOff,
   Globe,
   History,
   KeyRound,
@@ -238,6 +240,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     useState<VolunteerUser | null>(null);
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [leadGrants, setLeadGrants] = useState<VolunteerLeadGrant[]>([]);
+  const [showAuthorizedLeaders, setShowAuthorizedLeaders] =
+    useState<boolean>(true);
   const [editingGrantId, setEditingGrantId] = useState<string | null>(null);
   const [leadGrantName, setLeadGrantName] = useState('');
   const [leadGrantPhone, setLeadGrantPhone] = useState('');
@@ -3140,21 +3144,45 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                   ? 'ອະນຸມັດຜູ້ນຳອາສາ ແລະ ລະຫັດສ່ວນບຸກຄົນ (ສະເພາະຜູ້ດູແລລະບົບ)'
                   : 'Authorized Volunteer Leaders & Individual Access Codes (Admin Only)'}
               </h2>
-              <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                {isLo
-                  ? 'ຜູ້ດູແລລະບົບຕ້ອງສ້າງຊື່ ແລະ ນາມສະກຸນ, ເບີໂທ ແລະ ລະຫັດສ່ວນບຸກຄົນໃຫ້ຜູ້ນຳອາສາແຕ່ລະຄົນທີ່ນີ້ກ່ອນ. ຂໍ້ມູນທັງ 4 ຢ່າງຕ້ອງກົງກັນເວລາລົງທະບຽນ ຫຼື ຕັ້ງລະຫັດຜ່ານໃໝ່.'
-                  : 'Create each new Volunteer Leader’s Full Name, Phone Number, and individual Coordinator / Admin Access Code here first. All 4 (Full Name, Phone Number, Volunteer Lead role, and individual code) must match when they register or reset their password.'}
-              </p>
+              {showAuthorizedLeaders && (
+                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                  {isLo
+                    ? 'ຜູ້ດູແລລະບົບຕ້ອງສ້າງຊື່ ແລະ ນາມສະກຸນ, ເບີໂທ ແລະ ລະຫັດສ່ວນບຸກຄົນໃຫ້ຜູ້ນຳອາສາແຕ່ລະຄົນທີ່ນີ້ກ່ອນ. ຂໍ້ມູນທັງ 4 ຢ່າງຕ້ອງກົງກັນເວລາລົງທະບຽນ ຫຼື ຕັ້ງລະຫັດຜ່ານໃໝ່.'
+                    : 'Create each new Volunteer Leader’s Full Name, Phone Number, and individual Coordinator / Admin Access Code here first. All 4 (Full Name, Phone Number, Volunteer Lead role, and individual code) must match when they register or reset their password.'}
+                </p>
+              )}
             </div>
-            <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-[#FCFCFA] px-3 py-1 text-xs font-semibold text-[#111111]">
-              {leadGrants.length} {isLo ? 'ຄົນທີ່ອະນຸມັດແລ້ວ' : 'Authorized'}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-[#FCFCFA] px-3 py-1 text-xs font-semibold text-[#111111]">
+                {leadGrants.length} {isLo ? 'ຄົນທີ່ອະນຸມັດແລ້ວ' : 'Authorized'}
+              </span>
+              <button
+                type="button"
+                aria-expanded={showAuthorizedLeaders}
+                onClick={() => setShowAuthorizedLeaders((v) => !v)}
+                className="min-h-[32px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-[#111111] hover:bg-slate-50"
+              >
+                {showAuthorizedLeaders ? (
+                  <>
+                    <EyeOff className="h-3.5 w-3.5 text-slate-600" />
+                    {isLo ? 'ເຊື່ອງ' : 'Hide'}
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5 text-slate-600" />
+                    {isLo ? 'ເບິ່ງ' : 'See'}
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
-          <form
-            onSubmit={handleSaveLeadGrant}
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end rounded-xl border border-orange-200 bg-orange-50/40 p-4"
-          >
+          {showAuthorizedLeaders && (
+            <>
+              <form
+                onSubmit={handleSaveLeadGrant}
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end rounded-xl border border-orange-200 bg-orange-50/40 p-4"
+              >
             <div>
               <label
                 htmlFor="lead-grant-name"
@@ -3498,6 +3526,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 </tbody>
               </table>
             </div>
+          )}
+            </>
           )}
         </section>
       )}
