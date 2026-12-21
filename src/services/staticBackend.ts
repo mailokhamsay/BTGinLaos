@@ -1739,82 +1739,9 @@ export const staticBackend = {
       }
     }
 
-    const matchedUserIds = new Set(
-      matches.map((m) => m.userId).filter(Boolean) as string[],
-    );
-    const matchedPhones = new Set<string>(
-      store.users
-        .filter((u) => matchedUserIds.has(u.id))
-        .map((u) => phoneLookupKey(u.phone)),
-    );
-    const matchedNames = new Set<string>(
-      store.users
-        .filter((u) => matchedUserIds.has(u.id))
-        .map((u) => normText(u.fullName)),
-    );
-
-    for (const shift of store.schedule) {
-      for (const p of shift.participants) {
-        if (p.volunteerId && matchedUserIds.has(p.volunteerId)) continue;
-        const pPhone = p.phone ? phoneLookupKey(p.phone) : '';
-        const pName = normText(p.name);
-        const pNick = normText(p.nickname);
-        const pEmail = normText(p.email);
-        if (pPhone && matchedPhones.has(pPhone)) continue;
-        if (pName && matchedNames.has(pName)) continue;
-
-        const reasons: DuplicateMatchReason[] = [];
-        if (queryPhone.length >= 7 && pPhone && queryPhone === pPhone) {
-          reasons.push('phone');
-        }
-        if (queryEmail.length >= 4 && pEmail && queryEmail === pEmail) {
-          reasons.push('email');
-        }
-        if (
-          queryFull.length >= 2 &&
-          pName &&
-          (queryFull === pName ||
-            (queryFull.length >= 5 &&
-              (pName.includes(queryFull) || queryFull.includes(pName))))
-        ) {
-          reasons.push('fullName');
-        }
-        if (
-          queryNick.length >= 2 &&
-          ((pNick && queryNick === pNick) || (pName && queryNick === pName))
-        ) {
-          reasons.push('nickname');
-        }
-
-        if (reasons.length > 0) {
-          const dedupeKey = pPhone ? `p-phone:${pPhone}` : `p-name:${pName}`;
-          if (seenKeys.has(dedupeKey)) continue;
-          seenKeys.add(dedupeKey);
-          const stats = getStats(p.volunteerId, p.name, p.phone, p.email);
-          matches.push({
-            source: 'schedule_participant',
-            userId: p.volunteerId,
-            fullName: p.name,
-            nickname: p.nickname,
-            phoneMasked: maskPhoneNumber(p.phone || '', false),
-            emailMasked: p.email ? maskEmailAddress(p.email) : undefined,
-            phone: viewerIsPrivileged ? p.phone : undefined,
-            email: viewerIsPrivileged ? p.email : undefined,
-            languages: p.languages,
-            preferredRole: p.role,
-            participationMode: p.participationMode,
-            reasons,
-            totalShifts: stats.totalShifts,
-            cohortYears: stats.cohortYears,
-          });
-        }
-      }
-    }
-
-    matches.sort((a, b) => {
-      if (a.source !== b.source) return a.source === 'registered_user' ? -1 : 1;
-      return b.reasons.length - a.reasons.length;
-    });
+    // Only match against active registered user accounts in store.users.
+    // Never trigger duplicate-account warnings against shift rosters, notifications, or deleted history.
+    matches.sort((a, b) => b.reasons.length - a.reasons.length);
 
     return {
       hasMatches: matches.length > 0,

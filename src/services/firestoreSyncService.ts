@@ -34,6 +34,7 @@ import {
   type CertificateVerificationRecord,
   type CommunityChatMessage,
   type LeaderContact,
+  type ParticipationMode,
   type ShiftParticipant,
   type ShiftSlot,
   type SpokenLanguages,
@@ -1314,16 +1315,35 @@ async function isVerifiedCloudAdmin(): Promise<boolean> {
   }
 }
 
+export interface CloudCascadeDeleteResult {
+  deletedCount: number;
+  cloudPurged: boolean;
+  skippedReason?: 'firebase_not_configured' | 'admin_google_auth_required';
+}
+
 export async function deleteCloudUsersCascade(
   targets: CloudCascadeDeleteTarget[],
   options?: { deleteAllNonAdmin?: boolean },
-): Promise<number> {
-  if (!isFirebaseReady() || !db || !(await isVerifiedCloudAdmin())) {
-    return 0;
+): Promise<CloudCascadeDeleteResult> {
+  if (!isFirebaseReady() || !db) {
+    return {
+      deletedCount: 0,
+      cloudPurged: false,
+      skippedReason: 'firebase_not_configured',
+    };
+  }
+  if (!(await isVerifiedCloudAdmin())) {
+    return {
+      deletedCount: 0,
+      cloudPurged: false,
+      skippedReason: 'admin_google_auth_required',
+    };
   }
 
   const deleteAllNonAdmin = Boolean(options?.deleteAllNonAdmin);
-  if (!deleteAllNonAdmin && targets.length === 0) return 0;
+  if (!deleteAllNonAdmin && targets.length === 0) {
+    return { deletedCount: 0, cloudPurged: true };
+  }
 
   const currentUid = auth!.currentUser!.uid;
   const adminPhoneKey = '02098007890';
@@ -1502,6 +1522,32 @@ export async function deleteCloudUsersCascade(
         } catch {
           // Ignore missing email lookup index doc
         }
+      }
+      // Also sweep any email index entries pointing to the deleted accountKeys
+      // (covers email changes, variant casing, or pre-existing orphaned index docs)
+      try {
+        const emailIdxSnap = await getDocs(
+          query(collection(db, 'volunteerAccountEmails'), limit(500)),
+        );
+        const orphanEmailDocs = emailIdxSnap.docs.filter((d) => {
+          const idxAccKey = String(
+            (d.data() as Record<string, unknown>).accountKey || '',
+          );
+          return (
+            targetEmailKeys.has(d.id) ||
+            (idxAccKey && targetAccountKeys.has(idxAccKey))
+          );
+        });
+        for (let i = 0; i < orphanEmailDocs.length; i += chunkSize) {
+          const chunk = orphanEmailDocs.slice(i, i + chunkSize);
+          const batch = writeBatch(db);
+          for (const docSnap of chunk) {
+            batch.delete(doc(db, 'volunteerAccountEmails', docSnap.id));
+          }
+          await batch.commit();
+        }
+      } catch (err) {
+        console.warn('[CloudCascade] Non-fatal email index sweep error:', err);
       }
       cachedAdminAccounts = cachedAdminAccounts.filter((acc) => {
         const pKey = normalizePhoneKey(acc.phone || '');
@@ -1786,13 +1832,16 @@ export async function deleteCloudUsersCascade(
       console.warn('[CloudCascade] Non-fatal certificates cleanup error:', err);
     }
 
-    return totalDeleted;
+    return {
+      deletedCount: totalDeleted,
+      cloudPurged: true,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'users');
   }
 }
 
-export async function deleteAllCloudUsers(): Promise<number> {
+export async function deleteAllCloudUsers(): Promise<CloudCascadeDeleteResult> {
   return deleteCloudUsersCascade([], { deleteAllNonAdmin: true });
 }
 
@@ -2467,6 +2516,295 @@ export async function checkCloudVolunteerPhoneExists(
   } catch {
     return { exists: false };
   }
+}
+
+/**
+ * Server-authoritative duplicate check against active Cloud Firestore
+ * `/volunteerAccounts` (by normalized phone key and hashed email index).
+ * Never consults localStorage, shift rosters, notifications, or deleted history.
+ * Ignores orphaned email index docs whose target account no longer exists.
+ */
+export async function findCloudActiveDuplicateAccounts(input: {
+  phone?: string;
+  email?: string;
+  excludeUserId?: string;
+}): Promise<{
+  reachable: boolean;
+  checkedPhone: boolean;
+  checkedEmail: boolean;
+  accounts: Array<{
+    user: VolunteerUser;
+    accountKey: string;
+    reasons: Array<'phone' | 'email'>;
+  }>;
+}> {
+  if (!isFirebaseReady() || !db) {
+    return {
+      reachable: false,
+      checkedPhone: false,
+      checkedEmail: false,
+      accounts: [],
+    };
+  }
+
+  const normalizedPhone = input.phone ? normalizePhoneKey(input.phone) : '';
+  const normalizedEmail = String(input.email || '').trim().toLowerCase();
+  const shouldCheckPhone = normalizedPhone.length >= 7;
+  const shouldCheckEmail =
+    normalizedEmail.length >= 4 && normalizedEmail.includes('@');
+
+  if (!shouldCheckPhone && !shouldCheckEmail) {
+    return {
+      reachable: true,
+      checkedPhone: false,
+      checkedEmail: false,
+      accounts: [],
+    };
+  }
+
+  const matchedByKey = new Map<
+    string,
+    { user: VolunteerUser; accountKey: string; reasons: Set<'phone' | 'email'> }
+  >();
+  let anyReachable = false;
+
+  if (shouldCheckPhone) {
+    const phoneKey = await computePhoneAccountKey(normalizedPhone);
+    if (phoneKey) {
+      try {
+        const snap = await getDocFromServer(
+          doc(db, 'volunteerAccounts', phoneKey),
+        );
+        anyReachable = true;
+        if (snap.exists()) {
+          const user = docToVolunteerUser(snap.data() as Record<string, unknown>);
+          if (!input.excludeUserId || user.id !== input.excludeUserId) {
+            const entry = matchedByKey.get(phoneKey) || {
+              user,
+              accountKey: phoneKey,
+              reasons: new Set<'phone' | 'email'>(),
+            };
+            entry.reasons.add('phone');
+            matchedByKey.set(phoneKey, entry);
+          }
+          cachedAccountByKey.set(phoneKey, user);
+        } else {
+          cachedAccountByKey.delete(phoneKey);
+        }
+      } catch {
+        // Network unavailable for phone check
+      }
+    }
+  }
+
+  if (shouldCheckEmail) {
+    const emailKey = await computeEmailIndexKey(normalizedEmail);
+    if (emailKey) {
+      try {
+        const idxSnap = await getDocFromServer(
+          doc(db, 'volunteerAccountEmails', emailKey),
+        );
+        anyReachable = true;
+        if (idxSnap.exists()) {
+          const targetAccKey = String(
+            (idxSnap.data() as Record<string, unknown>).accountKey || '',
+          );
+          if (targetAccKey && VALID_ACCOUNT_KEY_RE.test(targetAccKey)) {
+            const accSnap = await getDocFromServer(
+              doc(db, 'volunteerAccounts', targetAccKey),
+            );
+            if (accSnap.exists()) {
+              const user = docToVolunteerUser(
+                accSnap.data() as Record<string, unknown>,
+              );
+              const storedEmail = (user.email || '').trim().toLowerCase();
+              if (
+                (!storedEmail || storedEmail === normalizedEmail) &&
+                (!input.excludeUserId || user.id !== input.excludeUserId)
+              ) {
+                const entry = matchedByKey.get(targetAccKey) || {
+                  user,
+                  accountKey: targetAccKey,
+                  reasons: new Set<'phone' | 'email'>(),
+                };
+                entry.reasons.add('email');
+                matchedByKey.set(targetAccKey, entry);
+              }
+              cachedAccountByKey.set(targetAccKey, user);
+            } else {
+              // Orphaned email index pointing to an already-deleted account — ignore
+              cachedAccountByKey.delete(targetAccKey);
+            }
+          }
+        }
+      } catch {
+        // Network unavailable for email check
+      }
+    }
+  }
+
+  return {
+    reachable: anyReachable,
+    checkedPhone: shouldCheckPhone,
+    checkedEmail: shouldCheckEmail,
+    accounts: Array.from(matchedByKey.values()).map((entry) => ({
+      user: entry.user,
+      accountKey: entry.accountKey,
+      reasons: Array.from(entry.reasons),
+    })),
+  };
+}
+
+/**
+ * Verifies ownership and merges updated registration details into an existing
+ * active Cloud Firestore `/volunteerAccounts` document (for static-host merge recovery).
+ */
+export async function verifyAndMergeCloudVolunteerAccount(input: {
+  phone?: string;
+  email?: string;
+  targetUserId?: string;
+  fullName?: string;
+  nickname?: string;
+  avatarId?: string;
+  languages?: SpokenLanguages;
+  preferredRole?: VolunteerRole;
+  participationMode?: ParticipationMode;
+  verificationPassword?: string;
+  newPasswordHash?: string;
+}): Promise<{ user: VolunteerUser; passwordHash: string } | null> {
+  if (!isFirebaseReady() || !db) return null;
+
+  let accountKey = '';
+  if (input.phone && normalizePhoneKey(input.phone).length >= 7) {
+    accountKey = await computePhoneAccountKey(input.phone);
+  }
+  if (!accountKey && input.email && input.email.trim().includes('@')) {
+    const emailKey = await computeEmailIndexKey(input.email);
+    if (emailKey) {
+      const idxSnap = await getDocFromServer(
+        doc(db, 'volunteerAccountEmails', emailKey),
+      ).catch(() => null);
+      if (idxSnap?.exists()) {
+        accountKey = String(
+          (idxSnap.data() as Record<string, unknown>).accountKey || '',
+        );
+      }
+    }
+  }
+  if (!accountKey || !VALID_ACCOUNT_KEY_RE.test(accountKey)) {
+    return null;
+  }
+
+  const accountRef = doc(db, 'volunteerAccounts', accountKey);
+  const snap = await getDocFromServer(accountRef);
+  if (!snap.exists()) {
+    return null;
+  }
+
+  const data = snap.data() as Record<string, unknown>;
+  if (
+    input.targetUserId &&
+    typeof data.id === 'string' &&
+    data.id &&
+    data.id !== input.targetUserId
+  ) {
+    return null;
+  }
+
+  const storedHash =
+    typeof data.passwordHash === 'string' ? data.passwordHash : '';
+  const callerIsCloudAdmin = await isVerifiedCloudAdmin();
+  let verified = callerIsCloudAdmin;
+  if (!verified && input.verificationPassword && storedHash) {
+    verified = await verifyPasswordPortable(
+      input.verificationPassword,
+      storedHash,
+    );
+  }
+  if (!verified) {
+    throw new CloudAuthError(
+      'Incorrect password for this existing account. Please verify your password and try again.',
+      'permission',
+    );
+  }
+
+  const existingUser = docToVolunteerUser(data);
+  const nowIso = new Date().toISOString();
+  const nextPasswordHash = input.newPasswordHash || storedHash;
+  const nextRole: VolunteerRole =
+    input.preferredRole &&
+    existingUser.preferredRole !== 'Admin' &&
+    (input.preferredRole === 'Volunteer' ||
+      input.preferredRole === 'Registration/Translation' ||
+      input.preferredRole === 'Donation' ||
+      input.preferredRole === 'Fundraising')
+      ? input.preferredRole
+      : existingUser.preferredRole;
+
+  const updatedUser: VolunteerUser = {
+    ...existingUser,
+    fullName:
+      input.fullName && input.fullName.trim().length >= 2
+        ? input.fullName.trim().slice(0, 120)
+        : existingUser.fullName,
+    nickname:
+      input.nickname && input.nickname.trim()
+        ? input.nickname.trim().slice(0, 80)
+        : existingUser.nickname,
+    email:
+      input.email && input.email.trim()
+        ? input.email.trim().slice(0, 160)
+        : existingUser.email,
+    avatarId:
+      input.avatarId && input.avatarId.trim()
+        ? input.avatarId.trim().slice(0, 40)
+        : existingUser.avatarId,
+    languages:
+      input.languages === 'LA' ||
+      input.languages === 'EN' ||
+      input.languages === 'LA+EN'
+        ? input.languages
+        : existingUser.languages,
+    preferredRole: nextRole,
+    participationMode:
+      input.participationMode === 'onsite' ||
+      input.participationMode === 'online' ||
+      input.participationMode === 'core_team'
+        ? input.participationMode
+        : existingUser.participationMode,
+    lastLoginAt: nowIso,
+  };
+
+  const patch: Record<string, unknown> = {
+    fullName: updatedUser.fullName,
+    languages: updatedUser.languages,
+    preferredRole: updatedUser.preferredRole,
+    participationMode: updatedUser.participationMode,
+    passwordHash: nextPasswordHash,
+    lastLoginAt: nowIso,
+    updatedAt: serverTimestamp(),
+  };
+  if (updatedUser.nickname) patch.nickname = updatedUser.nickname;
+  if (updatedUser.email) patch.email = updatedUser.email;
+  if (updatedUser.avatarId) patch.avatarId = updatedUser.avatarId;
+
+  await updateDoc(accountRef, patch);
+  cachedAccountByKey.set(accountKey, updatedUser);
+
+  if (updatedUser.email && updatedUser.email.includes('@')) {
+    const emailKey = await computeEmailIndexKey(updatedUser.email);
+    if (emailKey) {
+      await setDoc(doc(db, 'volunteerAccountEmails', emailKey), {
+        emailKey,
+        accountKey,
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+    }
+  }
+
+  await syncCloudPublicLeaderForUser(updatedUser).catch(() => undefined);
+
+  return { user: updatedUser, passwordHash: nextPasswordHash };
 }
 
 let cachedAdminAccounts: VolunteerUser[] = [];

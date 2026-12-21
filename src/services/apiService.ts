@@ -38,6 +38,7 @@ import {
   enrichShiftsWithAuthorizedContacts,
   fetchCloudVolunteerAccountByPhone,
   fetchLiveCloudSnapshot,
+  findCloudActiveDuplicateAccounts,
   getCachedCloudShifts,
   hasLiveCloudSchedule,
   joinCloudShiftParticipant,
@@ -55,6 +56,7 @@ import {
   syncVolunteerProfileToCloud,
   upsertCloudShift,
   upsertCloudVolunteerAccount,
+  verifyAndMergeCloudVolunteerAccount,
   verifyCloudLeadGrant,
   verifyCloudVolunteerLogin,
 } from './firestoreSyncService.ts';
@@ -689,6 +691,113 @@ export const apiService = {
       'Failed to check duplicate volunteers',
     );
     if (res.kind === 'ok') return res.data;
+
+    // Static / GitHub Pages mode: NEVER trust stale localStorage snapshots for
+    // 1 Person = 1 Profile duplicate checks when Cloud Firestore is configured.
+    // Query active non-deleted cloud accounts directly from Firestore server.
+    if (isFirebaseReady()) {
+      const cloudRes = await findCloudActiveDuplicateAccounts({
+        phone: input.phone,
+        email: input.email,
+        excludeUserId: input.excludeUserId,
+      });
+      if (cloudRes.reachable) {
+        if (cloudRes.accounts.length === 0) {
+          // Confirmed not active in cloud — purge any stale local cache entry for this phone/email
+          if (cloudRes.checkedPhone || cloudRes.checkedEmail) {
+            staticBackend.purgeDeletedUsersFromLocalCache([
+              {
+                phone: cloudRes.checkedPhone ? input.phone : undefined,
+                email: cloudRes.checkedEmail ? input.email : undefined,
+              },
+            ]);
+          }
+          return { hasMatches: false, matches: [] };
+        }
+
+        const currentViewer = staticBackend.getCurrentSession(memorySessionToken);
+        const viewerIsPrivileged = Boolean(
+          currentViewer &&
+            (currentViewer.preferredRole === 'Admin' ||
+              currentViewer.preferredRole === 'Volunteer Lead'),
+        );
+        const liveShifts = getCachedCloudShifts() || [];
+
+        const maskPhone = (raw: string): string => {
+          const digits = String(raw || '').replace(/\D/g, '');
+          if (digits.length < 4) return '••• ••••';
+          return `${digits.slice(0, 3)} •••• ${digits.slice(-4)}`;
+        };
+        const maskEmail = (raw?: string): string | undefined => {
+          const clean = String(raw || '').trim();
+          const atIdx = clean.indexOf('@');
+          if (atIdx <= 0) return undefined;
+          const local = clean.slice(0, atIdx);
+          const domain = clean.slice(atIdx + 1);
+          return `${local.slice(0, 1)}***@${domain}`;
+        };
+
+        const matches = cloudRes.accounts.map(({ user, accountKey, reasons }) => {
+          const years = new Set<number>();
+          let totalShifts = 0;
+          const uPhoneKey = normalizePhoneKey(user.phone || '');
+          const uNameLower = (user.fullName || '').trim().toLowerCase();
+          for (const s of liveShifts) {
+            const matchedShift = s.participants.some((p) => {
+              if (p.volunteerId && p.volunteerId === user.id) return true;
+              if (p.accountKey && p.accountKey === accountKey) return true;
+              if (
+                uPhoneKey.length >= 7 &&
+                p.phone &&
+                !p.phone.includes('•') &&
+                !p.phone.includes('*') &&
+                normalizePhoneKey(p.phone) === uPhoneKey
+              ) {
+                return true;
+              }
+              if (
+                uNameLower &&
+                (p.name || '').trim().toLowerCase() === uNameLower
+              ) {
+                return true;
+              }
+              return false;
+            });
+            if (matchedShift) {
+              totalShifts += 1;
+              const yMatch = String(s.date || '').match(/\b(20\d{2})\b/);
+              if (yMatch) years.add(Number(yMatch[1]));
+            }
+          }
+
+          return {
+            source: 'registered_user' as const,
+            userId: user.id,
+            fullName: user.fullName,
+            nickname: user.nickname,
+            phoneMasked: maskPhone(user.phone),
+            emailMasked: maskEmail(user.email),
+            phone: viewerIsPrivileged ? user.phone : undefined,
+            email: viewerIsPrivileged ? user.email : undefined,
+            languages: user.languages,
+            preferredRole: user.preferredRole,
+            participationMode: user.participationMode,
+            reasons,
+            totalShifts,
+            cohortYears: Array.from(years).sort((a, b) => a - b),
+          };
+        });
+
+        matches.sort((a, b) => b.reasons.length - a.reasons.length);
+        return {
+          hasMatches: matches.length > 0,
+          matches: matches.slice(0, 8),
+        };
+      }
+      // If Firestore is temporarily unreachable, never falsely block with stale local cache
+      return { hasMatches: false, matches: [] };
+    }
+
     return staticBackend.checkDuplicateVolunteer(input, memorySessionToken);
   },
 
@@ -729,10 +838,67 @@ export const apiService = {
       },
       'Failed to merge volunteer profile',
     );
-    const data =
-      res.kind === 'ok'
-        ? res.data
-        : await staticBackend.mergeVolunteerProfile(input, memorySessionToken);
+    let data: {
+      token?: string;
+      user: VolunteerUser;
+      directory?: SupportDirectoryState;
+      merged: boolean;
+      selfSignedIn: boolean;
+    };
+
+    if (res.kind === 'ok') {
+      data = res.data;
+    } else if (isFirebaseReady()) {
+      // Try cloud-authoritative merge first so active cloud accounts can always be merged on any browser
+      const newPasswordHash =
+        input.newPassword && input.newPassword.length >= 4
+          ? await hashPasswordPortable(input.newPassword)
+          : undefined;
+      try {
+        const cloudMerged = await verifyAndMergeCloudVolunteerAccount({
+          targetUserId: input.targetUserId,
+          phone: input.phone,
+          email: input.email,
+          fullName: input.fullName,
+          nickname: input.nickname,
+          avatarId: input.avatarId,
+          languages: input.languages,
+          preferredRole: input.preferredRole,
+          participationMode: input.participationMode,
+          verificationPassword: input.verificationPassword,
+          newPasswordHash,
+        });
+        if (cloudMerged) {
+          const hydrated = staticBackend.hydrateCloudSession(
+            cloudMerged.user,
+            cloudMerged.passwordHash,
+          );
+          data = {
+            token: hydrated.token,
+            user: hydrated.user,
+            directory: hydrated.directory,
+            merged: true,
+            selfSignedIn: true,
+          };
+        } else {
+          data = await staticBackend.mergeVolunteerProfile(
+            input,
+            memorySessionToken,
+          );
+        }
+      } catch (cloudErr) {
+        if (cloudErr instanceof CloudAuthError && cloudErr.code === 'permission') {
+          throw new BackendApiError(cloudErr.message, { status: 401 });
+        }
+        data = await staticBackend.mergeVolunteerProfile(
+          input,
+          memorySessionToken,
+        );
+      }
+    } else {
+      data = await staticBackend.mergeVolunteerProfile(input, memorySessionToken);
+    }
+
     if (data.token) {
       setMemorySessionToken(data.token);
     }
@@ -879,6 +1045,14 @@ export const apiService = {
             { status: 409 },
           );
         }
+        // Firestore confirmed this phone is NOT registered — clear any stale localStorage record
+        // left over from a previous Admin deletion so re-registration succeeds cleanly.
+        staticBackend.purgeDeletedUsersFromLocalCache([
+          {
+            phone: cleanPhone,
+            email: sanitizedInput.email,
+          },
+        ]);
       }
       // Static host mode: Cloud Firestore is the master user database (localStorage only stores active session!)
       let assignedRole: VolunteerRole =
@@ -2303,6 +2477,7 @@ export const apiService = {
     leadGrants?: VolunteerLeadGrant[];
   }> {
     const res = await tryBackendJson<{
+      confirmed?: boolean;
       deletedUser: { id: string; fullName: string };
       users: VolunteerUser[];
       shifts?: ShiftSlot[];
@@ -2329,6 +2504,22 @@ export const apiService = {
       'Failed to delete user account',
     );
 
+    // Verify authoritative Cloud Firestore purge BEFORE updating UI / local caches on static host,
+    // and propagate real cloud deletion errors instead of silently faking deletion.
+    if (isFirebaseReady()) {
+      const cloudRes = await deleteCloudUsersCascade([targetUser]);
+      if (
+        res.kind === 'no_backend' &&
+        !cloudRes.cloudPurged &&
+        cloudRes.skippedReason === 'admin_google_auth_required'
+      ) {
+        throw new BackendApiError(
+          'Permanent cloud deletion requires Main Admin Google Sign-In (mailokhamsay@gmail.com) so the account is purged across all devices. Please sign in with Google and try again. / ການລຶບບັນຊີຖາວອນຈາກລະບົບ Cloud ຕ້ອງເຂົ້າລະບົບດ້ວຍ Google Admin (mailokhamsay@gmail.com) ກ່ອນ.',
+          { status: 403 },
+        );
+      }
+    }
+
     const result =
       res.kind === 'ok'
         ? res.data
@@ -2340,12 +2531,8 @@ export const apiService = {
       wipeAllNonAdmin: false,
     });
 
-    await deleteCloudUsersCascade([targetUser]).catch((err) => {
-      console.warn('[CloudCascade] Single-user cloud cleanup warning:', err);
-    });
-
     if (appsScriptUrl) {
-      void callAppsScriptPost(appsScriptUrl, {
+      await callAppsScriptPost(appsScriptUrl, {
         action: 'deleteVolunteer',
         id: targetUser.id,
         fullName: targetUser.fullName,
@@ -2538,6 +2725,7 @@ export const apiService = {
     leadGrants?: VolunteerLeadGrant[];
   }> {
     const res = await tryBackendJson<{
+      confirmed?: boolean;
       deletedCount: number;
       users: VolunteerUser[];
       shifts?: ShiftSlot[];
@@ -2556,6 +2744,21 @@ export const apiService = {
       },
       'Only Main Admin signed in with Google (mailokhamsay@gmail.com) can delete all users.',
     );
+
+    if (isFirebaseReady()) {
+      const cloudRes = await deleteAllCloudUsers();
+      if (
+        res.kind === 'no_backend' &&
+        !cloudRes.cloudPurged &&
+        cloudRes.skippedReason === 'admin_google_auth_required'
+      ) {
+        throw new BackendApiError(
+          'Permanent cloud deletion requires Main Admin Google Sign-In (mailokhamsay@gmail.com) so all accounts are purged across all devices. Please sign in with Google and try again.',
+          { status: 403 },
+        );
+      }
+    }
+
     const result =
       res.kind === 'ok'
         ? {
@@ -2573,12 +2776,8 @@ export const apiService = {
       wipeAllNonAdmin: true,
     });
 
-    await deleteAllCloudUsers().catch((err) => {
-      console.warn('[CloudCascade] Bulk delete cloud cleanup warning:', err);
-    });
-
     if (appsScriptUrl) {
-      void callAppsScriptPost(appsScriptUrl, {
+      await callAppsScriptPost(appsScriptUrl, {
         action: 'deleteAllVolunteers',
       }).catch((err) => {
         console.warn('[AppsScript] Non-fatal deleteAllVolunteers mirror error:', err);
