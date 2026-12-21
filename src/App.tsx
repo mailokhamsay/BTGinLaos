@@ -29,6 +29,8 @@ import {
   AppsScriptConfig,
   CertificateType,
   CertificateVerificationRecord,
+  PeerProfileTarget,
+  PublicPeerProfile,
   ShiftNotification,
   ShiftParticipant,
   ShiftSlot,
@@ -82,6 +84,7 @@ import { SupportTab } from './components/SupportTab.tsx';
 import { AccountTab } from './components/AccountTab.tsx';
 import { SupportChatbot } from './components/SupportChatbot.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
+import { PeerProfileModal } from './components/PeerProfileModal.tsx';
 import { AdminShiftModal } from './components/AdminShiftModal.tsx';
 import { ConfirmDialog } from './components/ConfirmDialog.tsx';
 
@@ -150,6 +153,11 @@ export default function App() {
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsEditProfile, setSettingsEditProfile] = useState(false);
+  const [peerProfileOpen, setPeerProfileOpen] = useState(false);
+  const [peerProfileLoading, setPeerProfileLoading] = useState(false);
+  const [peerProfileData, setPeerProfileData] = useState<PublicPeerProfile | null>(null);
+  const [peerProfileError, setPeerProfileError] = useState<string | null>(null);
+  const peerProfileReqIdRef = useRef(0);
   const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
   const [focusedScheduleShift, setFocusedScheduleShift] = useState<{
     id: string;
@@ -714,6 +722,54 @@ export default function App() {
     previewLeaderName,
     previewLeaderOptions,
   ]);
+
+  const handleOpenPeerProfile = useCallback(
+    async (
+      target: PeerProfileTarget,
+      options?: { maskLeaderContacts?: boolean },
+    ) => {
+      if (!currentUser) return;
+      const reqId = ++peerProfileReqIdRef.current;
+      setPeerProfileOpen(true);
+      setPeerProfileLoading(true);
+      setPeerProfileError(null);
+      setPeerProfileData(null);
+      try {
+        const profile = await apiService.getPeerProfile(target, {
+          viewer: currentUser,
+          effectiveViewerRole: effectiveUser?.preferredRole,
+          maskLeaderContacts: options?.maskLeaderContacts,
+          shifts,
+          notifications,
+          directoryLeaders: directory?.leaders,
+        });
+        if (peerProfileReqIdRef.current !== reqId) return;
+        if (!profile) {
+          setPeerProfileError(
+            lang === 'lo'
+              ? 'ບໍ່ພົບຂໍ້ມູນໂປຣໄຟລ໌ຂອງຜູ້ໃຊ້ນີ້.'
+              : 'Could not find a profile for this user.',
+          );
+        } else {
+          setPeerProfileData(profile);
+        }
+      } catch (err) {
+        if (peerProfileReqIdRef.current !== reqId) return;
+        setPeerProfileError(
+          err instanceof Error
+            ? err.message
+            : lang === 'lo'
+              ? 'ບໍ່ສາມາດໂຫຼດໂປຣໄຟລ໌ໄດ້.'
+              : 'Could not load user profile.',
+        );
+      } finally {
+        if (peerProfileReqIdRef.current === reqId) {
+          setPeerProfileLoading(false);
+        }
+      }
+    },
+    [currentUser, effectiveUser?.preferredRole, shifts, notifications, directory?.leaders, lang],
+  );
 
   // Apply role-preview contact visibility rules cleanly without mutating Admin's authoritative shift state
   const scheduleDisplayShifts = useMemo<ShiftSlot[]>(() => {
@@ -2255,6 +2311,7 @@ export default function App() {
                   setAdminShiftModalOpen(true);
                 }}
                 onPromptLogin={() => setActiveTab('account')}
+                onOpenPeerProfile={currentUser ? handleOpenPeerProfile : undefined}
               />
             )}
 
@@ -2279,6 +2336,7 @@ export default function App() {
                 directory={directory}
                 onSaveDirectory={handleSaveDirectory}
                 onOpenShiftInSchedule={handleOpenShiftInSchedule}
+                onOpenPeerProfile={currentUser ? handleOpenPeerProfile : undefined}
               />
             )}
 
@@ -2334,6 +2392,7 @@ export default function App() {
                   setSettingsEditProfile(Boolean(editProfile));
                   setSettingsOpen(true);
                 }}
+                onOpenPeerProfile={currentUser ? handleOpenPeerProfile : undefined}
                 focusTarget={accountFocusTarget}
                 onDirtyChange={handleDirtyChange}
                 onPushUndo={pushUndoAction}
@@ -2458,6 +2517,28 @@ export default function App() {
         }}
       />
 
+      <PeerProfileModal
+        open={Boolean(currentUser) && peerProfileOpen}
+        loading={peerProfileLoading}
+        profile={peerProfileData}
+        error={peerProfileError}
+        lang={lang}
+        effectiveUser={effectiveUser}
+        onClose={() => {
+          peerProfileReqIdRef.current += 1;
+          setPeerProfileOpen(false);
+          setPeerProfileLoading(false);
+          setPeerProfileError(null);
+        }}
+        onEditOwnProfile={() => {
+          setSettingsEditProfile(true);
+          setSettingsOpen(true);
+        }}
+        onManageInAccount={() => {
+          setActiveTab('account');
+        }}
+      />
+
       <AdminShiftModal
         open={adminShiftModalOpen}
         lang={lang}
@@ -2546,6 +2627,10 @@ export default function App() {
           onQuickJump={(section) => {
             setNotifMenuOpen(false);
             handleOpenAccountSection(section);
+          }}
+          onOpenPeerProfile={(target) => {
+            setNotifMenuOpen(false);
+            void handleOpenPeerProfile(target);
           }}
         />
       )}

@@ -28,6 +28,7 @@ import {
   CertificateVerificationRecord,
   LeaderContact,
   ParticipationMode,
+  PeerProfileTarget,
   RegistrationDeskType,
   ShiftNotification,
   ShiftParticipant,
@@ -174,6 +175,7 @@ interface AccountTabProps {
   onNavigateSchedule: () => void;
   onOpenShiftInSchedule?: (shift: ShiftSlot) => void;
   onOpenSettings?: (editProfile?: boolean) => void;
+  onOpenPeerProfile?: (target: PeerProfileTarget) => void;
   focusTarget?: AccountFocusTarget | null;
   onDirtyChange?: (sourceKey: string, isDirty: boolean) => void;
   onPushUndo?: (label: string, undo: () => Promise<void>) => void;
@@ -207,6 +209,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   onNavigateSchedule,
   onOpenShiftInSchedule,
   onOpenSettings,
+  onOpenPeerProfile,
   focusTarget,
   onDirtyChange,
   onPushUndo,
@@ -4870,10 +4873,35 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       return (
                         <tr key={u.id}>
                           <td className="px-3 py-2 font-semibold text-[#111111]">
-                            <div>
-                              {getDisplayName(u)}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {onOpenPeerProfile ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenPeerProfile({
+                                      userId: u.id,
+                                      fullName: u.fullName,
+                                      nickname: u.nickname,
+                                      phone: u.phone,
+                                      role: u.preferredRole,
+                                      languages: u.languages,
+                                      participationMode: u.participationMode,
+                                    })
+                                  }
+                                  title={
+                                    isLo
+                                      ? 'ກົດເພື່ອເບິ່ງໂປຣໄຟລ໌'
+                                      : 'Click to view profile'
+                                  }
+                                  className="text-left font-semibold text-[#111111] hover:text-[#FB5A0A] hover:underline focus-visible:outline-none focus-visible:underline cursor-pointer"
+                                >
+                                  {getDisplayName(u)}
+                                </button>
+                              ) : (
+                                <span>{getDisplayName(u)}</span>
+                              )}
                               {u.id === currentUser.id && (
-                                <span className="ml-1.5 inline-flex items-center rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#FB5A0A]">
+                                <span className="inline-flex items-center rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#FB5A0A]">
                                   {isLo ? 'ຂ້ອຍ' : 'You'}
                                 </span>
                               )}

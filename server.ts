@@ -30,6 +30,8 @@ import type {
   DuplicateMatchReason,
   LeaderContact,
   ParticipationMode,
+  PeerProfileTarget,
+  PublicPeerProfile,
   RegistrationDeskType,
   ShiftCategory,
   ShiftNotification,
@@ -44,13 +46,16 @@ import type {
   VolunteerUser,
 } from './src/types/volunteer.ts';
 import {
+  computeVolunteerAttendanceSummary,
   getParticipantApprovalStatus,
   getShiftCapacityState,
   getShiftYear,
   isExemptFromShiftLimit,
   isLeadOrAdminRole,
+  isMaskedContactValue,
   isShiftWithin72Hours,
   isShiftWithinOneWeek,
+  isViewerInSameShift,
   maskEmailAddress,
   maskPhoneNumber,
   MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
@@ -2546,6 +2551,267 @@ async function createServer() {
       return;
     }
     res.json({ user: sanitizeUser(req.authUser, req.authSession) });
+  });
+
+  // Read-only Public / Peer Profile lookup (authenticated users only; enforces strict phone & email masking)
+  app.post('/api/users/peer-profile', requireAuth, (req: AuthedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const viewer = req.authUser!;
+    const body = (req.body || {}) as PeerProfileTarget & {
+      maskLeaderContacts?: boolean;
+      previewRole?: VolunteerRole;
+    };
+
+    // Only allow Admin to preview downward (Volunteer / Volunteer Lead); never allow privilege escalation
+    const effectiveViewerRole: VolunteerRole =
+      viewer.preferredRole === 'Admin' &&
+      (body.previewRole === 'Volunteer' || body.previewRole === 'Volunteer Lead')
+        ? body.previewRole
+        : viewer.preferredRole;
+
+    const reqUserId = typeof body.userId === 'string' ? body.userId.trim() : '';
+    const reqFullName =
+      typeof body.fullName === 'string' ? body.fullName.trim() : '';
+    const reqNickname =
+      typeof body.nickname === 'string' ? body.nickname.trim() : '';
+    const reqPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const reqPhoneUnmasked =
+      reqPhone && !isMaskedContactValue(reqPhone)
+        ? phoneLookupKey(reqPhone)
+        : '';
+    const reqPhoneTail = reqPhone.replace(/\D/g, '').slice(-4);
+    const reqShiftId = typeof body.shiftId === 'string' ? body.shiftId.trim() : '';
+    const maskLeaderContacts = Boolean(body.maskLeaderContacts);
+
+    const reqNameLower = reqFullName.toLowerCase();
+    const reqNickLower = reqNickname.toLowerCase();
+    const reqNormLead = normalizeLeaderName(reqFullName).toLowerCase();
+
+    // 1. Resolve matching registered user account (if any)
+    let matchedUser: StoredUser | undefined;
+    if (reqUserId) {
+      matchedUser = usersById.get(reqUserId);
+    }
+    if (!matchedUser && reqPhoneUnmasked.length >= 7) {
+      matchedUser = usersByPhone.get(reqPhoneUnmasked);
+    }
+    if (!matchedUser && (reqNameLower || reqNickLower)) {
+      const allUsers = Array.from(usersById.values());
+      matchedUser =
+        allUsers.find((u) => {
+          const uName = u.fullName.trim().toLowerCase();
+          const uNick = (u.nickname || '').trim().toLowerCase();
+          const uLeadNorm = normalizeLeaderName(u.fullName).toLowerCase();
+          const nameMatches =
+            (reqNameLower && (uName === reqNameLower || uNick === reqNameLower)) ||
+            (reqNickLower && (uNick === reqNickLower || uName === reqNickLower)) ||
+            (reqNormLead && uLeadNorm === reqNormLead);
+          if (!nameMatches) return false;
+          if (reqPhoneTail.length === 4) {
+            const uTail = (u.phone || '').replace(/\D/g, '').slice(-4);
+            if (uTail.length === 4 && uTail !== reqPhoneTail) return false;
+          }
+          return true;
+        }) ||
+        allUsers.find((u) => {
+          const uName = u.fullName.trim().toLowerCase();
+          const uNick = (u.nickname || '').trim().toLowerCase();
+          return (
+            (reqNameLower && (uName === reqNameLower || uNick === reqNameLower)) ||
+            (reqNickLower && (uNick === reqNickLower || uName === reqNickLower))
+          );
+        });
+    }
+
+    // 2. Fallback to directory leader or schedule participant metadata
+    const matchedLeader = directoryStore.leaders.find((l) => {
+      const lPhoneKey = phoneLookupKey(l.phone || '');
+      const lName = l.name.trim().toLowerCase();
+      const lNick = (l.nickname || '').trim().toLowerCase();
+      const lNorm = normalizeLeaderName(l.name).toLowerCase();
+      if (reqPhoneUnmasked.length >= 7 && lPhoneKey === reqPhoneUnmasked) {
+        return true;
+      }
+      if (reqNameLower && (lName === reqNameLower || lNick === reqNameLower || lNorm === reqNormLead)) {
+        return true;
+      }
+      return false;
+    });
+
+    let matchedParticipant: ShiftParticipant | undefined;
+    let matchedParticipantShift: ShiftSlot | undefined;
+    for (const s of scheduleStore) {
+      for (const p of s.participants) {
+        const pPhoneKey = !isMaskedContactValue(p.phone)
+          ? phoneLookupKey(p.phone || '')
+          : '';
+        const pName = p.name.trim().toLowerCase();
+        const pNick = (p.nickname || '').trim().toLowerCase();
+        const hit =
+          (reqUserId && p.volunteerId === reqUserId) ||
+          (reqPhoneUnmasked.length >= 7 && pPhoneKey === reqPhoneUnmasked) ||
+          (reqNameLower &&
+            (pName === reqNameLower || pNick === reqNameLower) &&
+            (reqPhoneTail.length < 4 ||
+              !p.phone ||
+              p.phone.replace(/\D/g, '').slice(-4) === reqPhoneTail));
+        if (hit) {
+          matchedParticipant = p;
+          matchedParticipantShift = s;
+          break;
+        }
+      }
+      if (matchedParticipant) break;
+    }
+
+    const resolvedFullName =
+      matchedUser?.fullName ||
+      matchedLeader?.name ||
+      matchedParticipant?.name ||
+      reqFullName ||
+      reqNickname;
+
+    if (!resolvedFullName) {
+      res.status(404).json({ error: 'Profile not found.' });
+      return;
+    }
+
+    const resolvedUserId = matchedUser?.id || matchedParticipant?.volunteerId || reqUserId || undefined;
+    const resolvedNickname =
+      matchedUser?.nickname ||
+      matchedLeader?.nickname ||
+      matchedParticipant?.nickname ||
+      reqNickname ||
+      undefined;
+    const resolvedRawPhone =
+      matchedUser?.phone ||
+      matchedLeader?.phone ||
+      (matchedParticipant?.phone && !isMaskedContactValue(matchedParticipant.phone)
+        ? matchedParticipant.phone
+        : '') ||
+      (reqPhone && !isMaskedContactValue(reqPhone) ? reqPhone : '');
+    const resolvedRawEmail =
+      matchedUser?.email ||
+      (matchedParticipant?.email && !isMaskedContactValue(matchedParticipant.email)
+        ? matchedParticipant.email
+        : '') ||
+      '';
+    const resolvedRole: VolunteerRole =
+      matchedUser?.preferredRole ||
+      (matchedLeader ? 'Volunteer Lead' : undefined) ||
+      matchedParticipant?.role ||
+      body.role ||
+      'Volunteer';
+    const resolvedMode: ParticipationMode =
+      matchedUser?.participationMode ||
+      matchedParticipant?.participationMode ||
+      (matchedParticipantShift?.category === 'online' ? 'online' : undefined) ||
+      body.participationMode ||
+      'onsite';
+    const resolvedLanguages: SpokenLanguages =
+      matchedUser?.languages ||
+      matchedLeader?.languages ||
+      matchedParticipant?.languages ||
+      body.languages ||
+      'LA';
+    const resolvedAvatarId = matchedUser?.avatarId || undefined;
+
+    // 3. Enforce existing Phone & Email Masking Rule strictly on server
+    const viewerPhoneKey = phoneLookupKey(viewer.phone || '');
+    const targetPhoneKey = phoneLookupKey(resolvedRawPhone);
+    const isSelf =
+      Boolean(resolvedUserId && resolvedUserId === viewer.id) ||
+      (viewerPhoneKey.length >= 7 &&
+        targetPhoneKey.length >= 7 &&
+        viewerPhoneKey === targetPhoneKey);
+
+    const targetIsOnShift = (shift: ShiftSlot): boolean => {
+      const tNameLower = resolvedFullName.trim().toLowerCase();
+      const tNickLower = (resolvedNickname || '').trim().toLowerCase();
+      if (
+        (shift.leaders || []).some((l) => {
+          const cleanL = normalizeLeaderName(l).toLowerCase();
+          return (
+            (tNameLower && cleanL === tNameLower) ||
+            (tNickLower && cleanL === tNickLower)
+          );
+        })
+      ) {
+        return true;
+      }
+      return shift.participants.some((p) => {
+        if (resolvedUserId && p.volunteerId === resolvedUserId) return true;
+        const pPhoneKey = !isMaskedContactValue(p.phone)
+          ? phoneLookupKey(p.phone || '')
+          : '';
+        if (targetPhoneKey.length >= 7 && pPhoneKey === targetPhoneKey) {
+          return true;
+        }
+        return p.name.trim().toLowerCase() === tNameLower;
+      });
+    };
+
+    const isSameShiftLeader = (() => {
+      if (effectiveViewerRole !== 'Volunteer Lead' || maskLeaderContacts) {
+        return false;
+      }
+      if (reqShiftId) {
+        const shift = scheduleStore.find((s) => s.id === reqShiftId);
+        if (shift && isViewerInSameShift(shift, viewer) && targetIsOnShift(shift)) {
+          return true;
+        }
+      }
+      return scheduleStore.some(
+        (s) => isViewerInSameShift(s, viewer) && targetIsOnShift(s),
+      );
+    })();
+
+    const revealFull =
+      isSelf || effectiveViewerRole === 'Admin' || isSameShiftLeader;
+
+    const fallbackPhoneSource =
+      resolvedRawPhone || matchedParticipant?.phone || reqPhone || '';
+    const phoneDisplay = fallbackPhoneSource
+      ? revealFull
+        ? fallbackPhoneSource
+        : isMaskedContactValue(fallbackPhoneSource)
+          ? fallbackPhoneSource
+          : maskPhoneNumber(fallbackPhoneSource, false)
+      : '';
+    const emailDisplay = resolvedRawEmail
+      ? revealFull
+        ? resolvedRawEmail
+        : maskEmailAddress(resolvedRawEmail)
+      : undefined;
+
+    const attendance = computeVolunteerAttendanceSummary(
+      {
+        userId: resolvedUserId,
+        fullName: resolvedFullName,
+        nickname: resolvedNickname,
+        phone: resolvedRawPhone || fallbackPhoneSource,
+        email: resolvedRawEmail,
+      },
+      scheduleStore,
+      notificationsStore,
+    );
+
+    const profile: PublicPeerProfile = {
+      userId: resolvedUserId,
+      fullName: resolvedFullName,
+      nickname: resolvedNickname,
+      avatarId: resolvedAvatarId,
+      preferredRole: resolvedRole,
+      participationMode: resolvedMode,
+      languages: resolvedLanguages,
+      phoneDisplay,
+      emailDisplay,
+      contactUnmasked: revealFull,
+      isSelf,
+      attendance,
+    };
+
+    res.json({ profile });
   });
 
   // Update profile

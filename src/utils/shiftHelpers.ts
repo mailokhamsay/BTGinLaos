@@ -14,6 +14,7 @@ import type {
   SpokenLanguages,
   TimePeriod,
   UILanguage,
+  VolunteerAttendanceSummary,
   VolunteerCertificateSummary,
   VolunteerRole,
   VolunteerUser,
@@ -2165,6 +2166,149 @@ export function exportVolunteerScheduleCsv(
   link.click();
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function computeVolunteerAttendanceSummary(
+  target: {
+    userId?: string;
+    accountKey?: string;
+    fullName?: string;
+    nickname?: string;
+    phone?: string;
+    email?: string;
+  },
+  shifts: ShiftSlot[],
+  notifications: ShiftNotification[] = [],
+): VolunteerAttendanceSummary {
+  const targetId = (target.userId || '').trim();
+  const targetAccountKey = (target.accountKey || '').trim();
+  const targetPhoneRaw = (target.phone || '').trim();
+  const targetPhoneUnmasked =
+    targetPhoneRaw && !isMaskedContactValue(targetPhoneRaw)
+      ? normalizePhoneKey(targetPhoneRaw)
+      : '';
+  const targetPhoneTail = targetPhoneRaw.replace(/\D/g, '').slice(-4);
+  const targetEmailUnmasked =
+    target.email && !isMaskedContactValue(target.email)
+      ? target.email.trim().toLowerCase()
+      : '';
+  const targetNameKeys = new Set<string>();
+  const addNameKey = (raw?: string) => {
+    const clean = normalizeCertificateNameKey(raw || '');
+    if (clean) targetNameKeys.add(clean);
+  };
+  addNameKey(target.fullName);
+  addNameKey(target.nickname);
+
+  const matchesParticipant = (p: ShiftParticipant): boolean => {
+    if (targetId && p.volunteerId && p.volunteerId === targetId) return true;
+    if (targetAccountKey && p.accountKey && p.accountKey === targetAccountKey) {
+      return true;
+    }
+    const pPhoneRaw = (p.phone || '').trim();
+    const pPhoneUnmasked =
+      pPhoneRaw && !isMaskedContactValue(pPhoneRaw)
+        ? normalizePhoneKey(pPhoneRaw)
+        : '';
+    if (
+      targetPhoneUnmasked.length >= 7 &&
+      pPhoneUnmasked.length >= 7 &&
+      pPhoneUnmasked === targetPhoneUnmasked
+    ) {
+      return true;
+    }
+    const pEmail = (p.email || '').trim().toLowerCase();
+    if (
+      targetEmailUnmasked &&
+      pEmail &&
+      !isMaskedContactValue(pEmail) &&
+      pEmail === targetEmailUnmasked
+    ) {
+      return true;
+    }
+    const pNameKey = normalizeCertificateNameKey(p.name || '');
+    const pNickKey = normalizeCertificateNameKey(p.nickname || '');
+    if (
+      (pNameKey && targetNameKeys.has(pNameKey)) ||
+      (pNickKey && targetNameKeys.has(pNickKey))
+    ) {
+      const pTail = pPhoneRaw.replace(/\D/g, '').slice(-4);
+      if (
+        !targetPhoneTail ||
+        targetPhoneTail.length < 4 ||
+        !pTail ||
+        pTail.length < 4 ||
+        pTail === targetPhoneTail
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  let totalJoined = 0;
+  let completed = 0;
+  let noShow = 0;
+  let pendingCancel = 0;
+  const activeShiftIds = new Set<string>();
+
+  for (const shift of shifts) {
+    for (const p of shift.participants) {
+      if (getParticipantApprovalStatus(p) !== 'approved') continue;
+      if (!matchesParticipant(p)) continue;
+      totalJoined += 1;
+      activeShiftIds.add(shift.id);
+
+      const isNoShow =
+        p.status === 'Not show up' || shift.status === 'Not show up';
+      const isPendingCancel = p.cancelRequest?.status === 'pending_approval';
+      const isCompleted =
+        !isNoShow &&
+        (p.status === 'Complete' ||
+          (shift.status === 'Complete' && p.status !== 'Not show up'));
+
+      if (isNoShow) {
+        noShow += 1;
+      } else if (isPendingCancel) {
+        pendingCancel += 1;
+      }
+      if (isCompleted) {
+        completed += 1;
+      }
+    }
+  }
+
+  const canceledShiftIds = new Set<string>();
+  for (const n of notifications) {
+    if (n.action !== 'canceled' && n.action !== 'cancel_approved') continue;
+    const nPhoneRaw = (n.volunteerPhone || '').trim();
+    const nPhoneUnmasked =
+      nPhoneRaw && !isMaskedContactValue(nPhoneRaw)
+        ? normalizePhoneKey(nPhoneRaw)
+        : '';
+    const nNameKey = normalizeCertificateNameKey(n.volunteerName || '');
+    const matchesNotif =
+      (targetPhoneUnmasked.length >= 7 &&
+        nPhoneUnmasked.length >= 7 &&
+        nPhoneUnmasked === targetPhoneUnmasked) ||
+      (nNameKey && targetNameKeys.has(nNameKey));
+    if (!matchesNotif) continue;
+    if (n.shiftId && !activeShiftIds.has(n.shiftId)) {
+      canceledShiftIds.add(n.shiftId);
+    }
+  }
+
+  const totalShifts = totalJoined + canceledShiftIds.size;
+  const cancelOrNoShow = canceledShiftIds.size + noShow + pendingCancel;
+  const completionRate =
+    totalShifts > 0 ? Math.round((completed / totalShifts) * 100) : 0;
+
+  return {
+    totalShifts,
+    completed,
+    cancelOrNoShow,
+    completionRate,
+  };
 }
 
 export { WHATSAPP_GROUP_INVITE_URL };

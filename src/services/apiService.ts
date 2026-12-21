@@ -5,6 +5,8 @@ import {
   DuplicateCheckResult,
   LeaderContact,
   ParticipationMode,
+  PeerProfileTarget,
+  PublicPeerProfile,
   RegistrationDeskType,
   ShiftCategory,
   ShiftNotification,
@@ -2690,6 +2692,74 @@ export const apiService = {
     );
     if (res.kind === 'ok') return res.data.profile ?? null;
     return staticBackend.adminLookupVolunteerProfile(params, memorySessionToken);
+  },
+
+  async getPeerProfile(
+    target: PeerProfileTarget,
+    context: {
+      viewer: VolunteerUser;
+      effectiveViewerRole?: VolunteerRole;
+      maskLeaderContacts?: boolean;
+      shifts: ShiftSlot[];
+      notifications: ShiftNotification[];
+      directoryLeaders?: LeaderContact[];
+    },
+  ): Promise<PublicPeerProfile | null> {
+    const previewRole =
+      context.viewer.preferredRole === 'Admin' &&
+      context.effectiveViewerRole &&
+      context.effectiveViewerRole !== 'Admin'
+        ? context.effectiveViewerRole
+        : undefined;
+
+    const res = await tryBackendJson<{ profile: PublicPeerProfile }>(
+      '/api/users/peer-profile',
+      {
+        method: 'POST',
+        headers: {
+          ...authHeaders(),
+          'Content-Type': 'application/json',
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          userId: target.userId,
+          accountKey: target.accountKey,
+          fullName: target.fullName,
+          nickname: target.nickname,
+          phone: target.phone,
+          role: target.role,
+          languages: target.languages,
+          participationMode: target.participationMode,
+          shiftId: target.shiftId,
+          maskLeaderContacts: Boolean(context.maskLeaderContacts),
+          previewRole,
+        }),
+      },
+      'Failed to load user profile',
+    );
+    if (res.kind === 'ok') {
+      return res.data.profile ?? null;
+    }
+
+    // Static / GitHub Pages mode: ONLY Admins pull cloud volunteer accounts;
+    // regular volunteers NEVER fetch raw peer PII documents from Firestore.
+    const effectiveRole = previewRole || context.viewer.preferredRole;
+    const authorizedUsersPool: VolunteerUser[] = [context.viewer];
+    if (effectiveRole === 'Admin' && isFirebaseReady()) {
+      const cloudAccounts = await listCloudVolunteerAccounts().catch(() => []);
+      authorizedUsersPool.push(...cloudAccounts);
+    }
+
+    return staticBackend.getPeerProfile(target, {
+      tokenOverride: memorySessionToken,
+      viewerOverride: context.viewer,
+      previewRole,
+      maskLeaderContacts: context.maskLeaderContacts,
+      shiftsOverride: context.shifts,
+      notificationsOverride: context.notifications,
+      directoryLeadersOverride: context.directoryLeaders,
+      authorizedUsersPool,
+    });
   },
 
   async adminRevokeOrDeleteCertificate(

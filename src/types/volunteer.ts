@@ -316,3 +316,40 @@ export interface AccountFocusTarget {
   openCertificateModal?: boolean;
   ts: number;
 }
+
+export interface PeerProfileTarget {
+  userId?: string;
+  accountKey?: string;
+  fullName?: string;
+  nickname?: string;
+  phone?: string;
+  email?: string;
+  role?: VolunteerRole;
+  languages?: SpokenLanguages;
+  participationMode?: ParticipationMode;
+  avatarId?: string;
+  shiftId?: string;
+}
+
+export interface VolunteerAttendanceSummary {
+  totalShifts: number;
+  completed: number;
+  cancelOrNoShow: number;
+  completionRate: number;
+}
+
+export interface PublicPeerProfile {
+  userId?: string;
+  fullName: string;
+  nickname?: string;
+  avatarId?: string;
+  preferredRole: VolunteerRole;
+  participationMode: ParticipationMode;
+  languages: SpokenLanguages;
+  phoneDisplay: string;
+  emailDisplay?: string;
+  contactUnmasked: boolean;
+  isSelf: boolean;
+  attendance: VolunteerAttendanceSummary;
+}
+

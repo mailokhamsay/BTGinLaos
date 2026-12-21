@@ -12,12 +12,14 @@ import {
   Clock,
   ShieldCheck,
   Sparkles,
+  User as UserIcon,
   UserCheck,
   X,
 } from 'lucide-react';
 import {
   AccountFocusSection,
   LeaderContact,
+  PeerProfileTarget,
   ShiftNotification,
   UILanguage,
   VolunteerRole,
@@ -53,6 +55,7 @@ interface NotificationCenterDrawerProps {
   onMarkAllRead: () => void;
   onNotificationClick: (notification: ShiftNotification) => void;
   onQuickJump: (section: AccountFocusSection) => void;
+  onOpenPeerProfile?: (target: PeerProfileTarget) => void;
 }
 
 function getLaosDateStr(date: Date): string {
@@ -587,6 +590,7 @@ export const NotificationCenterDrawer: React.FC<
   onMarkAllRead,
   onNotificationClick,
   onQuickJump,
+  onOpenPeerProfile,
 }) => {
   const isLo = lang === 'lo';
   const [activeFilter, setActiveFilter] =
@@ -995,12 +999,23 @@ export const NotificationCenterDrawer: React.FC<
                                 .join(', ')
                             : '';
 
+                        const hasClickableUser = Boolean(
+                          onOpenPeerProfile && n.volunteerName?.trim(),
+                        );
+
                         return (
-                          <button
+                          <div
                             key={n.id}
-                            type="button"
+                            role="button"
+                            tabIndex={0}
                             onClick={() => onNotificationClick(n)}
-                            className={`group w-full text-left px-5 py-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FB5A0A] ${
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                onNotificationClick(n);
+                              }
+                            }}
+                            className={`group w-full text-left px-5 py-4 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FB5A0A] ${
                               isUnread
                                 ? 'bg-orange-50/40 hover:bg-orange-50/75'
                                 : 'bg-white hover:bg-[#FCFCFA]'
@@ -1060,18 +1075,48 @@ export const NotificationCenterDrawer: React.FC<
                                 </p>
 
                                 {/* Context + Subtle Action Hint */}
-                                <div className="flex items-center justify-between gap-3 pt-1">
-                                  <span className="truncate text-[11px] text-neutral-500 font-mono-tabular">
-                                    {hasShiftDate
-                                      ? `${formatDateWithYear(n.shiftDate, lang)}${
-                                          n.shiftTimeRange
-                                            ? ` · ${n.shiftTimeRange}`
-                                            : ''
-                                        }`
-                                      : leadersText
-                                        ? `${isLo ? 'ຜູ້ນຳ:' : 'Lead:'} ${leadersText}`
-                                        : n.volunteerName}
-                                  </span>
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                    {hasClickableUser && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onOpenPeerProfile?.({
+                                            fullName: n.volunteerName,
+                                            phone: n.volunteerPhone,
+                                            role: n.volunteerRole,
+                                            participationMode: n.participationMode,
+                                            shiftId: n.shiftId || undefined,
+                                          });
+                                        }}
+                                        title={
+                                          isLo
+                                            ? 'ກົດເພື່ອເບິ່ງໂປຣໄຟລ໌'
+                                            : 'View user profile'
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#111111] hover:border-[#FB5A0A]/60 hover:text-[#FB5A0A] transition-colors max-w-[170px] truncate cursor-pointer"
+                                      >
+                                        <UserIcon className="h-3 w-3 shrink-0 text-[#FB5A0A]" />
+                                        <span className="truncate">
+                                          {n.volunteerName}
+                                        </span>
+                                      </button>
+                                    )}
+                                    <span className="truncate text-[11px] text-neutral-500 font-mono-tabular">
+                                      {hasShiftDate
+                                        ? `${formatDateWithYear(n.shiftDate, lang)}${
+                                            n.shiftTimeRange
+                                              ? ` · ${n.shiftTimeRange}`
+                                              : ''
+                                          }`
+                                        : leadersText
+                                          ? `${isLo ? 'ຜູ້ນຳ:' : 'Lead:'} ${leadersText}`
+                                          : !hasClickableUser
+                                            ? n.volunteerName
+                                            : ''}
+                                    </span>
+                                  </div>
                                   <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#FB5A0A] whitespace-nowrap shrink-0 group-hover:translate-x-0.5 transition-transform">
                                     {structured.actionHint}
                                     <ArrowRight className="h-3 w-3" />
@@ -1079,7 +1124,7 @@ export const NotificationCenterDrawer: React.FC<
                                 </div>
                               </div>
                             </div>
-                          </button>
+                          </div>
                         );
                       },
                     )}

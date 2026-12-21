@@ -23,6 +23,7 @@ import {
 import {
   LeaderContact,
   ParticipationMode,
+  PeerProfileTarget,
   ShiftCategory,
   ShiftParticipant,
   ShiftSlot,
@@ -121,6 +122,10 @@ interface ScheduleTabProps {
   onOpenCreateShift: () => void;
   onOpenEditShift: (shift: ShiftSlot) => void;
   onPromptLogin: () => void;
+  onOpenPeerProfile?: (
+    target: PeerProfileTarget,
+    options?: { maskLeaderContacts?: boolean },
+  ) => void;
 }
 
 export const ScheduleTab: React.FC<ScheduleTabProps> = ({
@@ -144,6 +149,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   onOpenCreateShift,
   onOpenEditShift,
   onPromptLogin,
+  onOpenPeerProfile,
 }) => {
   const copy = UI_COPY[lang];
   const isLead = isLeadOrAdminRole(currentUser?.preferredRole);
@@ -1969,9 +1975,33 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
               >
                 <div>
-                  <span className="font-bold text-[#111111]">
-                    {getDisplayName(participant)}
-                  </span>{' '}
+                  {currentUser && onOpenPeerProfile ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenPeerProfile(
+                          {
+                            userId: participant.volunteerId,
+                            fullName: participant.name,
+                            nickname: participant.nickname,
+                            phone: participant.phone,
+                            role: participant.role,
+                            languages: participant.languages,
+                            participationMode: participant.participationMode,
+                            shiftId: shift.id,
+                          },
+                          { maskLeaderContacts },
+                        )
+                      }
+                      className="font-bold text-[#111111] hover:text-[#FB5A0A] hover:underline focus-visible:outline-none focus-visible:underline text-left"
+                    >
+                      {getDisplayName(participant)}
+                    </button>
+                  ) : (
+                    <span className="font-bold text-[#111111]">
+                      {getDisplayName(participant)}
+                    </span>
+                  )}{' '}
                   <span className="text-neutral-700">
                     ({getRoleLabel(participant.role, lang)} ·{' '}
                     {getSpokenLangLabel(participant.languages, lang)} ·{' '}
@@ -2203,9 +2233,38 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                             const canVerifyThisShift = canManageShiftAttendance(shift);
                             return (
                               <div key={p.id} className="text-xs leading-snug">
-                                <span className="font-semibold text-[#111111]">
-                                  {getDisplayName(p)}
-                                </span>{' '}
+                                {currentUser && onOpenPeerProfile ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenPeerProfile(
+                                        {
+                                          userId: p.volunteerId,
+                                          fullName: p.name,
+                                          nickname: p.nickname,
+                                          phone: p.phone,
+                                          role: p.role,
+                                          languages: p.languages,
+                                          participationMode: p.participationMode,
+                                          shiftId: shift.id,
+                                        },
+                                        { maskLeaderContacts },
+                                      )
+                                    }
+                                    title={
+                                      lang === 'lo'
+                                        ? 'ກົດເພື່ອເບິ່ງໂປຣໄຟລ໌'
+                                        : 'Click to view profile'
+                                    }
+                                    className="font-semibold text-[#111111] hover:text-[#FB5A0A] hover:underline focus-visible:outline-none focus-visible:underline text-left cursor-pointer"
+                                  >
+                                    {getDisplayName(p)}
+                                  </button>
+                                ) : (
+                                  <span className="font-semibold text-[#111111]">
+                                    {getDisplayName(p)}
+                                  </span>
+                                )}{' '}
                                 <span className="text-neutral-600">
                                   ({getRoleLabel(p.role, lang)} ·{' '}
                                   <span
@@ -2522,7 +2581,47 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                             {lang === 'lo' ? 'ຜູ້ນຳ:' : 'Leads:'}{' '}
                           </span>
                           <span className="font-semibold text-[#111111]">
-                            {leadsDisplay}
+                            {currentUser && onOpenPeerProfile && shift.leaders.length > 0 ? (
+                              shift.leaders.map((rawLeader, idx) => {
+                                const resolvedLabel = resolveLeaderDisplayName(
+                                  rawLeader,
+                                  directoryLeaders,
+                                );
+                                const matchedDirLead = directoryLeaders.find(
+                                  (dl) =>
+                                    dl.name.trim().toLowerCase() ===
+                                      rawLeader.trim().toLowerCase() ||
+                                    dl.name.trim().toLowerCase() ===
+                                      resolvedLabel.trim().toLowerCase(),
+                                );
+                                return (
+                                  <React.Fragment key={`${shift.id}-lead-${idx}-${rawLeader}`}>
+                                    {idx > 0 && ', '}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onOpenPeerProfile(
+                                          {
+                                            fullName: matchedDirLead?.name || rawLeader,
+                                            nickname: matchedDirLead?.nickname,
+                                            phone: matchedDirLead?.phone,
+                                            role: 'Volunteer Lead',
+                                            languages: matchedDirLead?.languages,
+                                            shiftId: shift.id,
+                                          },
+                                          { maskLeaderContacts },
+                                        )
+                                      }
+                                      className="font-semibold text-[#111111] hover:text-[#FB5A0A] hover:underline focus-visible:outline-none focus-visible:underline cursor-pointer"
+                                    >
+                                      {resolvedLabel}
+                                    </button>
+                                  </React.Fragment>
+                                );
+                              })
+                            ) : (
+                              leadsDisplay
+                            )}
                           </span>
                         </span>
                         {localizedRoleLabel && (
@@ -2591,9 +2690,38 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                               <div className="flex items-start justify-between gap-2">
                                 <div className="min-w-0">
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="font-semibold text-[#111111]">
-                                      {getDisplayName(p)}
-                                    </span>
+                                    {currentUser && onOpenPeerProfile ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onOpenPeerProfile(
+                                            {
+                                              userId: p.volunteerId,
+                                              fullName: p.name,
+                                              nickname: p.nickname,
+                                              phone: p.phone,
+                                              role: p.role,
+                                              languages: p.languages,
+                                              participationMode: p.participationMode,
+                                              shiftId: shift.id,
+                                            },
+                                            { maskLeaderContacts },
+                                          )
+                                        }
+                                        title={
+                                          lang === 'lo'
+                                            ? 'ກົດເພື່ອເບິ່ງໂປຣໄຟລ໌'
+                                            : 'Click to view profile'
+                                        }
+                                        className="font-semibold text-[#111111] hover:text-[#FB5A0A] hover:underline focus-visible:outline-none focus-visible:underline text-left cursor-pointer"
+                                      >
+                                        {getDisplayName(p)}
+                                      </button>
+                                    ) : (
+                                      <span className="font-semibold text-[#111111]">
+                                        {getDisplayName(p)}
+                                      </span>
+                                    )}
                                     {isPending && (
                                       <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950">
                                         {lang === 'lo'

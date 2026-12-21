@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
+  PeerProfileTarget,
   ShiftSlot,
   SpokenLanguages,
   UILanguage,
@@ -48,6 +49,7 @@ interface SupportTabProps {
   directory?: SupportDirectoryState;
   onSaveDirectory: (next: Partial<SupportDirectoryState>) => Promise<void>;
   onOpenShiftInSchedule?: (shift: ShiftSlot) => void;
+  onOpenPeerProfile?: (target: PeerProfileTarget) => void;
 }
 
 export const SupportTab: React.FC<SupportTabProps> = ({
@@ -57,6 +59,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({
   directory,
   onSaveDirectory,
   onOpenShiftInSchedule,
+  onOpenPeerProfile,
 }) => {
   const copy = UI_COPY[lang];
   const isAdminOrLead = isLeadOrAdminRole(currentUser?.preferredRole);
@@ -484,11 +487,36 @@ export const SupportTab: React.FC<SupportTabProps> = ({
                     className="flex items-center justify-between gap-3 rounded-xl bg-[#FCFCFA] border border-neutral-200 px-4 py-3"
                   >
                     <div className="min-w-0">
-                      <p className="text-sm font-bold text-[#111111] truncate">
-                        {lead.nickname?.trim()
-                          ? `${lead.name} (${lead.nickname.trim()})`
-                          : lead.name}
-                      </p>
+                      {currentUser && onOpenPeerProfile ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenPeerProfile({
+                              fullName: lead.name,
+                              nickname: lead.nickname,
+                              phone: lead.phone,
+                              role: 'Volunteer Lead',
+                              languages: lead.languages || 'LA+EN',
+                            })
+                          }
+                          title={
+                            lang === 'lo'
+                              ? 'ກົດເພື່ອເບິ່ງໂປຣໄຟລ໌'
+                              : 'Click to view profile'
+                          }
+                          className="block max-w-full text-left text-sm font-bold text-[#111111] hover:text-[#FB5A0A] hover:underline focus-visible:outline-none focus-visible:underline truncate cursor-pointer"
+                        >
+                          {lead.nickname?.trim()
+                            ? `${lead.name} (${lead.nickname.trim()})`
+                            : lead.name}
+                        </button>
+                      ) : (
+                        <p className="text-sm font-bold text-[#111111] truncate">
+                          {lead.nickname?.trim()
+                            ? `${lead.name} (${lead.nickname.trim()})`
+                            : lead.name}
+                        </p>
+                      )}
                       <p className="text-xs text-neutral-600">
                         {getSpokenLangLabel(lead.languages || 'LA+EN', lang)} ·{' '}
                         <span className="font-mono-tabular">{lead.phone}</span>
@@ -631,9 +659,36 @@ export const SupportTab: React.FC<SupportTabProps> = ({
                   )}
 
                   <div className="flex items-center justify-between gap-2 rounded-lg bg-[#FCFCFA] border border-neutral-200 px-3 py-2">
-                    <span className="text-xs font-semibold text-neutral-700 truncate">
-                      {resolveDirectoryLeaderName(activeLeadName)}
-                    </span>
+                    {currentUser && onOpenPeerProfile ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const matched = leaders.find(
+                            (l) =>
+                              l.name.trim().toLowerCase() ===
+                                activeLeadName.trim().toLowerCase() ||
+                              resolveDirectoryLeaderName(activeLeadName)
+                                .trim()
+                                .toLowerCase() === l.name.trim().toLowerCase(),
+                          );
+                          onOpenPeerProfile({
+                            fullName: matched?.name || activeLeadName,
+                            nickname: matched?.nickname,
+                            phone: matched?.phone || activeLeadPhone || undefined,
+                            role: 'Volunteer Lead',
+                            languages: matched?.languages || 'LA+EN',
+                            shiftId: dailyLeaderWindow.primaryShift?.id,
+                          });
+                        }}
+                        className="text-left text-xs font-semibold text-neutral-700 hover:text-[#FB5A0A] hover:underline focus-visible:outline-none focus-visible:underline truncate cursor-pointer"
+                      >
+                        {resolveDirectoryLeaderName(activeLeadName)}
+                      </button>
+                    ) : (
+                      <span className="text-xs font-semibold text-neutral-700 truncate">
+                        {resolveDirectoryLeaderName(activeLeadName)}
+                      </span>
+                    )}
                     <span className="font-mono-tabular text-sm font-bold text-[#111111] shrink-0">
                       {activeLeadPhone || '—'}
                     </span>
