@@ -5826,6 +5826,65 @@ export const staticBackend = {
     };
   },
 
+  cacheCommunityChatMessages(
+    messages: CommunityChatMessage[],
+    options?: { replaceLatest?: boolean },
+  ): void {
+    try {
+      const store = loadStore();
+      const sanitized: CommunityChatMessage[] = messages
+        .filter((m) => m && typeof m.id === 'string' && typeof m.text === 'string' && m.text.trim())
+        .map((m) => ({
+          id: m.id.slice(0, 128),
+          authorId: String(m.authorId || 'unknown').slice(0, 128),
+          ...(m.authorAccountKey ? { authorAccountKey: m.authorAccountKey } : {}),
+          authorNickname: String(m.authorNickname || 'Volunteer').slice(0, 80),
+          ...(m.authorAvatarId ? { authorAvatarId: m.authorAvatarId.slice(0, 40) } : {}),
+          authorRole: m.authorRole,
+          text: m.text.slice(0, COMMUNITY_CHAT_MAX_LENGTH),
+          createdAt: m.createdAt,
+        }));
+
+      if (options?.replaceLatest) {
+        // Keep older cached messages strictly older than the latest window, and replace the latest window so deletions sync too
+        const prev = Array.isArray(store.chatMessages) ? store.chatMessages : [];
+        const oldestIncomingTs =
+          sanitized.length > 0
+            ? sanitized.reduce(
+                (min, m) => (m.createdAt < min ? m.createdAt : min),
+                sanitized[0].createdAt,
+              )
+            : '';
+        const olderKept = oldestIncomingTs
+          ? prev.filter((m) => m.createdAt < oldestIncomingTs)
+          : [];
+        const byId = new Map<string, CommunityChatMessage>();
+        for (const m of olderKept) byId.set(m.id, m);
+        for (const m of sanitized) byId.set(m.id, m);
+        store.chatMessages = Array.from(byId.values())
+          .sort((a, b) => {
+            const tDiff = a.createdAt.localeCompare(b.createdAt);
+            return tDiff !== 0 ? tDiff : a.id.localeCompare(b.id);
+          })
+          .slice(-500);
+      } else {
+        const prev = Array.isArray(store.chatMessages) ? store.chatMessages : [];
+        const byId = new Map<string, CommunityChatMessage>();
+        for (const m of prev) byId.set(m.id, m);
+        for (const m of sanitized) byId.set(m.id, m);
+        store.chatMessages = Array.from(byId.values())
+          .sort((a, b) => {
+            const tDiff = a.createdAt.localeCompare(b.createdAt);
+            return tDiff !== 0 ? tDiff : a.id.localeCompare(b.id);
+          })
+          .slice(-500);
+      }
+      saveStore(store);
+    } catch {
+      // Ignore storage quota errors
+    }
+  },
+
   sendCommunityChatMessage(
     params: { text: string; viewerOverride?: VolunteerUser | null; messageOverride?: CommunityChatMessage },
     tokenOverride?: string | null,

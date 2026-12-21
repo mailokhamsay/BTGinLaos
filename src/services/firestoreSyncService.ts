@@ -12,13 +12,13 @@ import {
   serverTimestamp,
   setDoc,
   startAfter,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
   type DocumentData,
   type FieldValue,
   type QueryDocumentSnapshot,
-  type Timestamp,
 } from 'firebase/firestore';
 import {
   auth,
@@ -3174,6 +3174,59 @@ function docToCommunityChatMessage(
 
 export type CloudChatCursor = QueryDocumentSnapshot<DocumentData>;
 
+function buildCommunityChatQuery(
+  boundedLimit: number,
+  afterCursor?: CloudChatCursor | null,
+) {
+  const epoch = Timestamp.fromMillis(0);
+  if (afterCursor) {
+    return query(
+      collection(db!, 'communityChat'),
+      where('createdAt', '>', epoch),
+      orderBy('createdAt', 'desc'),
+      startAfter(afterCursor),
+      limit(boundedLimit),
+    );
+  }
+  return query(
+    collection(db!, 'communityChat'),
+    where('createdAt', '>', epoch),
+    orderBy('createdAt', 'desc'),
+    limit(boundedLimit),
+  );
+}
+
+export async function fetchLatestCloudCommunityChat(
+  pageSize = COMMUNITY_CHAT_PAGE_SIZE,
+): Promise<{
+  messages: CommunityChatMessage[];
+  oldestCursor: CloudChatCursor | null;
+  hasMore: boolean;
+}> {
+  if (!isFirebaseReady() || !db) {
+    throw new Error('Cloud chat is unavailable.');
+  }
+  const boundedLimit = Math.max(1, Math.min(50, Math.floor(pageSize)));
+  const chatPath = 'communityChat';
+  try {
+    const snapshot = await getDocs(buildCommunityChatQuery(boundedLimit));
+    const descList = snapshot.docs
+      .map(docToCommunityChatMessage)
+      .filter((m): m is CommunityChatMessage => Boolean(m));
+    const oldestCursor =
+      snapshot.docs.length > 0
+        ? snapshot.docs[snapshot.docs.length - 1]
+        : null;
+    return {
+      messages: descList.reverse(),
+      oldestCursor,
+      hasMore: snapshot.docs.length >= boundedLimit,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, chatPath);
+  }
+}
+
 export function subscribeCloudCommunityChat(
   callbacks: {
     onMessages: (payload: {
@@ -3188,11 +3241,7 @@ export function subscribeCloudCommunityChat(
   if (!isFirebaseReady() || !db) return () => {};
   const boundedLimit = Math.max(1, Math.min(50, Math.floor(pageSize)));
   const chatPath = 'communityChat';
-  const q = query(
-    collection(db, chatPath),
-    orderBy('createdAt', 'desc'),
-    limit(boundedLimit),
-  );
+  const q = buildCommunityChatQuery(boundedLimit);
 
   const unsubscribe = onSnapshot(
     q,
@@ -3236,13 +3285,9 @@ export async function fetchOlderCloudCommunityChat(
   const boundedLimit = Math.max(1, Math.min(50, Math.floor(pageSize)));
   const chatPath = 'communityChat';
   try {
-    const q = query(
-      collection(db, chatPath),
-      orderBy('createdAt', 'desc'),
-      startAfter(afterCursor),
-      limit(boundedLimit),
+    const snapshot = await getDocs(
+      buildCommunityChatQuery(boundedLimit, afterCursor),
     );
-    const snapshot = await getDocs(q);
     const descList = snapshot.docs
       .map(docToCommunityChatMessage)
       .filter((m): m is CommunityChatMessage => Boolean(m));

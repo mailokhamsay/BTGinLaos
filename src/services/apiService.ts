@@ -37,9 +37,11 @@ import {
   deleteCloudUsersCascade,
   enrichShiftsWithAuthorizedContacts,
   fetchCloudVolunteerAccountByPhone,
+  fetchLatestCloudCommunityChat,
   fetchLiveCloudSnapshot,
   findCloudActiveDuplicateAccounts,
   getCachedCloudShifts,
+  type CloudChatCursor,
   hasLiveCloudSchedule,
   joinCloudShiftParticipant,
   listCloudVolunteerAccounts,
@@ -3065,23 +3067,31 @@ export const apiService = {
     return { reply: String(res.data.reply || '') };
   },
 
+  getCachedCommunityChatMessages(options?: {
+    limit?: number;
+    before?: string;
+  }): { messages: CommunityChatMessage[]; hasMore: boolean } {
+    return staticBackend.getCommunityChatMessages(options);
+  },
+
   async getCommunityChatMessages(options?: {
     limit?: number;
     before?: string;
-  }): Promise<{ messages: CommunityChatMessage[]; hasMore: boolean }> {
-    const params = new URLSearchParams();
-    params.set(
-      'limit',
-      String(
-        Math.max(
-          1,
-          Math.min(
-            COMMUNITY_CHAT_PAGE_SIZE,
-            Math.floor(options?.limit || COMMUNITY_CHAT_PAGE_SIZE),
-          ),
-        ),
+  }): Promise<{
+    messages: CommunityChatMessage[];
+    hasMore: boolean;
+    oldestCursor?: CloudChatCursor | null;
+    source: 'live' | 'cloud' | 'cache';
+  }> {
+    const pageLimit = Math.max(
+      1,
+      Math.min(
+        COMMUNITY_CHAT_PAGE_SIZE,
+        Math.floor(options?.limit || COMMUNITY_CHAT_PAGE_SIZE),
       ),
     );
+    const params = new URLSearchParams();
+    params.set('limit', String(pageLimit));
     if (options?.before) {
       params.set('before', options.before);
     }
@@ -3097,12 +3107,36 @@ export const apiService = {
       'Failed to load community chat messages',
     );
     if (res.kind === 'ok') {
+      const messages = Array.isArray(res.data.messages) ? res.data.messages : [];
+      staticBackend.cacheCommunityChatMessages(messages, {
+        replaceLatest: !options?.before,
+      });
       return {
-        messages: Array.isArray(res.data.messages) ? res.data.messages : [],
+        messages,
         hasMore: Boolean(res.data.hasMore),
+        source: 'live',
       };
     }
-    return staticBackend.getCommunityChatMessages(options);
+
+    // Static host (e.g., GitHub Pages): use resilient one-time Firestore getDocs (HTTPS, no WebSocket required)
+    if (isFirebaseReady() && !options?.before) {
+      const cloud = await fetchLatestCloudCommunityChat(pageLimit);
+      staticBackend.cacheCommunityChatMessages(cloud.messages, {
+        replaceLatest: true,
+      });
+      return {
+        messages: cloud.messages,
+        hasMore: cloud.hasMore,
+        oldestCursor: cloud.oldestCursor,
+        source: 'cloud',
+      };
+    }
+
+    const cached = staticBackend.getCommunityChatMessages(options);
+    return {
+      ...cached,
+      source: 'cache',
+    };
   },
 
   async sendCommunityChatMessage(params: {

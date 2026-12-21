@@ -646,7 +646,7 @@ service cloud.firestore {
     // 10. PII-Free Community Chat Messages (avatar + nickname + role only; never phone or email)
     match /communityChat/{messageId} {
       allow get: if isValidId(messageId);
-      allow list: if resource.data.authorRole in ['Volunteer Lead', 'Volunteer', 'Registration/Translation', 'Donation', 'Fundraising', 'Admin'];
+      allow list: if resource.data.createdAt > timestamp.value(0);
       allow create: if isValidId(messageId) &&
         isValidCommunityChatMessage(incoming(), messageId) &&
         incoming().createdAt == request.time && (
