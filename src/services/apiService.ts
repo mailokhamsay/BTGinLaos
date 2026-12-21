@@ -1365,6 +1365,7 @@ export const apiService = {
     phone: string;
     resetCode: string;
     newPassword: string;
+    roleMode?: 'volunteer' | 'lead';
   }): Promise<{ ok: boolean; token: string; user: VolunteerUser }> {
     const res = await tryBackendJson<{
       ok: boolean;
@@ -1379,17 +1380,136 @@ export const apiService = {
       },
       'Failed to reset password',
     );
-    const data =
-      res.kind === 'ok'
-        ? res.data
-        : await staticBackend.resetPasswordWithCode(input);
+
+    let data: { ok: boolean; token: string; user: VolunteerUser };
+
+    if (res.kind === 'ok') {
+      data = res.data;
+      if (isFirebaseReady() && data.user) {
+        const portableHash = await hashPasswordPortable(input.newPassword);
+        await upsertCloudVolunteerAccount(data.user, portableHash).catch(
+          () => undefined,
+        );
+      }
+    } else if (isFirebaseReady()) {
+      const identifier = String(input.phone || '').trim();
+      const isEmailLookup = identifier.includes('@');
+      const phoneKey = isEmailLookup ? '' : normalizePhoneKey(identifier);
+
+      if (
+        (!isEmailLookup && phoneKey.length < 7) ||
+        typeof input.resetCode !== 'string' ||
+        input.resetCode.trim().length < 4 ||
+        typeof input.newPassword !== 'string' ||
+        input.newPassword.length < 4
+      ) {
+        throw new BackendApiError(
+          'Registered phone number, access/reset code, and a new password (min 4 characters) are required.',
+          { status: 400 },
+        );
+      }
+
+      // Resolve active account from shared Cloud Firestore so resets work across any browser/device
+      let cloudUser: VolunteerUser | null = null;
+      if (isEmailLookup) {
+        const dupRes = await findCloudActiveDuplicateAccounts({
+          email: identifier,
+        });
+        cloudUser = dupRes.accounts[0]?.user ?? null;
+      } else {
+        const phoneRes = await fetchCloudVolunteerAccountByPhone(identifier);
+        cloudUser = phoneRes.exists ? phoneRes.user : null;
+      }
+
+      if (cloudUser) {
+        const isPrivileged =
+          cloudUser.preferredRole === 'Admin' ||
+          cloudUser.preferredRole === 'Volunteer Lead';
+        const requestedMode: 'volunteer' | 'lead' =
+          input.roleMode === 'lead'
+            ? 'lead'
+            : input.roleMode === 'volunteer'
+              ? 'volunteer'
+              : isPrivileged
+                ? 'lead'
+                : 'volunteer';
+
+        if (requestedMode === 'lead') {
+          if (!isPrivileged) {
+            throw new BackendApiError(
+              'This account is a regular Volunteer. Please switch to the Volunteer tab and use the Team Password Reset Code.',
+              { status: 400 },
+            );
+          }
+          const validLocal = await staticBackend.verifyPrivilegedResetCode(
+            cloudUser,
+            input.resetCode,
+          );
+          const validCloudGrant =
+            !validLocal && cloudUser.preferredRole === 'Volunteer Lead'
+              ? await verifyCloudLeadGrant(
+                  cloudUser.fullName,
+                  cloudUser.phone,
+                  input.resetCode,
+                ).catch(() => false)
+              : false;
+          if (!validLocal && !validCloudGrant) {
+            throw new BackendApiError(
+              'Incorrect Coordinator / Admin Access Code. Please check your authorized code and try again.',
+              { status: 401 },
+            );
+          }
+        } else {
+          if (isPrivileged) {
+            throw new BackendApiError(
+              'Admin and Volunteer Leader accounts must use the Admin / Volunteer Leader tab with your Coordinator / Admin Access Code.',
+              { status: 403 },
+            );
+          }
+          const validTeamCode = await staticBackend.verifyTeamResetCode(
+            input.resetCode,
+          );
+          if (!validTeamCode) {
+            throw new BackendApiError(
+              'Incorrect Team Password Reset Code. Please check with Mailo or your Volunteer Leader and try again.',
+              { status: 401 },
+            );
+          }
+        }
+
+        const portableHash = await hashPasswordPortable(input.newPassword);
+        const updatedUser: VolunteerUser = {
+          ...cloudUser,
+          lastLoginAt: new Date().toISOString(),
+        };
+        const saved = await upsertCloudVolunteerAccount(
+          updatedUser,
+          portableHash,
+        );
+        if (!saved) {
+          throw new BackendApiError(
+            'Unable to save the new password right now. Please check your connection and try again.',
+            { isConnectionError: true },
+          );
+        }
+        const hydrated = staticBackend.hydrateCloudSession(
+          updatedUser,
+          portableHash,
+        );
+        data = { ok: true, token: hydrated.token, user: hydrated.user };
+      } else {
+        data = await staticBackend.resetPasswordWithCode(input);
+        const portableHash = await hashPasswordPortable(input.newPassword);
+        await upsertCloudVolunteerAccount(data.user, portableHash).catch(
+          () => undefined,
+        );
+      }
+    } else {
+      data = await staticBackend.resetPasswordWithCode(input);
+    }
+
     setMemorySessionToken(data.token);
     setActiveCloudActorPhone(data.user?.phone || null);
-    if (isFirebaseReady() && data.user) {
-      void hashPasswordPortable(input.newPassword)
-        .then((hash) => upsertCloudVolunteerAccount(data.user, hash))
-        .catch(() => undefined);
-    }
     return data;
   },
 

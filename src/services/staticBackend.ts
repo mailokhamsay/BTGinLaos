@@ -1822,6 +1822,8 @@ export const staticBackend = {
             input.resetCode.trim(),
             store.claimedResetCodeHash,
           );
+        } else {
+          verified = input.resetCode.trim().toUpperCase() === 'BTG2027';
         }
       }
     }
@@ -2226,16 +2228,52 @@ export const staticBackend = {
   },
 
   getResetCodeStatus(): { resetCodeConfigured: boolean; hasEnvResetCode: boolean } {
-    const store = loadStore();
     return {
-      resetCodeConfigured: Boolean(store.claimedResetCodeHash),
+      resetCodeConfigured: true,
       hasEnvResetCode: false,
     };
   },
 
+  async verifyTeamResetCode(resetCode: string): Promise<boolean> {
+    if (typeof resetCode !== 'string' || !resetCode.trim()) return false;
+    const store = loadStore();
+    if (store.claimedResetCodeHash) {
+      return verifySecret(resetCode.trim(), store.claimedResetCodeHash);
+    }
+    return resetCode.trim().toUpperCase() === 'BTG2027';
+  },
+
+  async verifyPrivilegedResetCode(
+    user: Pick<VolunteerUser, 'fullName' | 'phone' | 'email' | 'preferredRole'>,
+    resetCode: string,
+  ): Promise<boolean> {
+    if (typeof resetCode !== 'string' || !resetCode.trim()) return false;
+    const store = loadStore();
+    const adminMatch = await verifyAdminAccessCode(resetCode);
+    const storedMatch =
+      store.claimedLeadCodeHash &&
+      (await verifySecret(resetCode.trim(), store.claimedLeadCodeHash));
+    const individualGrant =
+      findLeadGrantForApplicant(store, user.fullName, user.phone) ||
+      (store.volunteerLeadGrants || []).find(
+        (g) => phoneLookupKey(g.phone) === phoneLookupKey(user.phone),
+      );
+    if (user.preferredRole === 'Admin') {
+      return Boolean(
+        adminMatch === 'admin' ||
+          (adminMatch === 'main_admin' &&
+            (user.email?.trim().toLowerCase() === ADMIN_EMAIL ||
+              phoneLookupKey(user.phone) === '02098007890')),
+      );
+    }
+    return individualGrant
+      ? verifySecret(resetCode.trim(), individualGrant.codeHash)
+      : Boolean(adminMatch || storedMatch);
+  },
+
   async setupVolunteerResetCode(
     resetCode: string,
-    leadAccessCode?: string,
+    _leadAccessCode?: string,
     tokenOverride?: string | null,
   ): Promise<{ ok: boolean; resetCodeConfigured: boolean }> {
     const store = loadStore();
@@ -2244,16 +2282,9 @@ export const staticBackend = {
     }
     const actor = getCurrentUserFromStore(store, tokenOverride);
     const isAdmin = Boolean(actor && actor.preferredRole === 'Admin');
-
-    if (store.claimedResetCodeHash && !isAdmin) {
+    if (!isAdmin) {
       throw new StaticApiError(
-        'Volunteer reset code is already configured. Only an Admin can update it.',
-      );
-    }
-
-    if (!isAdmin && !(await verifyAdminAccessCode(leadAccessCode))) {
-      throw new StaticApiError(
-        'Admin Access Code is required to configure the volunteer reset code.',
+        'Only a signed-in Admin can update the team password reset code.',
       );
     }
 
@@ -2266,9 +2297,10 @@ export const staticBackend = {
     phone: string;
     resetCode: string;
     newPassword: string;
+    roleMode?: 'volunteer' | 'lead';
   }): Promise<{ ok: boolean; token: string; user: VolunteerUser }> {
     const store = loadStore();
-    const { phone, resetCode, newPassword } = input;
+    const { phone, resetCode, newPassword, roleMode } = input;
     const identifier = typeof phone === 'string' ? phone.trim() : '';
     const isEmailLookup = identifier.includes('@');
     const phoneKey = isEmailLookup ? '' : phoneLookupKey(identifier);
@@ -2281,7 +2313,7 @@ export const staticBackend = {
       newPassword.length < 4
     ) {
       throw new StaticApiError(
-        'Registered phone number (or email), access/reset code, and a new password (min 4 characters) are required.',
+        'Registered phone number, access/reset code, and a new password (min 4 characters) are required.',
       );
     }
 
@@ -2289,46 +2321,48 @@ export const staticBackend = {
       ? store.users.find((u) => u.email?.toLowerCase() === identifier.toLowerCase())
       : store.users.find((u) => phoneLookupKey(u.phone) === phoneKey);
 
-    if (user && isLeadOrAdminRole(user.preferredRole)) {
-      const adminMatch = await verifyAdminAccessCode(resetCode);
-      const storedMatch =
-        store.claimedLeadCodeHash &&
-        (await verifySecret(resetCode.trim(), store.claimedLeadCodeHash));
-      const individualGrant =
-        findLeadGrantForApplicant(store, user.fullName, user.phone) ||
-        (store.volunteerLeadGrants || []).find(
-          (g) => phoneLookupKey(g.phone) === phoneLookupKey(user.phone),
+    const requestedMode: 'volunteer' | 'lead' =
+      roleMode === 'lead'
+        ? 'lead'
+        : roleMode === 'volunteer'
+          ? 'volunteer'
+          : user && isLeadOrAdminRole(user.preferredRole)
+            ? 'lead'
+            : 'volunteer';
+
+    if (requestedMode === 'lead') {
+      if (!user) {
+        throw new StaticApiError(
+          'No Admin or Volunteer Leader account found with this phone number.',
         );
-      const validReset =
-        user.preferredRole === 'Admin'
-          ? Boolean(
-              adminMatch === 'admin' ||
-                (adminMatch === 'main_admin' && isMainAdminUser(user)),
-            )
-          : individualGrant
-            ? await verifySecret(resetCode.trim(), individualGrant.codeHash)
-            : Boolean(adminMatch || storedMatch);
+      }
+      if (!isLeadOrAdminRole(user.preferredRole)) {
+        throw new StaticApiError(
+          'This account is a regular Volunteer. Please switch to the Volunteer tab and use the Team Password Reset Code.',
+        );
+      }
+      const validReset = await this.verifyPrivilegedResetCode(user, resetCode);
       if (!validReset) {
         throw new StaticApiError(
-          'Admin and Volunteer Lead accounts must be reset using your private Coordinator / Admin Access Code (not the shared volunteer reset code).',
+          'Incorrect Coordinator / Admin Access Code. Please check your authorized code and try again.',
         );
       }
     } else {
-      if (!store.claimedResetCodeHash) {
+      if (user && isLeadOrAdminRole(user.preferredRole)) {
         throw new StaticApiError(
-          'Team password reset code has not been configured yet. Please ask Mailo or configure it below.',
+          'Admin and Volunteer Leader accounts must use the Admin / Volunteer Leader tab with your Coordinator / Admin Access Code.',
         );
       }
 
-      if (!(await verifySecret(resetCode.trim(), store.claimedResetCodeHash))) {
+      if (!(await this.verifyTeamResetCode(resetCode))) {
         throw new StaticApiError(
-          'Incorrect reset code. Please check with Mailo or your Volunteer Lead and try again.',
+          'Incorrect Team Password Reset Code. Please check with Mailo or your Volunteer Leader and try again.',
         );
       }
 
       if (!user) {
         throw new StaticApiError(
-          'No volunteer account found with this phone number or email.',
+          'No volunteer account found with this phone number.',
         );
       }
     }

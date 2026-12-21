@@ -1371,23 +1371,28 @@ function recordAdminMismatchAlert(params: {
   saveStoreToDisk();
 }
 
+const DEFAULT_VOLUNTEER_RESET_CODE = 'BTG2027';
+
 function isVolunteerResetCodeConfigured(): boolean {
-  return Boolean(process.env.VOLUNTEER_RESET_CODE?.trim() || claimedResetCodeHash);
+  // Always active out of the box (env VOLUNTEER_RESET_CODE -> Admin custom code -> default BTG2027)
+  return true;
 }
 
 function verifyVolunteerResetCode(inputCode?: string): boolean {
+  if (!inputCode || !inputCode.trim()) return false;
+  const trimmed = inputCode.trim();
   const envCode = process.env.VOLUNTEER_RESET_CODE?.trim();
   if (envCode) {
-    if (!inputCode) return false;
-    const a = Buffer.from(inputCode.trim());
+    const a = Buffer.from(trimmed);
     const b = Buffer.from(envCode);
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
   if (claimedResetCodeHash) {
-    if (!inputCode) return false;
-    return verifySecret(inputCode.trim(), claimedResetCodeHash);
+    return verifySecret(trimmed, claimedResetCodeHash);
   }
-  return false;
+  const a = Buffer.from(trimmed.toUpperCase());
+  const b = Buffer.from(DEFAULT_VOLUNTEER_RESET_CODE);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 async function createServer() {
@@ -2301,11 +2306,10 @@ async function createServer() {
     res.json({ ok: true });
   });
 
-  // Configure or update shared Volunteer Password Reset Code
+  // Configure or update shared Volunteer Password Reset Code (Admin Only panel)
   app.post('/api/auth/setup-reset-code', (req: AuthedRequest, res: Response) => {
-    const { resetCode, leadAccessCode } = req.body as {
+    const { resetCode } = req.body as {
       resetCode?: string;
-      leadAccessCode?: string;
     };
 
     if (process.env.VOLUNTEER_RESET_CODE?.trim()) {
@@ -2325,19 +2329,9 @@ async function createServer() {
 
     const isAdmin =
       Boolean(req.authUser) && req.authUser!.preferredRole === 'Admin';
-
-    if (isVolunteerResetCodeConfigured() && !isAdmin) {
+    if (!isAdmin) {
       res.status(403).json({
-        error:
-          'Volunteer reset code is already configured. Only an Admin can update it.',
-      });
-      return;
-    }
-
-    if (!isAdmin && !verifyAdminAccessCode(leadAccessCode)) {
-      res.status(403).json({
-        error:
-          'Admin Access Code is required to configure the volunteer reset code.',
+        error: 'Only a signed-in Admin can update the team password reset code.',
       });
       return;
     }
@@ -2347,14 +2341,15 @@ async function createServer() {
     res.json({ ok: true, resetCodeConfigured: true });
   });
 
-  // Reset forgotten password:
-  // - Regular volunteers use VOLUNTEER_RESET_CODE / claimedResetCodeHash
-  // - Admin & Volunteer Lead accounts use LEAD_ACCESS_CODE / claimedLeadCodeHash
+  // Single-step password reset with strict role-tab split:
+  // - Volunteer tab: validates Team Password Reset Code (env / Admin custom / default BTG2027) for regular Volunteer accounts only
+  // - Admin / Volunteer Leader tab: validates Coordinator / Admin Access Code (or individual Leader grant code) for Admin/Leader accounts only
   app.post('/api/auth/forgot-password/reset', (req: Request, res: Response) => {
-    const { phone, resetCode, newPassword } = req.body as {
+    const { phone, resetCode, newPassword, roleMode } = req.body as {
       phone?: string;
       resetCode?: string;
       newPassword?: string;
+      roleMode?: 'volunteer' | 'lead';
     };
 
     const identifier = typeof phone === 'string' ? phone.trim() : '';
@@ -2370,7 +2365,7 @@ async function createServer() {
     ) {
       res.status(400).json({
         error:
-          'Registered phone number (or email), access/reset code, and a new password (min 4 characters) are required.',
+          'Registered phone number, access/reset code, and a new password (min 4 characters) are required.',
       });
       return;
     }
@@ -2392,7 +2387,29 @@ async function createServer() {
         )
       : usersByPhone.get(phoneKey);
 
-    if (user && isLeadOrAdminRole(user.preferredRole)) {
+    const requestedMode: 'volunteer' | 'lead' =
+      roleMode === 'lead'
+        ? 'lead'
+        : roleMode === 'volunteer'
+          ? 'volunteer'
+          : user && isLeadOrAdminRole(user.preferredRole)
+            ? 'lead'
+            : 'volunteer';
+
+    if (requestedMode === 'lead') {
+      if (!user) {
+        res.status(404).json({
+          error: 'No Admin or Volunteer Leader account found with this phone number.',
+        });
+        return;
+      }
+      if (!isLeadOrAdminRole(user.preferredRole)) {
+        res.status(400).json({
+          error:
+            'This account is a regular Volunteer. Please switch to the Volunteer tab and use the Team Password Reset Code.',
+        });
+        return;
+      }
       const adminCodeMatch = verifyAdminAccessCode(resetCode);
       const individualGrant =
         findLeadGrantForApplicant(user.fullName, user.phone) ||
@@ -2417,15 +2434,15 @@ async function createServer() {
         });
         res.status(401).json({
           error:
-            'Admin and Volunteer Lead accounts must be reset using your private Coordinator / Admin Access Code (not the shared volunteer reset code).',
+            'Incorrect Coordinator / Admin Access Code. Please check your authorized code and try again.',
         });
         return;
       }
     } else {
-      if (!isVolunteerResetCodeConfigured()) {
-        res.status(503).json({
+      if (user && isLeadOrAdminRole(user.preferredRole)) {
+        res.status(403).json({
           error:
-            'Team password reset code has not been configured yet. Please ask Mailo or configure it below.',
+            'Admin and Volunteer Leader accounts must use the Admin / Volunteer Leader tab with your Coordinator / Admin Access Code.',
         });
         return;
       }
@@ -2438,14 +2455,14 @@ async function createServer() {
         });
         res.status(401).json({
           error:
-            'Incorrect reset code. Please check with Mailo or your Volunteer Lead and try again.',
+            'Incorrect Team Password Reset Code. Please check with Mailo or your Volunteer Leader and try again.',
         });
         return;
       }
 
       if (!user) {
         res.status(404).json({
-          error: 'No volunteer account found with this phone number or email.',
+          error: 'No volunteer account found with this phone number.',
         });
         return;
       }

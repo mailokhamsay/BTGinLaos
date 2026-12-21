@@ -96,8 +96,6 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
   const [resetCodeInput, setResetCodeInput] = useState('');
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
-  const [setupResetCodeValue, setSetupResetCodeValue] = useState('');
-  const [setupResetLeadCode, setSetupResetLeadCode] = useState('');
   const [confirmStaticAuthResetOpen, setConfirmStaticAuthResetOpen] =
     useState(false);
 
@@ -145,9 +143,7 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
       );
     }
     if (authMode === 'reset') {
-      return Boolean(
-        resetCodeInput.trim() || resetNewPassword || setupResetCodeValue.trim(),
-      );
+      return Boolean(resetCodeInput.trim() || resetNewPassword);
     }
     return false;
   }, [
@@ -159,7 +155,6 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
     password,
     resetCodeInput,
     resetNewPassword,
-    setupResetCodeValue,
   ]);
 
   useEffect(() => {
@@ -474,41 +469,16 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
     }
   };
 
-  const handleSetupResetCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (setupResetCodeValue.trim().length < 4) return;
-    setBusy(true);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    try {
-      await apiService.setupVolunteerResetCode(
-        setupResetCodeValue.trim(),
-        setupResetLeadCode.trim() || undefined,
-      );
-      onResetCodeConfiguredChange(true);
-      setResetCodeInput(setupResetCodeValue.trim());
-      setSetupResetCodeValue('');
-      setSetupResetLeadCode('');
-      setSuccessMsg(
-        isLo
-          ? 'ຕັ້ງຄ່າລະຫັດທີມສຳລັບຕັ້ງລະຫັດຜ່ານໃໝ່ແລ້ວ. ອາສາສະໝັກສາມາດນຳໃຊ້ໄດ້ທັນທີດ້ານລຸ່ມ.'
-          : 'Team password reset code configured. Volunteers can now use it below to reset their password.',
-      );
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : isLo
-            ? 'ບັນທຶກລະຫັດທີມບໍ່ສຳເລັດ.'
-            : 'Failed to save reset code.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleVerifyAndResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (resetNewPassword.length < 4) {
+      setErrorMsg(
+        isLo
+          ? 'ລະຫັດຜ່ານໃໝ່ຕ້ອງມີຢ່າງໜ້ອຍ 4 ຕົວອັກສອນ.'
+          : 'New password must be at least 4 characters.',
+      );
+      return;
+    }
     if (resetNewPassword !== resetConfirmPassword) {
       setErrorMsg(
         isLo
@@ -522,13 +492,21 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
     setSuccessMsg(null);
     try {
       const res = await apiService.resetPasswordWithCode({
-        phone,
+        phone: phone.includes('@')
+          ? phone.trim().toLowerCase()
+          : normalizePhoneDisplay(phone),
         resetCode: resetCodeInput.trim(),
         newPassword: resetNewPassword,
+        roleMode: resetRoleMode,
       });
       setResetCodeInput('');
       setResetNewPassword('');
       setResetConfirmPassword('');
+      setSuccessMsg(
+        isLo
+          ? 'ອັບເດດລະຫັດຜ່ານໃໝ່ສຳເລັດແລ້ວ! ກຳລັງເຂົ້າສູ່ລະບົບ...'
+          : 'Password updated successfully! Signing you in...',
+      );
       setAuthMode('login');
       onAuthSuccess(res.user);
     } catch (err) {
@@ -744,240 +722,156 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
               </button>
             </div>
 
-            {resetRoleMode === 'volunteer' && !resetCodeConfigured ? (
+            <div className="space-y-4">
               <form
-                onSubmit={handleSetupResetCode}
-                className="rounded-xl border border-orange-200 bg-orange-50/70 p-4 space-y-3"
+                onSubmit={handleVerifyAndResetPassword}
+                className="space-y-4"
               >
                 <div>
-                  <p className="text-xs font-bold text-[#111111]">
-                    {isLo
-                      ? 'ຕັ້ງຄ່າຄັ້ງທຳອິດ: ກຳນົດລະຫັດທີມສຳລັບຕັ້ງລະຫັດຜ່ານໃໝ່'
-                      : 'First-Run Setup: Configure Team Password Reset Code'}
-                  </p>
-                  <p className="mt-0.5 text-xs text-slate-600">
-                    {isLo
-                      ? 'ກຳນົດລະຫັດທີມຄັ້ງດຽວ ເພື່ອໃຫ້ອາສາສະໝັກທີ່ລືມລະຫັດຜ່ານສາມາດຕັ້ງລະຫັດຜ່ານໃໝ່ໄດ້ດ້ານລຸ່ມ.'
-                      : 'Set the shared team reset code once so volunteers who forget their password can reset it below.'}
-                  </p>
-                </div>
-                <div>
                   <label
-                    htmlFor="setup-reset-code"
-                    className="block text-xs font-semibold text-[#111111] mb-1"
+                    htmlFor="reset-phone"
+                    className="block text-xs font-semibold text-[#111111] mb-1.5"
                   >
-                    {isLo
-                      ? 'ລະຫັດທີມສຳລັບຕັ້ງລະຫັດຜ່ານໃໝ່ (ຢ່າງໜ້ອຍ 4 ຕົວອັກສອນ)'
-                      : 'Team Reset Code (min 4 characters)'}
+                    {copy.account.phoneLabel}
                   </label>
                   <input
-                    id="setup-reset-code"
-                    type="text"
+                    id="reset-phone"
+                    type="tel"
                     required
-                    minLength={4}
-                    value={setupResetCodeValue}
-                    onChange={(e) => setSetupResetCodeValue(e.target.value)}
-                    placeholder={
-                      isLo
-                        ? 'ປ້ອນລະຫັດທີມສຳລັບອາສາສະໝັກ'
-                        : 'Enter shared volunteer reset code'
-                    }
-                    className="w-full min-h-[42px] rounded-lg border border-orange-300 bg-white px-3 py-2 text-sm text-[#111111]"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="020 xxxx xxxx"
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                   />
                 </div>
-                {leadCodeConfigured && (
-                  <div>
-                    <label
-                      htmlFor="setup-reset-lead-code"
-                      className="block text-xs font-semibold text-[#111111] mb-1"
-                    >
-                      {isLo
+
+                <div>
+                  <label
+                    htmlFor="reset-code"
+                    className="block text-xs font-semibold text-[#111111] mb-1.5"
+                  >
+                    {resetRoleMode === 'lead'
+                      ? isLo
                         ? 'ລະຫັດຜູ້ປະສານງານ / ຜູ້ດູແລລະບົບ'
-                        : 'Coordinator / Admin Access Code'}
-                    </label>
-                    <input
-                      id="setup-reset-lead-code"
-                      type="password"
-                      required
-                      value={setupResetLeadCode}
-                      onChange={(e) => setSetupResetLeadCode(e.target.value)}
-                      placeholder={
-                        isLo
-                          ? 'ປ້ອນລະຫັດຜູ້ປະສານງານ'
-                          : 'Enter coordinator access code'
-                      }
-                      className="w-full min-h-[42px] rounded-lg border border-orange-300 bg-white px-3 py-2 text-sm text-[#111111]"
-                    />
-                  </div>
-                )}
-                <button
-                  type="submit"
-                  disabled={busy || setupResetCodeValue.trim().length < 4}
-                  className="min-h-[42px] rounded-lg bg-[#111111] px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
-                >
-                  {busy
-                    ? isLo
-                      ? 'ກຳລັງບັນທຶກ...'
-                      : 'Saving...'
-                    : isLo
-                      ? 'ບັນທຶກລະຫັດທີມ'
-                      : 'Save Team Reset Code'}
-                </button>
-              </form>
-            ) : (
-              <div className="space-y-4">
-                <form
-                  onSubmit={handleVerifyAndResetPassword}
-                  className="space-y-4"
-                >
+                        : 'Coordinator / Admin Access Code'
+                      : isLo
+                        ? 'ລະຫັດທີມສຳລັບຕັ້ງລະຫັດຜ່ານໃໝ່'
+                        : 'Team Password Reset Code'}
+                  </label>
+                  <input
+                    id="reset-code"
+                    type={resetRoleMode === 'lead' ? 'password' : 'text'}
+                    required
+                    minLength={4}
+                    value={resetCodeInput}
+                    onChange={(e) => setResetCodeInput(e.target.value)}
+                    placeholder={
+                      resetRoleMode === 'lead'
+                        ? isLo
+                          ? 'ປ້ອນລະຫັດຜູ້ປະສານງານ / ຜູ້ດູແລລະບົບຂອງທ່ານ'
+                          : 'Enter your Coordinator / Admin Access Code'
+                        : isLo
+                          ? 'ປ້ອນລະຫັດທີມ (ເຊັ່ນ: BTG2027)'
+                          : 'Enter team reset code (e.g. BTG2027)'
+                    }
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm font-mono-tabular text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                  />
+                  <p className="mt-1 text-xs text-slate-600">
+                    {resetRoleMode === 'lead' ? (
+                      <span className="block font-medium text-amber-800">
+                        {isLo
+                          ? 'ໃຊ້ລະຫັດຜູ້ປະສານງານ / ຜູ້ດູແລລະບົບທີ່ໄດ້ຮັບອະນຸຍາດ (ບໍ່ແມ່ນລະຫັດທີມອາສາ).'
+                          : 'Use your authorized Coordinator / Admin Access Code (not the shared volunteer team code).'}
+                      </span>
+                    ) : isLo ? (
+                      'ຕ້ອງການລະຫັດທີມບໍ່? ກະລຸນາສອບຖາມ Mailo ຫຼື ຜູ້ນຳອາສາໃນກຸ່ມ WhatsApp.'
+                    ) : (
+                      'Need the shared team reset code? Ask Mailo or your Volunteer Leader in the WhatsApp group.'
+                    )}
+                  </p>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
                   <div>
                     <label
-                      htmlFor="reset-phone"
+                      htmlFor="reset-new-pw"
                       className="block text-xs font-semibold text-[#111111] mb-1.5"
                     >
                       {isLo
-                        ? `${copy.account.phoneLabel} ຫຼື ອີເມວ`
-                        : `${copy.account.phoneLabel} / Email`}
+                        ? 'ລະຫັດຜ່ານໃໝ່ (ຢ່າງໜ້ອຍ 4 ຕົວ)'
+                        : 'New Password (min 4 chars)'}
                     </label>
                     <input
-                      id="reset-phone"
-                      type="text"
+                      id="reset-new-pw"
+                      type="password"
                       required
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder={
-                        isLo
-                          ? '020 xxxx xxxx ຫຼື ອີເມວຂອງທ່ານ'
-                          : '020 xxxx xxxx or mailokhamsay@gmail.com'
-                      }
+                      minLength={4}
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
                       className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                     />
                   </div>
-
                   <div>
                     <label
-                      htmlFor="reset-code"
+                      htmlFor="reset-confirm-pw"
                       className="block text-xs font-semibold text-[#111111] mb-1.5"
                     >
-                      {resetRoleMode === 'lead'
-                        ? isLo
-                          ? 'ລະຫັດຜູ້ປະສານງານ / ຜູ້ດູແລລະບົບ'
-                          : 'Coordinator / Admin Access Code'
-                        : isLo
-                          ? 'ລະຫັດທີມສຳລັບຕັ້ງລະຫັດຜ່ານໃໝ່'
-                          : 'Team Password Reset Code'}
+                      {isLo
+                        ? 'ຢືນຢັນລະຫັດຜ່ານໃໝ່'
+                        : 'Confirm New Password'}
                     </label>
                     <input
-                      id="reset-code"
-                      type={resetRoleMode === 'lead' ? 'password' : 'text'}
+                      id="reset-confirm-pw"
+                      type="password"
                       required
                       minLength={4}
-                      value={resetCodeInput}
-                      onChange={(e) => setResetCodeInput(e.target.value)}
-                      placeholder={
-                        resetRoleMode === 'lead'
-                          ? isLo
-                            ? 'ປ້ອນລະຫັດສ່ວນບຸກຄົນຂອງຜູ້ປະສານງານ / ຜູ້ດູແລລະບົບ'
-                            : 'Enter your private Coordinator / Admin Access Code'
-                          : isLo
-                            ? 'ປ້ອນລະຫັດທີມຈາກ Mailo ຫຼື ຜູ້ນຳອາສາ'
-                            : 'Enter team reset code from Mailo / Lead'
-                      }
-                      className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm font-mono-tabular text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                      value={resetConfirmPassword}
+                      onChange={(e) => setResetConfirmPassword(e.target.value)}
+                      className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                     />
-                    <p className="mt-1 text-xs text-slate-600">
-                      {resetRoleMode === 'lead' ? (
-                        <span className="block font-medium text-amber-800">
-                          {isLo
-                            ? 'ກະລຸນາຈື່ ແລະ ບັນທຶກລະຫັດຜູ້ປະສານງານ / ຜູ້ດູແລລະບົບຂອງທ່ານໄວ້ ເພາະຈະຕ້ອງໃຊ້ເວລາທ່ານລືມລະຫັດຜ່ານ (ບໍ່ແມ່ນລະຫັດທີມອາສາ).'
-                            : 'Remember your Coordinator / Admin Access Code — it is required here whenever you forget your password (not the shared volunteer reset code).'}
-                        </span>
-                      ) : isLo ? (
-                        'ຕ້ອງການລະຫັດທີມບໍ່? ກະລຸນາສອບຖາມ Mailo ຫຼື ຜູ້ນຳອາສາໃນກຸ່ມ WhatsApp.'
-                      ) : (
-                        'Need the team reset code? Ask Mailo or your Volunteer Lead in the WhatsApp group.'
-                      )}
-                    </p>
                   </div>
+                </div>
 
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <label
-                        htmlFor="reset-new-pw"
-                        className="block text-xs font-semibold text-[#111111] mb-1.5"
-                      >
-                        {isLo
-                          ? 'ລະຫັດຜ່ານໃໝ່ (ຢ່າງໜ້ອຍ 4 ຕົວ)'
-                          : 'New Password (min 4 chars)'}
-                      </label>
-                      <input
-                        id="reset-new-pw"
-                        type="password"
-                        required
-                        minLength={4}
-                        value={resetNewPassword}
-                        onChange={(e) => setResetNewPassword(e.target.value)}
-                        className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="reset-confirm-pw"
-                        className="block text-xs font-semibold text-[#111111] mb-1.5"
-                      >
-                        {isLo
-                          ? 'ຢືນຢັນລະຫັດຜ່ານໃໝ່'
-                          : 'Confirm New Password'}
-                      </label>
-                      <input
-                        id="reset-confirm-pw"
-                        type="password"
-                        required
-                        minLength={4}
-                        value={resetConfirmPassword}
-                        onChange={(e) => setResetConfirmPassword(e.target.value)}
-                        className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={busy || resetCodeInput.trim().length < 4}
-                    className="min-h-[46px] w-full rounded-xl bg-[#FB5A0A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#E04D05] disabled:opacity-60"
-                  >
-                    {busy
+                <button
+                  type="submit"
+                  disabled={
+                    busy ||
+                    resetCodeInput.trim().length < 4 ||
+                    resetNewPassword.length < 4
+                  }
+                  className="min-h-[46px] w-full rounded-xl bg-[#FB5A0A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#E04D05] disabled:opacity-60 cursor-pointer"
+                >
+                  {busy
+                    ? isLo
+                      ? 'ກຳລັງອັບເດດລະຫັດຜ່ານ...'
+                      : 'Updating password...'
+                    : resetRoleMode === 'lead'
                       ? isLo
-                        ? 'ກຳລັງອັບເດດລະຫັດຜ່ານ...'
-                        : 'Updating password...'
-                      : resetRoleMode === 'lead'
-                        ? isLo
-                          ? 'ຢືນຢັນລະຫັດຜູ້ປະສານງານ ແລະ ຕັ້ງລະຫັດຜ່ານໃໝ່'
-                          : 'Verify Coordinator Code & Reset Password'
-                        : copy.account.verifyResetBtn}
-                  </button>
-                </form>
+                        ? 'ຕັ້ງລະຫັດຜ່ານໃໝ່ (ຜູ້ດູແລ / ຜູ້ນຳອາສາ)'
+                        : 'Reset Admin / Leader Password'
+                      : copy.account.verifyResetBtn}
+                </button>
+              </form>
 
-                {resetRoleMode === 'lead' && isStaticHostMode() && (
-                  <div className="rounded-xl border border-slate-200 bg-[#FCFCFA] p-3.5 flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs text-slate-600">
-                      {isLo
-                        ? 'ລືມທັງລະຫັດຜ່ານ ແລະ ລະຫັດຜູ້ປະສານງານໃນບຣາວເຊີນີ້ບໍ່?'
-                        : 'Forgot both your Admin password and Coordinator Access Code on this browser?'}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmStaticAuthResetOpen(true)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#111111] hover:bg-slate-100"
-                    >
-                      {isLo
-                        ? 'ລ້າງບັນຊີ ແລະ ການຕັ້ງຄ່າໃນບຣາວເຊີ'
-                        : 'Reset Browser Accounts & Setup'}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+              {resetRoleMode === 'lead' && isStaticHostMode() && (
+                <div className="rounded-xl border border-slate-200 bg-[#FCFCFA] p-3.5 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-slate-600">
+                    {isLo
+                      ? 'ລືມທັງລະຫັດຜ່ານ ແລະ ລະຫັດຜູ້ປະສານງານໃນບຣາວເຊີນີ້ບໍ່?'
+                      : 'Forgot both your Admin password and Coordinator Access Code on this browser?'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmStaticAuthResetOpen(true)}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#111111] hover:bg-slate-100"
+                  >
+                    {isLo
+                      ? 'ລ້າງບັນຊີ ແລະ ການຕັ້ງຄ່າໃນບຣາວເຊີ'
+                      : 'Reset Browser Accounts & Setup'}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         ) : authMode === 'login' ? (
           <div className="mt-5 space-y-5">
