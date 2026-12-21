@@ -66,6 +66,7 @@ import {
 import {
   enrichShiftsWithAuthorizedContacts,
   subscribeLiveCloudState,
+  subscribeMyCloudAccount,
 } from './services/firestoreSyncService.ts';
 import { subscribeRealtimeSync } from './utils/realtimeSync.ts';
 import { getLatestProjectScheduleWindow } from './utils/autoNotifications.ts';
@@ -497,18 +498,89 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [currentUser, refreshNotifications]);
 
+  const refreshLiveSession = useCallback(async () => {
+    const active = currentUserRef.current;
+    if (!active) return;
+    const fresh = await apiService.getCurrentSession();
+    if (!fresh) {
+      // Account was deleted by an Admin or session expired — immediately clear local session
+      setCurrentUser(null);
+      setNotifications([]);
+      setUnreadNotificationCount(0);
+      setFollowedShiftIds([]);
+      setRealtimeSyncTick((t) => t + 1);
+      void fetchSchedule({ silent: true });
+      return;
+    }
+    const changed =
+      fresh.preferredRole !== active.preferredRole ||
+      fresh.fullName !== active.fullName ||
+      fresh.nickname !== active.nickname ||
+      fresh.phone !== active.phone ||
+      fresh.email !== active.email ||
+      fresh.languages !== active.languages ||
+      fresh.participationMode !== active.participationMode;
+    if (changed) {
+      setCurrentUser(fresh);
+      setRealtimeSyncTick((t) => t + 1);
+      void fetchSchedule({ silent: true });
+    }
+  }, [fetchSchedule]);
+
+  // Real-time cloud account watcher: applies Admin role upgrades immediately and logs out immediately if Admin deletes this account
+  useEffect(() => {
+    if (!currentUser?.phone || !isFirebaseReady()) return;
+    const unsubscribe = subscribeMyCloudAccount(currentUser.phone, {
+      onUpdate: (cloudUser) => {
+        const active = currentUserRef.current;
+        if (!active) return;
+        const merged: VolunteerUser = {
+          ...active,
+          ...cloudUser,
+          googleAuthVerified: active.googleAuthVerified,
+        };
+        const changed =
+          merged.preferredRole !== active.preferredRole ||
+          merged.fullName !== active.fullName ||
+          merged.nickname !== active.nickname ||
+          merged.languages !== active.languages ||
+          merged.email !== active.email;
+        if (changed) {
+          staticBackend.syncUserRoleInLocalCache(merged);
+          setCurrentUser(merged);
+          setRealtimeSyncTick((t) => t + 1);
+          void fetchSchedule({ silent: true });
+        }
+      },
+      onDeleted: () => {
+        const active = currentUserRef.current;
+        if (!active || active.googleAuthVerified) return;
+        void apiService.logoutSession().catch(() => undefined);
+        staticBackend.purgeDeletedUsersFromLocalCache([active]);
+        setCurrentUser(null);
+        setNotifications([]);
+        setUnreadNotificationCount(0);
+        setFollowedShiftIds([]);
+        setRealtimeSyncTick((t) => t + 1);
+        void fetchSchedule({ silent: true });
+      },
+    });
+    return unsubscribe;
+  }, [currentUser?.phone, fetchSchedule]);
+
   // Unified real-time sync: SSE server events + cross-tab BroadcastChannel/storage + focus/online
   useEffect(() => {
     const unsubscribe = subscribeRealtimeSync(
       () => {
         setRealtimeSyncTick((t) => t + 1);
+        void refreshLiveSession();
         void fetchSchedule({ silent: true });
         void refreshNotifications();
       },
       { enableSse: !isStaticHostMode() },
     );
     return unsubscribe;
-  }, [fetchSchedule, refreshNotifications]);
+  }, [fetchSchedule, refreshLiveSession, refreshNotifications]);
 
   useEffect(() => {
     const storageKey = `btg_followed_shifts_${currentUser?.id || 'guest'}`;

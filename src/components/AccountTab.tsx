@@ -242,6 +242,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   const [deleteUserTarget, setDeleteUserTarget] =
     useState<VolunteerUser | null>(null);
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
+  const [updatingRoleUserId, setUpdatingRoleUserId] = useState<string | null>(
+    null,
+  );
   const [leadGrants, setLeadGrants] = useState<VolunteerLeadGrant[]>([]);
   const [showAuthorizedLeaders, setShowAuthorizedLeaders] =
     useState<boolean>(true);
@@ -1860,6 +1863,61 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     (u) => u.id !== currentUser.id && !isMainAdminEmail(u.email),
   ).length;
 
+  const handleChangeUserRole = async (
+    target: VolunteerUser,
+    nextRole: VolunteerRole,
+  ) => {
+    if (!isAdmin || updatingRoleUserId || deletingUserId || deletingAllUsers) {
+      return;
+    }
+    if (target.id === currentUser.id || isMainAdminEmail(target.email)) {
+      return;
+    }
+    if (target.preferredRole === nextRole) return;
+
+    setUpdatingRoleUserId(target.id);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await apiService.adminUpdateUserRole(
+        target,
+        nextRole,
+        appsScriptUrl,
+      );
+      setRecordedUsers(res.users);
+      if (res.directory) {
+        onDirectoryUpdated?.(res.directory);
+      }
+      const userLabel = getDisplayName(target);
+      const roleLabel = getRoleLabel(nextRole, lang);
+      const leaderSyncNote =
+        nextRole === 'Volunteer Lead'
+          ? isLo
+            ? ' ແລະ ເພີ່ມເຂົ້າໃນລາຍຊື່ຕິດຕໍ່ໂດຍກົງຜູ້ນຳອາສາແລ້ວ.'
+            : ' and added to Direct Contact to Volunteer Leaders.'
+          : target.preferredRole === 'Volunteer Lead'
+            ? isLo
+              ? ' ແລະ ລຶບອອກຈາກລາຍຊື່ຕິດຕໍ່ໂດຍກົງຜູ້ນຳອາສາແລ້ວ.'
+              : ' and removed from Direct Contact to Volunteer Leaders.'
+            : '.';
+      setSuccessMsg(
+        isLo
+          ? `ປ່ຽນໜ້າທີ່ຂອງ "${userLabel}" ເປັນ "${roleLabel}" ສຳເລັດແລ້ວ${leaderSyncNote}`
+          : `Updated "${userLabel}" role to ${roleLabel}${leaderSyncNote}`,
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isLo
+            ? 'ບໍ່ສາມາດປ່ຽນໜ້າທີ່ຂອງຜູ້ໃຊ້ນີ້ໄດ້. ກະລຸນາລອງໃໝ່.'
+            : 'Failed to update user role. Please try again.',
+      );
+    } finally {
+      setUpdatingRoleUserId(null);
+    }
+  };
+
   const handleConfirmDeleteSingleUser = async () => {
     const target = deleteUserTarget;
     if (!isAdmin || !target || deletingUserId || deletingAllUsers) return;
@@ -1872,7 +1930,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      const res = await apiService.adminDeleteUser(target);
+      const res = await apiService.adminDeleteUser(target, appsScriptUrl);
       setRecordedUsers(res.users);
       if (res.leadGrants) {
         setLeadGrants(res.leadGrants);
@@ -1912,7 +1970,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      const res = await apiService.adminDeleteAllUsers();
+      const res = await apiService.adminDeleteAllUsers(appsScriptUrl);
       setRecordedUsers(res.users);
       setLeadGrants(res.leadGrants || []);
       if (res.directory) {
@@ -4808,6 +4866,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       const isOwnOrMainAdmin =
                         u.id === currentUser.id || isMainAdminEmail(u.email);
                       const isRowDeleting = deletingUserId === u.id;
+                      const isRowUpdatingRole = updatingRoleUserId === u.id;
                       return (
                         <tr key={u.id}>
                           <td className="px-3 py-2 font-semibold text-[#111111]">
@@ -4847,33 +4906,90 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                                   className="text-[11px] text-slate-400 select-none"
                                   title={
                                     isLo
-                                      ? 'ບໍ່ສາມາດລຶບບັນຊີຜູ້ດູແລລະບົບທີ່ກຳລັງໃຊ້ງານຢູ່ໄດ້'
-                                      : 'Active Admin session cannot be deleted'
+                                      ? 'ບໍ່ສາມາດແກ້ໄຂ ຫຼື ລຶບບັນຊີຜູ້ດູແລລະບົບຫຼັກໄດ້'
+                                      : 'Active Admin / Main Admin session is protected'
                                   }
                                 >
                                   —
                                 </span>
                               ) : (
-                                <button
-                                  type="button"
-                                  disabled={Boolean(deletingUserId) || deletingAllUsers}
-                                  onClick={() => setDeleteUserTarget(u)}
-                                  className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 hover:border-rose-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                                  title={
-                                    isLo
-                                      ? `ລຶບບັນຊີ ${getDisplayName(u)} ແລະ ຂໍ້ມູນທັງໝົດ`
-                                      : `Delete ${getDisplayName(u)} and all related records`
-                                  }
-                                >
-                                  <Trash2 className="h-3 w-3 shrink-0" />
-                                  {isRowDeleting
-                                    ? isLo
-                                      ? 'ກຳລັງລຶບ...'
-                                      : 'Deleting...'
-                                    : isLo
-                                      ? 'ລຶບ'
-                                      : 'Delete'}
-                                </button>
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <select
+                                    aria-label={
+                                      isLo
+                                        ? `ປ່ຽນໜ້າທີ່ຂອງ ${getDisplayName(u)}`
+                                        : `Change role for ${getDisplayName(u)}`
+                                    }
+                                    value={u.preferredRole}
+                                    disabled={
+                                      Boolean(updatingRoleUserId) ||
+                                      Boolean(deletingUserId) ||
+                                      deletingAllUsers
+                                    }
+                                    onChange={(e) => {
+                                      const nextRole = e.target
+                                        .value as VolunteerRole;
+                                      void handleChangeUserRole(u, nextRole);
+                                    }}
+                                    className="min-h-[28px] rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-orange-300 focus:border-[#FB5A0A] focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                                    title={
+                                      isLo
+                                        ? 'ປ່ຽນໜ້າທີ່ (ເຊັ່ນ: ອາສາສະໝັກ → ຜູ້ນຳອາສາ / ຜູ້ດູແລລະບົບ)'
+                                        : 'Change / upgrade role (e.g., Volunteer → Volunteer Leader / Admin)'
+                                    }
+                                  >
+                                    <option value="Volunteer">
+                                      {getRoleLabel('Volunteer', lang)}
+                                    </option>
+                                    <option value="Registration/Translation">
+                                      {getRoleLabel(
+                                        'Registration/Translation',
+                                        lang,
+                                      )}
+                                    </option>
+                                    <option value="Donation">
+                                      {getRoleLabel('Donation', lang)}
+                                    </option>
+                                    <option value="Fundraising">
+                                      {getRoleLabel('Fundraising', lang)}
+                                    </option>
+                                    <option value="Volunteer Lead">
+                                      {getRoleLabel('Volunteer Lead', lang)}
+                                    </option>
+                                    <option value="Admin">
+                                      {getRoleLabel('Admin', lang)}
+                                    </option>
+                                  </select>
+                                  {isRowUpdatingRole && (
+                                    <span className="text-[10px] font-semibold text-[#FB5A0A]">
+                                      {isLo ? 'ກຳລັງບັນທຶກ...' : 'Saving...'}
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      Boolean(updatingRoleUserId) ||
+                                      Boolean(deletingUserId) ||
+                                      deletingAllUsers
+                                    }
+                                    onClick={() => setDeleteUserTarget(u)}
+                                    className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 hover:border-rose-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                                    title={
+                                      isLo
+                                        ? `ລຶບບັນຊີ ${getDisplayName(u)} ແລະ ຂໍ້ມູນທັງໝົດ`
+                                        : `Delete ${getDisplayName(u)} and all related records`
+                                    }
+                                  >
+                                    <Trash2 className="h-3 w-3 shrink-0" />
+                                    {isRowDeleting
+                                      ? isLo
+                                        ? 'ກຳລັງລຶບ...'
+                                        : 'Deleting...'
+                                      : isLo
+                                        ? 'ລຶບ'
+                                        : 'Delete'}
+                                  </button>
+                                </div>
                               )}
                             </td>
                           )}

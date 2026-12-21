@@ -483,7 +483,10 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isBootstrappedAdmin() && isValidId(userId);
+      allow delete: if isVerifiedUser() &&
+        isAdmin() &&
+        isValidId(userId) &&
+        (!('email' in existing()) || existing().email != 'mailokhamsay@gmail.com');
     }
 
     // 5. Trusted Admin Registry
@@ -548,7 +551,11 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isBootstrappedAdmin() && isValidPhoneAccountKey(accountKey);
+      allow delete: if isVerifiedUser() &&
+        isAdmin() &&
+        isValidPhoneAccountKey(accountKey) &&
+        existing().phoneNormalized != '02098007890' &&
+        (!('email' in existing()) || existing().email != 'mailokhamsay@gmail.com');
     }
 
     // 7. PII-Free Hashed Email Lookup Index (for cross-device email login)
@@ -564,7 +571,7 @@ service cloud.firestore {
         isValidEmailIndexKey(emailKey) &&
         isValidVolunteerEmailIndex(incoming(), emailKey) &&
         incoming().updatedAt == request.time;
-      allow delete: if isBootstrappedAdmin() && isValidEmailIndexKey(emailKey);
+      allow delete: if isVerifiedUser() && isAdmin() && isValidEmailIndexKey(emailKey);
     }
 
     // 8. Admin-Authorized Volunteer Leader Grants (for cross-device Leader registration)

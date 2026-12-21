@@ -21,6 +21,7 @@ import { type GuidelineSection, type TaskBrief } from '../data/guidelinesData.ts
 import { staticBackend } from './staticBackend.ts';
 import { auth, getLastFirebaseGoogleAccessToken, isFirebaseReady } from '../firebase.ts';
 import {
+  adminUpdateCloudUserRole,
   checkCloudVolunteerPhoneExists,
   CloudAuthError,
   deleteAllCloudUsers,
@@ -29,6 +30,7 @@ import {
   deleteCloudShiftsBatch,
   deleteCloudUsersCascade,
   enrichShiftsWithAuthorizedContacts,
+  fetchCloudVolunteerAccountByPhone,
   fetchLiveCloudSnapshot,
   getCachedCloudShifts,
   hasLiveCloudSchedule,
@@ -110,6 +112,52 @@ function doPost(e) {
       payload.id, payload.fullName, payload.phone,
       payload.email || '', payload.languages, payload.preferredRole, new Date().toISOString()
     ]);
+    return jsonResponse({ ok: true });
+  }
+
+  if (payload.action === 'updateVolunteerRole') {
+    const sheet = ss.getSheetByName(TABS.VOLUNTEERS);
+    if (sheet) {
+      const rows = sheet.getDataRange().getValues();
+      const targetPhone = String(payload.phone || '').replace(/\\D/g, '').replace(/^85620/, '020');
+      const targetEmail = String(payload.email || '').trim().toLowerCase();
+      for (let i = 1; i < rows.length; i++) {
+        const rowId = String(rows[i][0] || '').trim();
+        const rowPhone = String(rows[i][2] || '').replace(/\\D/g, '').replace(/^85620/, '020');
+        const rowEmail = String(rows[i][3] || '').trim().toLowerCase();
+        if (
+          (payload.id && rowId === payload.id) ||
+          (targetPhone.length >= 7 && rowPhone === targetPhone) ||
+          (targetEmail && rowEmail === targetEmail)
+        ) {
+          sheet.getRange(i + 1, 6).setValue(payload.preferredRole || 'Volunteer');
+        }
+      }
+    }
+    return jsonResponse({ ok: true });
+  }
+
+  if (payload.action === 'deleteVolunteer' || payload.action === 'deleteAllVolunteers') {
+    const sheet = ss.getSheetByName(TABS.VOLUNTEERS);
+    if (sheet) {
+      const rows = sheet.getDataRange().getValues();
+      const targetPhone = String(payload.phone || '').replace(/\\D/g, '').replace(/^85620/, '020');
+      const targetEmail = String(payload.email || '').trim().toLowerCase();
+      for (let i = rows.length - 1; i >= 1; i--) {
+        const rowId = String(rows[i][0] || '').trim();
+        const rowPhone = String(rows[i][2] || '').replace(/\\D/g, '').replace(/^85620/, '020');
+        const rowEmail = String(rows[i][3] || '').trim().toLowerCase();
+        if (rowEmail === 'mailokhamsay@gmail.com' || rowPhone === '02098007890') continue;
+        const shouldDelete =
+          payload.action === 'deleteAllVolunteers' ||
+          (payload.id && rowId === payload.id) ||
+          (targetPhone.length >= 7 && rowPhone === targetPhone) ||
+          (targetEmail && rowEmail === targetEmail);
+        if (shouldDelete) {
+          sheet.deleteRow(i + 1);
+        }
+      }
+    }
     return jsonResponse({ ok: true });
   }
 
@@ -373,12 +421,44 @@ export const apiService = {
       if (res.kind === 'ok') {
         const me = res.data.user ?? null;
         setActiveCloudActorPhone(me?.phone || null);
+        if (me) {
+          staticBackend.syncUserRoleInLocalCache(me);
+        }
         return me;
       }
       const localMe = staticBackend.getCurrentSession(memorySessionToken);
+      if (localMe && isFirebaseReady() && localMe.phone) {
+        const cloudCheck = await fetchCloudVolunteerAccountByPhone(localMe.phone);
+        if (cloudCheck.reachable) {
+          if (!cloudCheck.exists && !localMe.googleAuthVerified) {
+            // Account was permanently deleted by an Admin — purge local session immediately
+            setMemorySessionToken(null);
+            setActiveCloudActorPhone(null);
+            staticBackend.logoutSession();
+            staticBackend.purgeDeletedUsersFromLocalCache([localMe]);
+            return null;
+          }
+          if (cloudCheck.exists && cloudCheck.user) {
+            const refreshed: VolunteerUser = {
+              ...localMe,
+              ...cloudCheck.user,
+              googleAuthVerified: localMe.googleAuthVerified,
+            };
+            staticBackend.syncUserRoleInLocalCache(refreshed);
+            setActiveCloudActorPhone(refreshed.phone || null);
+            return refreshed;
+          }
+        }
+      }
       setActiveCloudActorPhone(localMe?.phone || null);
       return localMe;
-    } catch {
+    } catch (err) {
+      if (err instanceof BackendApiError && err.status === 401) {
+        // Server confirmed session is no longer valid (e.g., user was deleted or logged out)
+        setMemorySessionToken(null);
+        setActiveCloudActorPhone(null);
+        staticBackend.logoutSession();
+      }
       return null;
     }
   },
@@ -700,8 +780,8 @@ export const apiService = {
       leadAccessCode: input.leadAccessCode?.trim() || undefined,
     };
 
-    // Pre-check shared cloud DB so accounts already registered on another browser aren't duplicated
-    if (isFirebaseReady()) {
+    // In static host mode (no Express backend), pre-check shared Cloud Firestore before creating the account
+    if (staticModeDetected && isFirebaseReady()) {
       const cloudExisting = await checkCloudVolunteerPhoneExists(cleanPhone);
       if (cloudExisting.exists) {
         throw new BackendApiError(
@@ -753,11 +833,17 @@ export const apiService = {
         } catch (cloudErr) {
           if (cloudErr instanceof CloudAuthError) {
             if (cloudErr.code === 'already_exists') {
-              throw new BackendApiError(cloudErr.message, { status: 409 });
-            }
-            // Admin accounts registered with Admin Access Code (without Google Auth) may not have Firestore Admin write permission;
-            // non-admin volunteers must persist cleanly to Firestore for cross-browser login.
-            if (
+              // Express already accepted registration (e.g., after an Admin deleted the user without Google Firebase auth).
+              // Attempt non-fatal cloud profile sync rather than falsely blocking re-registration.
+              console.warn(
+                '[API] Cloud doc existed for freshly registered Express user; attempting non-fatal sync:',
+                cloudErr.message,
+              );
+              await upsertCloudVolunteerAccount(
+                data.user,
+                portablePasswordHash,
+              ).catch(() => undefined);
+            } else if (
               cloudErr.code === 'permission' &&
               (data.user.preferredRole === 'Admin' ||
                 data.user.preferredRole === 'Volunteer Lead')
@@ -778,6 +864,16 @@ export const apiService = {
         }
       }
     } else {
+      // Static host mode: pre-check Firestore now that staticModeDetected is true
+      if (isFirebaseReady()) {
+        const cloudExisting = await checkCloudVolunteerPhoneExists(cleanPhone);
+        if (cloudExisting.exists) {
+          throw new BackendApiError(
+            'An account with this phone number already exists. Please sign in.',
+            { status: 409 },
+          );
+        }
+      }
       // Static host mode: Cloud Firestore is the master user database (localStorage only stores active session!)
       let assignedRole: VolunteerRole =
         sanitizedInput.preferredRole === 'Registration/Translation' ||
@@ -2189,7 +2285,10 @@ export const apiService = {
     return mergedUsers;
   },
 
-  async adminDeleteUser(targetUser: VolunteerUser): Promise<{
+  async adminDeleteUser(
+    targetUser: VolunteerUser,
+    appsScriptUrl?: string,
+  ): Promise<{
     deletedUser: { id: string; fullName: string };
     users: VolunteerUser[];
     shifts?: ShiftSlot[];
@@ -2229,17 +2328,27 @@ export const apiService = {
         ? res.data
         : staticBackend.adminDeleteUser(targetUser, memorySessionToken);
 
-    if (res.kind === 'ok') {
-      try {
-        staticBackend.adminDeleteUser(targetUser, memorySessionToken);
-      } catch {
-        // Ignore if static store does not have an active admin session
-      }
-    }
+    // Always purge deleted user from local browser cache (localStorage, sessionStorage, followed shifts)
+    // even when Admin was authenticated only on Express and not staticBackend.
+    staticBackend.purgeDeletedUsersFromLocalCache([targetUser], {
+      wipeAllNonAdmin: false,
+    });
 
     await deleteCloudUsersCascade([targetUser]).catch((err) => {
       console.warn('[CloudCascade] Single-user cloud cleanup warning:', err);
     });
+
+    if (appsScriptUrl) {
+      void callAppsScriptPost(appsScriptUrl, {
+        action: 'deleteVolunteer',
+        id: targetUser.id,
+        fullName: targetUser.fullName,
+        phone: targetUser.phone,
+        email: targetUser.email || '',
+      }).catch((err) => {
+        console.warn('[AppsScript] Non-fatal deleteVolunteer mirror error:', err);
+      });
+    }
 
     // Re-merge remaining users with cloud so the table immediately reflects the truth
     const cloudUsers = await listCloudVolunteerAccounts().catch(() => []);
@@ -2275,6 +2384,12 @@ export const apiService = {
       ),
     );
 
+    if (isFirebaseReady()) {
+      void reconcileCloudPublicLeadersFromAccounts(finalUsers).catch(
+        () => undefined,
+      );
+    }
+
     emitLocalRealtimeSync('users');
     emitLocalRealtimeSync('schedule');
     emitLocalRealtimeSync('directory');
@@ -2294,7 +2409,121 @@ export const apiService = {
     };
   },
 
-  async adminDeleteAllUsers(): Promise<{
+  async adminUpdateUserRole(
+    targetUser: VolunteerUser,
+    preferredRole: VolunteerRole,
+    appsScriptUrl?: string,
+  ): Promise<{
+    user: VolunteerUser;
+    users: VolunteerUser[];
+    directory?: SupportDirectoryState;
+  }> {
+    const res = await tryBackendJson<{
+      user: VolunteerUser;
+      users: VolunteerUser[];
+      directory?: SupportDirectoryState;
+    }>(
+      `/api/admin/registered-users/${encodeURIComponent(targetUser.id)}/role`,
+      {
+        method: 'PATCH',
+        headers: {
+          ...authHeaders(),
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          preferredRole,
+          phone: targetUser.phone,
+          email: targetUser.email,
+          fullName: targetUser.fullName,
+          nickname: targetUser.nickname,
+          languages: targetUser.languages,
+          participationMode: targetUser.participationMode,
+        }),
+      },
+      'Failed to update user role',
+    );
+
+    const result =
+      res.kind === 'ok'
+        ? res.data
+        : staticBackend.adminUpdateUserRole(
+            targetUser,
+            preferredRole,
+            memorySessionToken,
+          );
+
+    const updatedUser: VolunteerUser = {
+      ...targetUser,
+      ...(result.user || {}),
+      preferredRole,
+    };
+
+    staticBackend.syncUserRoleInLocalCache(updatedUser);
+
+    if (isFirebaseReady()) {
+      await adminUpdateCloudUserRole(updatedUser, preferredRole).catch((err) => {
+        console.warn('[CloudAuth] Non-fatal role sync warning:', err);
+      });
+    }
+
+    if (appsScriptUrl) {
+      void callAppsScriptPost(appsScriptUrl, {
+        action: 'updateVolunteerRole',
+        id: updatedUser.id,
+        fullName: updatedUser.fullName,
+        phone: updatedUser.phone,
+        email: updatedUser.email || '',
+        preferredRole,
+      }).catch((err) => {
+        console.warn('[AppsScript] Non-fatal updateVolunteerRole mirror error:', err);
+      });
+    }
+
+    const cloudUsers = await listCloudVolunteerAccounts().catch(() => []);
+    const targetPhoneKey = normalizePhoneKey(updatedUser.phone || '');
+    const mergedByPhone = new Map<string, VolunteerUser>();
+    for (const u of cloudUsers) {
+      const pKey = normalizePhoneKey(u.phone) || u.id;
+      const isTarget =
+        u.id === updatedUser.id ||
+        (targetPhoneKey.length >= 7 && pKey === targetPhoneKey);
+      mergedByPhone.set(pKey, isTarget ? { ...u, preferredRole } : u);
+    }
+    for (const u of result.users || []) {
+      const pKey = normalizePhoneKey(u.phone) || u.id;
+      const isTarget =
+        u.id === updatedUser.id ||
+        (targetPhoneKey.length >= 7 && pKey === targetPhoneKey);
+      mergedByPhone.set(pKey, isTarget ? { ...u, preferredRole } : u);
+    }
+    if (targetPhoneKey.length >= 7 || updatedUser.id) {
+      mergedByPhone.set(targetPhoneKey || updatedUser.id, updatedUser);
+    }
+
+    const finalUsers = Array.from(mergedByPhone.values()).sort((a, b) =>
+      (b.lastLoginAt || b.createdAt || '').localeCompare(
+        a.lastLoginAt || a.createdAt || '',
+      ),
+    );
+
+    if (isFirebaseReady()) {
+      void reconcileCloudPublicLeadersFromAccounts(finalUsers).catch(
+        () => undefined,
+      );
+    }
+
+    emitLocalRealtimeSync('users');
+    emitLocalRealtimeSync('directory');
+
+    return {
+      user: updatedUser,
+      users: finalUsers,
+      directory: result.directory,
+    };
+  },
+
+  async adminDeleteAllUsers(appsScriptUrl?: string): Promise<{
     deletedCount: number;
     users: VolunteerUser[];
     shifts?: ShiftSlot[];
@@ -2333,17 +2562,22 @@ export const apiService = {
           }
         : staticBackend.adminDeleteAllUsers(memorySessionToken);
 
-    if (res.kind === 'ok') {
-      try {
-        staticBackend.adminDeleteAllUsers(memorySessionToken);
-      } catch {
-        // Ignore if static store does not have an active main admin session
-      }
-    }
+    // Always purge all non-admin accounts from local browser caches
+    staticBackend.purgeDeletedUsersFromLocalCache([], {
+      wipeAllNonAdmin: true,
+    });
 
     await deleteAllCloudUsers().catch((err) => {
       console.warn('[CloudCascade] Bulk delete cloud cleanup warning:', err);
     });
+
+    if (appsScriptUrl) {
+      void callAppsScriptPost(appsScriptUrl, {
+        action: 'deleteAllVolunteers',
+      }).catch((err) => {
+        console.warn('[AppsScript] Non-fatal deleteAllVolunteers mirror error:', err);
+      });
+    }
 
     emitLocalRealtimeSync('users');
     emitLocalRealtimeSync('schedule');

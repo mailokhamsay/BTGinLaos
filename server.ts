@@ -2537,10 +2537,15 @@ async function createServer() {
     res.json({ ok: true });
   });
 
-  // Get current authenticated profile
-  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res: Response) => {
+  // Get current authenticated profile (clears stale session cookie if the user was deleted)
+  app.get('/api/auth/me', (req: AuthedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ user: sanitizeUser(req.authUser!, req.authSession) });
+    if (!req.authUser) {
+      clearSessionCookie(req, res);
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    res.json({ user: sanitizeUser(req.authUser, req.authSession) });
   });
 
   // Update profile
@@ -4545,22 +4550,49 @@ async function createServer() {
         return;
       }
 
-      if (existing) {
-        usersById.delete(existing.id);
-        const pKey = phoneLookupKey(existing.phone || '');
-        if (pKey && usersByPhone.get(pKey)?.id === existing.id) {
-          usersByPhone.delete(pKey);
+      const targetPhoneKey = phoneLookupKey(fallbackMeta.phone || '');
+      const removedTargets: CascadeDeleteTarget[] = [fallbackMeta];
+
+      // Purge ALL matching accounts across normalized id, phone (020... vs 85620...), and lowercase email
+      for (const [uid, stored] of Array.from(usersById.entries())) {
+        if (uid === admin.id || isMainAdminUser(stored)) continue;
+        const storedPhoneKey = phoneLookupKey(stored.phone || '');
+        const storedEmailLower = (stored.email || '').trim().toLowerCase();
+        const matches =
+          uid === targetId ||
+          (existing && uid === existing.id) ||
+          (targetPhoneKey.length >= 7 && storedPhoneKey === targetPhoneKey) ||
+          (targetEmailLower && storedEmailLower === targetEmailLower);
+        if (matches) {
+          removedTargets.push({
+            id: stored.id,
+            fullName: stored.fullName,
+            nickname: stored.nickname,
+            phone: stored.phone,
+            email: stored.email,
+          });
+          usersById.delete(uid);
+          if (storedPhoneKey) {
+            usersByPhone.delete(storedPhoneKey);
+          }
         }
-      } else if (fallbackMeta.phone) {
-        const pKey = phoneLookupKey(fallbackMeta.phone);
-        const byPhone = pKey.length >= 7 ? usersByPhone.get(pKey) : undefined;
-        if (byPhone && byPhone.id !== admin.id && !isMainAdminUser(byPhone)) {
-          usersById.delete(byPhone.id);
+      }
+
+      if (targetPhoneKey.length >= 7) {
+        const byPhone = usersByPhone.get(targetPhoneKey);
+        if (!byPhone || (byPhone.id !== admin.id && !isMainAdminUser(byPhone))) {
+          usersByPhone.delete(targetPhoneKey);
+        }
+      }
+
+      // Prune any orphaned usersByPhone entries whose user ID is no longer in usersById
+      for (const [pKey, stored] of Array.from(usersByPhone.entries())) {
+        if (!usersById.has(stored.id)) {
           usersByPhone.delete(pKey);
         }
       }
 
-      const cascade = cascadeRemoveUsersFromState([fallbackMeta], admin, {
+      const cascade = cascadeRemoveUsersFromState(removedTargets, admin, {
         wipeAllNonAdmin: false,
       });
 
@@ -4593,6 +4625,132 @@ async function createServer() {
     },
   );
 
+  // Update a registered user's Preferred Role anytime (Admin ONLY)
+  // Supports Volunteer <-> Registration/Translation <-> Donation <-> Fundraising <-> Volunteer Lead <-> Admin
+  app.patch(
+    '/api/admin/registered-users/:userId/role',
+    requireAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const admin = req.authUser!;
+      const targetId = decodeURIComponent(String(req.params.userId || '')).trim();
+      const body = (req.body || {}) as {
+        preferredRole?: string;
+        phone?: string;
+        email?: string;
+        fullName?: string;
+        nickname?: string;
+        languages?: SpokenLanguages;
+        participationMode?: ParticipationMode;
+      };
+
+      const allowedRoles: VolunteerRole[] = [
+        'Volunteer',
+        'Registration/Translation',
+        'Donation',
+        'Fundraising',
+        'Volunteer Lead',
+        'Admin',
+      ];
+      const nextRole = allowedRoles.find((r) => r === body.preferredRole);
+      if (!targetId || !nextRole) {
+        res.status(400).json({
+          error:
+            'Valid user ID and role (Volunteer, Registration/Translation, Donation, Fundraising, Volunteer Lead, or Admin) are required.',
+        });
+        return;
+      }
+
+      let target = usersById.get(targetId);
+      if (!target && typeof body.phone === 'string') {
+        const pKey = phoneLookupKey(body.phone);
+        if (pKey.length >= 7) {
+          target = usersByPhone.get(pKey);
+        }
+      }
+      if (!target && typeof body.email === 'string' && body.email.trim()) {
+        const emailLower = body.email.trim().toLowerCase();
+        target = Array.from(usersById.values()).find(
+          (u) => (u.email || '').trim().toLowerCase() === emailLower,
+        );
+      }
+
+      // If user existed only in Cloud Firestore and not yet in Express memory, hydrate cleanly when phone + fullName provided
+      if (!target && typeof body.phone === 'string' && typeof body.fullName === 'string') {
+        const pKey = phoneLookupKey(body.phone);
+        const cleanName = body.fullName.trim().slice(0, 100);
+        if (pKey.length >= 7 && cleanName.length >= 2) {
+          const nowIso = new Date().toISOString();
+          const hydrated: StoredUser = {
+            id: targetId,
+            fullName: cleanName,
+            nickname:
+              typeof body.nickname === 'string' && body.nickname.trim()
+                ? body.nickname.trim().slice(0, 60)
+                : undefined,
+            phone: normalizePhoneDisplay(body.phone),
+            email:
+              typeof body.email === 'string' && body.email.trim()
+                ? body.email.trim().slice(0, 120)
+                : undefined,
+            languages:
+              body.languages === 'LA+EN' || body.languages === 'EN'
+                ? body.languages
+                : 'LA',
+            preferredRole: nextRole,
+            participationMode:
+              body.participationMode === 'online' ||
+              body.participationMode === 'core_team'
+                ? body.participationMode
+                : 'onsite',
+            passwordHash: hashSecret(crypto.randomBytes(24).toString('hex')),
+            createdAt: nowIso,
+            lastLoginAt: nowIso,
+          };
+          usersById.set(hydrated.id, hydrated);
+          usersByPhone.set(pKey, hydrated);
+          target = hydrated;
+        }
+      }
+
+      if (!target) {
+        res.status(404).json({ error: 'User account not found.' });
+        return;
+      }
+
+      if (target.id === admin.id) {
+        res.status(400).json({
+          error: 'You cannot change the role of your own active Admin session.',
+        });
+        return;
+      }
+
+      if (isMainAdminUser(target)) {
+        res.status(403).json({
+          error: 'The Main Admin account role cannot be modified.',
+        });
+        return;
+      }
+
+      target.preferredRole = nextRole;
+      rebuildDirectoryLeadersFromUsers();
+      saveStoreToDisk('users');
+
+      const allUsers = Array.from(usersById.values())
+        .map((u) => sanitizeUser(u, req.authSession))
+        .sort((a, b) =>
+          (b.lastLoginAt || b.createdAt).localeCompare(
+            a.lastLoginAt || a.createdAt,
+          ),
+        );
+
+      res.json({
+        user: sanitizeUser(target, req.authSession),
+        users: allUsers,
+        directory: directoryStore,
+      });
+    },
+  );
+
   // Delete all registered user accounts (Main Admin Google Sign-In mailokhamsay@gmail.com ONLY)
   // Keeps the active Main Admin account and performs full cascade removal across shifts, grants, directory, certificates, and notifications.
   app.delete(
@@ -4613,18 +4771,19 @@ async function createServer() {
           email: user.email,
         });
         usersById.delete(id);
-        const pKey = phoneLookupKey(user.phone || '');
-        if (pKey && usersByPhone.get(pKey)?.id === id) {
-          usersByPhone.delete(pKey);
-        }
         deletedCount += 1;
       }
 
-      // Ensure Main Admin's phone lookup stays registered
-      const adminPhoneKey = phoneLookupKey(mainAdmin.phone || '');
-      if (adminPhoneKey.length >= 7) {
-        usersByPhone.set(adminPhoneKey, mainAdmin);
+      // Rebuild usersByPhone strictly from remaining protected Admin entries
+      usersByPhone.clear();
+      for (const remaining of usersById.values()) {
+        const pKey = phoneLookupKey(remaining.phone || '');
+        if (pKey.length >= 7) {
+          usersByPhone.set(pKey, remaining);
+        }
       }
+      resetAttemptTracker.clear();
+      adminMismatchTracker.clear();
 
       const cascade = cascadeRemoveUsersFromState(removedTargets, mainAdmin, {
         wipeAllNonAdmin: true,

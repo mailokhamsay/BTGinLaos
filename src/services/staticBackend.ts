@@ -4929,6 +4929,10 @@ export const staticBackend = {
 
     cascadeRemoveUsersFromStaticStore(store, [resolvedTarget], admin, false);
     saveStore(store);
+    this.purgeBrowserStorageForDeletedUsers([resolvedTarget], {
+      wipeAllNonAdmin: false,
+      protectedUserId: admin.id,
+    });
 
     const isGoogleMainAdminSession = Boolean(meta?.isGoogleMainAdminSession);
     return {
@@ -4961,6 +4965,314 @@ export const staticBackend = {
           (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
         ),
     };
+  },
+
+  adminUpdateUserRole(
+    target: {
+      id: string;
+      fullName?: string;
+      nickname?: string;
+      phone?: string;
+      email?: string;
+      languages?: SpokenLanguages;
+      participationMode?: ParticipationMode;
+      preferredRole?: VolunteerRole;
+    },
+    nextRole: VolunteerRole,
+    tokenOverride?: string | null,
+  ): {
+    user: VolunteerUser;
+    users: VolunteerUser[];
+    directory: StaticSupportDirectoryState;
+  } {
+    const store = loadStore();
+    const admin = requireAdminUser(store, tokenOverride);
+    const meta = getStoredSessionMeta(tokenOverride);
+    const allowedRoles: VolunteerRole[] = [
+      'Volunteer',
+      'Registration/Translation',
+      'Donation',
+      'Fundraising',
+      'Volunteer Lead',
+      'Admin',
+    ];
+    if (!allowedRoles.includes(nextRole)) {
+      throw new StaticApiError('Invalid role selected.');
+    }
+
+    const targetId = String(target.id || '').trim();
+    const targetPhoneKey = phoneLookupKey(target.phone || '');
+    const targetEmailLower = (target.email || '').trim().toLowerCase();
+
+    let existing =
+      store.users.find((u) => u.id === targetId) ||
+      (targetPhoneKey.length >= 7
+        ? store.users.find((u) => phoneLookupKey(u.phone || '') === targetPhoneKey)
+        : undefined) ||
+      (targetEmailLower
+        ? store.users.find(
+            (u) => (u.email || '').trim().toLowerCase() === targetEmailLower,
+          )
+        : undefined);
+
+    if (!existing && target.fullName?.trim() && targetPhoneKey.length >= 7) {
+      const nowIso = new Date().toISOString();
+      const hydrated: StoredStaticUser = {
+        id: targetId || `vol-${Date.now().toString(36)}`,
+        fullName: target.fullName.trim().slice(0, 100),
+        nickname: target.nickname?.trim().slice(0, 60) || undefined,
+        phone: normalizePhone(target.phone || ''),
+        email: target.email?.trim().slice(0, 120) || undefined,
+        languages: normalizeSpokenLanguages(target.languages),
+        preferredRole: nextRole,
+        participationMode:
+          target.participationMode === 'online' ||
+          target.participationMode === 'core_team'
+            ? target.participationMode
+            : 'onsite',
+        passwordHash: '',
+        createdAt: nowIso,
+        lastLoginAt: nowIso,
+      };
+      store.users.push(hydrated);
+      existing = hydrated;
+    }
+
+    if (!existing) {
+      throw new StaticApiError('User account not found.');
+    }
+    if (existing.id === admin.id) {
+      throw new StaticApiError(
+        'You cannot change the role of your own active Admin session.',
+      );
+    }
+    if (isMainAdminUser(existing)) {
+      throw new StaticApiError('The Main Admin account role cannot be modified.');
+    }
+
+    existing.preferredRole = nextRole;
+    upsertUserIntoDirectoryLeaders(store, existing);
+    saveStore(store);
+
+    const isGoogleMainAdminSession = Boolean(meta?.isGoogleMainAdminSession);
+    return {
+      user: sanitizeUser(existing, false),
+      users: store.users
+        .map((u) =>
+          sanitizeUser(
+            u,
+            Boolean(
+              isGoogleMainAdminSession &&
+                u.id === admin.id &&
+                (u.email || '').trim().toLowerCase() === ADMIN_EMAIL,
+            ),
+          ),
+        )
+        .sort((a, b) =>
+          (b.lastLoginAt || b.createdAt).localeCompare(
+            a.lastLoginAt || a.createdAt,
+          ),
+        ),
+      directory: store.directory,
+    };
+  },
+
+  syncUserRoleInLocalCache(updatedUser: VolunteerUser): void {
+    try {
+      const store = loadStore();
+      const pKey = phoneLookupKey(updatedUser.phone || '');
+      const emailLower = (updatedUser.email || '').trim().toLowerCase();
+      const existing =
+        store.users.find((u) => u.id === updatedUser.id) ||
+        (pKey.length >= 7
+          ? store.users.find((u) => phoneLookupKey(u.phone || '') === pKey)
+          : undefined) ||
+        (emailLower
+          ? store.users.find(
+              (u) => (u.email || '').trim().toLowerCase() === emailLower,
+            )
+          : undefined);
+      if (existing) {
+        existing.preferredRole = updatedUser.preferredRole;
+        existing.fullName = updatedUser.fullName || existing.fullName;
+        existing.nickname = updatedUser.nickname;
+        existing.languages = normalizeSpokenLanguages(updatedUser.languages);
+        upsertUserIntoDirectoryLeaders(store, existing);
+      } else if (updatedUser.fullName && pKey.length >= 7) {
+        const nowIso = new Date().toISOString();
+        const hydrated: StoredStaticUser = {
+          id: updatedUser.id,
+          fullName: updatedUser.fullName,
+          nickname: updatedUser.nickname,
+          phone: normalizePhone(updatedUser.phone),
+          email: updatedUser.email,
+          avatarId: updatedUser.avatarId,
+          languages: normalizeSpokenLanguages(updatedUser.languages),
+          preferredRole: updatedUser.preferredRole,
+          participationMode: updatedUser.participationMode || 'onsite',
+          passwordHash: '',
+          createdAt: updatedUser.createdAt || nowIso,
+          lastLoginAt: updatedUser.lastLoginAt || nowIso,
+        };
+        store.users.push(hydrated);
+        upsertUserIntoDirectoryLeaders(store, hydrated);
+      }
+      saveStore(store);
+    } catch {
+      // Ignore storage errors
+    }
+  },
+
+  purgeBrowserStorageForDeletedUsers(
+    targets: Array<{
+      id?: string;
+      phone?: string;
+      email?: string;
+    }>,
+    options?: { wipeAllNonAdmin?: boolean; protectedUserId?: string },
+  ): void {
+    try {
+      const wipeAllNonAdmin = Boolean(options?.wipeAllNonAdmin);
+      const protectedUserId = options?.protectedUserId || '';
+      const targetIds = new Set(
+        targets.map((t) => String(t.id || '').trim()).filter(Boolean),
+      );
+      const targetPhoneKeys = new Set(
+        targets
+          .map((t) => phoneLookupKey(t.phone || ''))
+          .filter((k) => k.length >= 7),
+      );
+      const targetEmails = new Set(
+        targets
+          .map((t) => String(t.email || '').trim().toLowerCase())
+          .filter(Boolean),
+      );
+
+      // Clear active static session token if it belonged to a deleted account
+      const activeMeta = getStoredSessionMeta();
+      if (activeMeta?.userId && activeMeta.userId !== protectedUserId) {
+        const store = loadStore();
+        const activeUser = store.users.find((u) => u.id === activeMeta.userId);
+        const activeIsMainAdmin = Boolean(
+          activeUser && isMainAdminUser(activeUser),
+        );
+        if (!activeIsMainAdmin) {
+          const activeMatchesTarget =
+            wipeAllNonAdmin ||
+            !activeUser ||
+            targetIds.has(activeMeta.userId) ||
+            (activeUser &&
+              targetPhoneKeys.has(phoneLookupKey(activeUser.phone || ''))) ||
+            (activeUser &&
+              targetEmails.has((activeUser.email || '').trim().toLowerCase()));
+          if (activeMatchesTarget) {
+            window.localStorage.removeItem(STATIC_SESSION_KEY);
+          }
+        }
+      }
+
+      // Clear per-user followed-shift localStorage keys
+      for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
+        const key = window.localStorage.key(i);
+        if (!key || !key.startsWith('btg_followed_shifts_')) continue;
+        const suffix = key.slice('btg_followed_shifts_'.length);
+        if (suffix === 'guest' || (protectedUserId && suffix === protectedUserId)) {
+          continue;
+        }
+        if (wipeAllNonAdmin || targetIds.has(suffix)) {
+          window.localStorage.removeItem(key);
+        }
+      }
+
+      // Clear any sessionStorage entries belonging to deleted users
+      try {
+        for (let i = window.sessionStorage.length - 1; i >= 0; i -= 1) {
+          const key = window.sessionStorage.key(i);
+          if (!key) continue;
+          const lowerKey = key.toLowerCase();
+          if (
+            lowerKey.startsWith('btg_') ||
+            Array.from(targetIds).some((id) => key.includes(id))
+          ) {
+            window.sessionStorage.removeItem(key);
+          }
+        }
+      } catch {
+        // Ignore sessionStorage restrictions
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  },
+
+  purgeDeletedUsersFromLocalCache(
+    targets: Array<{
+      id?: string;
+      fullName?: string;
+      nickname?: string;
+      phone?: string;
+      email?: string;
+    }>,
+    options?: { wipeAllNonAdmin?: boolean },
+  ): void {
+    try {
+      const store = loadStore();
+      const wipeAllNonAdmin = Boolean(options?.wipeAllNonAdmin);
+      const targetIds = new Set(
+        targets.map((t) => String(t.id || '').trim()).filter(Boolean),
+      );
+      const targetPhoneKeys = new Set(
+        targets
+          .map((t) => phoneLookupKey(t.phone || ''))
+          .filter((k) => k.length >= 7),
+      );
+      const targetEmails = new Set(
+        targets
+          .map((t) => String(t.email || '').trim().toLowerCase())
+          .filter(Boolean),
+      );
+
+      const keptAdmin =
+        store.users.find((u) => isMainAdminUser(u)) ||
+        store.users.find((u) => u.preferredRole === 'Admin') ||
+        ({
+          id: 'main-admin-guard',
+          fullName: 'Main Admin',
+          phone: '02098007890',
+          email: ADMIN_EMAIL,
+          languages: 'LA+EN',
+          preferredRole: 'Admin',
+          participationMode: 'core_team',
+          passwordHash: '',
+          createdAt: '',
+          lastLoginAt: '',
+        } as StoredStaticUser);
+
+      store.users = store.users.filter((u) => {
+        if (isMainAdminUser(u)) return true;
+        if (wipeAllNonAdmin) return false;
+        if (targetIds.has(u.id)) return false;
+        const pKey = phoneLookupKey(u.phone || '');
+        if (pKey.length >= 7 && targetPhoneKeys.has(pKey)) return false;
+        const em = (u.email || '').trim().toLowerCase();
+        if (em && targetEmails.has(em)) return false;
+        return true;
+      });
+
+      cascadeRemoveUsersFromStaticStore(
+        store,
+        targets,
+        keptAdmin,
+        wipeAllNonAdmin,
+      );
+      saveStore(store);
+      this.purgeBrowserStorageForDeletedUsers(targets, {
+        wipeAllNonAdmin,
+        protectedUserId: keptAdmin.id,
+      });
+    } catch {
+      // Ignore local cache errors
+    }
   },
 
   adminDeleteAllUsers(tokenOverride?: string | null): {
@@ -5002,6 +5314,10 @@ export const staticBackend = {
 
     cascadeRemoveUsersFromStaticStore(store, removedTargets, viewer, true);
     saveStore(store);
+    this.purgeBrowserStorageForDeletedUsers(removedTargets, {
+      wipeAllNonAdmin: true,
+      protectedUserId: viewer.id,
+    });
 
     return {
       deletedCount,

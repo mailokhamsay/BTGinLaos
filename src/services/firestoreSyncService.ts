@@ -1289,23 +1289,31 @@ export type CloudCascadeDeleteTarget = {
   email?: string;
 };
 
+async function isVerifiedCloudAdmin(): Promise<boolean> {
+  if (!isFirebaseReady() || !db || !auth?.currentUser?.emailVerified) {
+    return false;
+  }
+  if (isFirebaseAdminUser()) return true;
+  try {
+    const grantSnap = await getDoc(doc(db, 'admins', auth.currentUser.uid));
+    return grantSnap.exists();
+  } catch {
+    return false;
+  }
+}
+
 export async function deleteCloudUsersCascade(
   targets: CloudCascadeDeleteTarget[],
   options?: { deleteAllNonAdmin?: boolean },
 ): Promise<number> {
-  if (
-    !isFirebaseReady() ||
-    !db ||
-    !auth?.currentUser?.emailVerified ||
-    (auth.currentUser.email || '').toLowerCase() !== ADMIN_EMAIL
-  ) {
+  if (!isFirebaseReady() || !db || !(await isVerifiedCloudAdmin())) {
     return 0;
   }
 
   const deleteAllNonAdmin = Boolean(options?.deleteAllNonAdmin);
   if (!deleteAllNonAdmin && targets.length === 0) return 0;
 
-  const currentUid = auth.currentUser.uid;
+  const currentUid = auth!.currentUser!.uid;
   const adminPhoneKey = '02098007890';
   const adminNameKeys = new Set<string>();
   const addAdminName = (raw?: string | null) => {
@@ -1315,7 +1323,7 @@ export async function deleteCloudUsersCascade(
     const norm = normalizeLeaderName(raw).trim().toLowerCase();
     if (norm) adminNameKeys.add(norm);
   };
-  addAdminName(auth.currentUser.displayName);
+  addAdminName(auth?.currentUser?.displayName);
 
   const targetIds = new Set<string>();
   const targetPhoneKeys = new Set<string>();
@@ -1455,6 +1463,27 @@ export async function deleteCloudUsersCascade(
       cachedAdminAccountsAt = 0;
       cachedAccountByKey.clear();
     } else {
+      // Directly delete any computed targetAccountKeys even if not in the first 500 query snapshot
+      const deletedDocIds = new Set(accountDocsToDelete.map((d) => d.id));
+      for (const accKey of targetAccountKeys) {
+        if (!deletedDocIds.has(accKey)) {
+          try {
+            await deleteDoc(doc(db, 'volunteerAccounts', accKey));
+          } catch {
+            // Ignore missing account doc
+          }
+        }
+        try {
+          await deleteDoc(doc(db, 'publicLeaders', accKey));
+        } catch {
+          // Ignore missing publicLeader doc
+        }
+        try {
+          await deleteDoc(doc(db, 'leadGrants', accKey));
+        } catch {
+          // Ignore missing leadGrant doc
+        }
+      }
       for (const emailKey of targetEmailKeys) {
         try {
           await deleteDoc(doc(db, 'volunteerAccountEmails', emailKey));
@@ -1474,6 +1503,11 @@ export async function deleteCloudUsersCascade(
       for (const accKey of targetAccountKeys) {
         cachedAccountByKey.delete(accKey);
       }
+      cachedCloudPublicLeaders = cachedCloudPublicLeaders.filter((l) => {
+        const lPhone = normalizePhoneKey(l.phone || '');
+        if (lPhone.length >= 7 && targetPhoneKeys.has(lPhone)) return false;
+        return true;
+      });
     }
 
     // 3. Delete matching /leadGrants
@@ -2250,6 +2284,155 @@ export async function upsertCloudVolunteerAccount(
     console.warn('[CloudAuth] Non-fatal cloud profile sync error:', error);
     return false;
   }
+}
+
+export async function adminUpdateCloudUserRole(
+  user: VolunteerUser,
+  nextRole: VolunteerUser['preferredRole'],
+): Promise<boolean> {
+  if (!isFirebaseReady() || !db) return false;
+  const phoneNormalized = normalizePhoneKey(user.phone || '');
+  const accountKey = await computePhoneAccountKey(user.phone || '');
+  if (phoneNormalized.length < 7 || !accountKey) return false;
+
+  const updatedUser: VolunteerUser = {
+    ...user,
+    preferredRole: nextRole,
+  };
+
+  try {
+    const accountRef = doc(db, 'volunteerAccounts', accountKey);
+    const snap = await getDocFromServer(accountRef);
+    if (snap.exists()) {
+      await updateDoc(accountRef, {
+        preferredRole: nextRole,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    cachedAccountByKey.set(accountKey, updatedUser);
+    cachedAdminAccounts = cachedAdminAccounts.map((acc) =>
+      acc.id === updatedUser.id ||
+      normalizePhoneKey(acc.phone || '') === phoneNormalized
+        ? updatedUser
+        : acc,
+    );
+    cachedAdminAccountsAt = 0;
+
+    // Immediately add or remove user from Direct Contact to Volunteer Leaders (/publicLeaders)
+    await syncCloudPublicLeaderForUser(updatedUser).catch(() => undefined);
+
+    // Keep /appConfig/directory.leaders aligned if Admin has write access
+    if (cachedCloudDirectory && (await isVerifiedCloudAdmin())) {
+      const currentLeaders = cachedCloudDirectory.leaders || [];
+      const filtered = currentLeaders.filter(
+        (l) => normalizePhoneKey(l.phone || '') !== phoneNormalized,
+      );
+      if (isRegisteredVolunteerLeaderRole(nextRole) && updatedUser.fullName.trim()) {
+        filtered.push({
+          name: updatedUser.fullName.trim(),
+          nickname: updatedUser.nickname?.trim() || undefined,
+          roleTitleEn: 'Volunteer Lead',
+          roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
+          phone: normalizePhoneDisplay(updatedUser.phone),
+          languages:
+            updatedUser.languages === 'LA' ||
+            updatedUser.languages === 'EN' ||
+            updatedUser.languages === 'LA+EN'
+              ? updatedUser.languages
+              : 'LA+EN',
+        });
+      }
+      const nextLeaders = dedupeLeaderContactsByPhone(filtered);
+      const updatedDir: SupportDirectoryState = {
+        ...cachedCloudDirectory,
+        leaders: nextLeaders,
+      };
+      await saveCloudDirectory(updatedDir).catch(() => undefined);
+      cachedCloudDirectory = updatedDir;
+    }
+
+    return true;
+  } catch (error) {
+    console.warn('[CloudAuth] Non-fatal admin role update error:', error);
+    return false;
+  }
+}
+
+export async function fetchCloudVolunteerAccountByPhone(
+  phone: string,
+): Promise<{
+  reachable: boolean;
+  exists: boolean;
+  user: VolunteerUser | null;
+}> {
+  if (!isFirebaseReady() || !db) {
+    return { reachable: false, exists: false, user: null };
+  }
+  const accountKey = await computePhoneAccountKey(phone);
+  if (!accountKey) {
+    return { reachable: false, exists: false, user: null };
+  }
+  try {
+    const snap = await getDocFromServer(
+      doc(db, 'volunteerAccounts', accountKey),
+    );
+    if (!snap.exists()) {
+      cachedAccountByKey.delete(accountKey);
+      return { reachable: true, exists: false, user: null };
+    }
+    const user = docToVolunteerUser(snap.data() as Record<string, unknown>);
+    cachedAccountByKey.set(accountKey, user);
+    return { reachable: true, exists: true, user };
+  } catch {
+    return { reachable: false, exists: false, user: null };
+  }
+}
+
+/**
+ * Lightweight single-doc realtime subscription to the signed-in user's own
+ * `/volunteerAccounts/{accountKey}` document. Delivers immediate role upgrades
+ * and instant auto-logout when an Admin deletes the account from any device.
+ */
+export function subscribeMyCloudAccount(
+  phone: string,
+  handlers: {
+    onUpdate: (user: VolunteerUser) => void;
+    onDeleted: () => void;
+  },
+): () => void {
+  if (!isFirebaseReady() || !db) return () => undefined;
+  let cancelled = false;
+  let unsubSnap: (() => void) | null = null;
+  let sawExisting = false;
+
+  void computePhoneAccountKey(phone).then((accountKey) => {
+    if (cancelled || !accountKey || !db) return;
+    const accountRef = doc(db, 'volunteerAccounts', accountKey);
+    unsubSnap = onSnapshot(
+      accountRef,
+      { includeMetadataChanges: true },
+      (snap) => {
+        if (cancelled) return;
+        if (snap.exists()) {
+          sawExisting = true;
+          const user = docToVolunteerUser(snap.data() as Record<string, unknown>);
+          cachedAccountByKey.set(accountKey, user);
+          handlers.onUpdate(user);
+        } else if (!snap.metadata.fromCache && sawExisting) {
+          cachedAccountByKey.delete(accountKey);
+          handlers.onDeleted();
+        }
+      },
+      () => {
+        // Ignore transient offline errors
+      },
+    );
+  });
+
+  return () => {
+    cancelled = true;
+    if (unsubSnap) unsubSnap();
+  };
 }
 
 export async function checkCloudVolunteerPhoneExists(
