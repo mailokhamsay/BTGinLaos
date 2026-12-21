@@ -141,6 +141,10 @@ function stripUndefinedDeep<T>(value: T): T {
     return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
   }
   if (value && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return value;
+    }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (v !== undefined) {
@@ -2951,19 +2955,21 @@ export async function createCloudCommunityChatMessage(params: {
     ? params.user.preferredRole
     : 'Volunteer';
 
-  const payload = stripUndefinedDeep({
-    id: docId,
-    authorId,
-    authorAccountKey:
-      authorAccountKey && VALID_ACCOUNT_KEY_RE.test(authorAccountKey)
-        ? authorAccountKey
-        : undefined,
-    authorNickname,
-    authorAvatarId,
-    authorRole,
-    text: cleanText.slice(0, COMMUNITY_CHAT_MAX_LENGTH),
+  const payload: Record<string, unknown> = {
+    ...stripUndefinedDeep({
+      id: docId,
+      authorId,
+      authorAccountKey:
+        authorAccountKey && VALID_ACCOUNT_KEY_RE.test(authorAccountKey)
+          ? authorAccountKey
+          : undefined,
+      authorNickname,
+      authorAvatarId,
+      authorRole,
+      text: cleanText.slice(0, COMMUNITY_CHAT_MAX_LENGTH),
+    }),
     createdAt: serverTimestamp(),
-  });
+  };
 
   const docPath = `communityChat/${docId}`;
   try {
