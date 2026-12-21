@@ -7,13 +7,17 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
   type FieldValue,
+  type QueryDocumentSnapshot,
   type Timestamp,
 } from 'firebase/firestore';
 import {
@@ -23,14 +27,18 @@ import {
   isFirebaseReady,
   OperationType,
 } from '../firebase.ts';
-import type {
-  ActivityIdea,
-  CertificateVerificationRecord,
-  LeaderContact,
-  ShiftParticipant,
-  ShiftSlot,
-  SpokenLanguages,
-  VolunteerUser,
+import {
+  COMMUNITY_CHAT_MAX_LENGTH,
+  COMMUNITY_CHAT_PAGE_SIZE,
+  type ActivityIdea,
+  type CertificateVerificationRecord,
+  type CommunityChatMessage,
+  type LeaderContact,
+  type ShiftParticipant,
+  type ShiftSlot,
+  type SpokenLanguages,
+  type VolunteerRole,
+  type VolunteerUser,
 } from '../types/volunteer.ts';
 import type { GuidelineSection } from '../data/guidelinesData.ts';
 import type { SupportDirectoryState } from './apiService.ts';
@@ -2756,3 +2764,240 @@ export async function publishAllStateToCloud(params: {
   }
   return true;
 }
+
+const VALID_CHAT_ROLES: ReadonlySet<VolunteerRole> = new Set<VolunteerRole>([
+  'Volunteer Lead',
+  'Volunteer',
+  'Registration/Translation',
+  'Donation',
+  'Fundraising',
+  'Admin',
+]);
+
+export function resolveChatAuthorNickname(user: {
+  nickname?: string | null;
+  fullName?: string | null;
+}): string {
+  const nick = (user.nickname || '').trim();
+  if (nick) return nick.slice(0, 80);
+  const full = (user.fullName || '').trim();
+  if (full) {
+    const firstWord = full.split(/\s+/)[0] || full;
+    return firstWord.slice(0, 80);
+  }
+  return 'Volunteer';
+}
+
+function docToCommunityChatMessage(
+  snap: QueryDocumentSnapshot<DocumentData>,
+): CommunityChatMessage | null {
+  const raw = snap.data() as Record<string, unknown>;
+  const text = typeof raw.text === 'string' ? raw.text.trim() : '';
+  if (!text) return null;
+  const rawRole = String(raw.authorRole || 'Volunteer') as VolunteerRole;
+  const authorRole: VolunteerRole = VALID_CHAT_ROLES.has(rawRole)
+    ? rawRole
+    : 'Volunteer';
+  const createdRaw = raw.createdAt as
+    | { toDate?: () => Date }
+    | string
+    | undefined;
+  const createdAt =
+    createdRaw && typeof createdRaw === 'object' && typeof createdRaw.toDate === 'function'
+      ? createdRaw.toDate().toISOString()
+      : typeof createdRaw === 'string' && createdRaw
+        ? createdRaw
+        : new Date().toISOString();
+
+  const accountKey =
+    typeof raw.authorAccountKey === 'string' &&
+    VALID_ACCOUNT_KEY_RE.test(raw.authorAccountKey)
+      ? raw.authorAccountKey
+      : undefined;
+
+  return stripUndefinedDeep({
+    id: String(raw.id || snap.id).slice(0, 128),
+    authorId: String(raw.authorId || 'unknown').slice(0, 128),
+    authorAccountKey: accountKey,
+    authorNickname: String(raw.authorNickname || 'Volunteer').slice(0, 80),
+    authorAvatarId:
+      typeof raw.authorAvatarId === 'string' && raw.authorAvatarId.trim()
+        ? raw.authorAvatarId.trim().slice(0, 40)
+        : undefined,
+    authorRole,
+    text: text.slice(0, COMMUNITY_CHAT_MAX_LENGTH),
+    createdAt,
+  });
+}
+
+export type CloudChatCursor = QueryDocumentSnapshot<DocumentData>;
+
+export function subscribeCloudCommunityChat(
+  callbacks: {
+    onMessages: (payload: {
+      messages: CommunityChatMessage[];
+      oldestCursor: CloudChatCursor | null;
+      hasMore: boolean;
+    }) => void;
+    onError?: (error: unknown) => void;
+  },
+  pageSize = COMMUNITY_CHAT_PAGE_SIZE,
+): () => void {
+  if (!isFirebaseReady() || !db) return () => {};
+  const boundedLimit = Math.max(1, Math.min(50, Math.floor(pageSize)));
+  const chatPath = 'communityChat';
+  const q = query(
+    collection(db, chatPath),
+    orderBy('createdAt', 'desc'),
+    limit(boundedLimit),
+  );
+
+  const unsubscribe = onSnapshot(
+    q,
+    (snapshot) => {
+      const descList = snapshot.docs
+        .map(docToCommunityChatMessage)
+        .filter((m): m is CommunityChatMessage => Boolean(m));
+      const oldestCursor =
+        snapshot.docs.length > 0
+          ? snapshot.docs[snapshot.docs.length - 1]
+          : null;
+      callbacks.onMessages({
+        messages: descList.reverse(),
+        oldestCursor,
+        hasMore: snapshot.docs.length >= boundedLimit,
+      });
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, chatPath);
+      } catch (wrapped) {
+        callbacks.onError?.(wrapped);
+      }
+    },
+  );
+
+  return unsubscribe;
+}
+
+export async function fetchOlderCloudCommunityChat(
+  afterCursor: CloudChatCursor,
+  pageSize = COMMUNITY_CHAT_PAGE_SIZE,
+): Promise<{
+  messages: CommunityChatMessage[];
+  nextCursor: CloudChatCursor | null;
+  hasMore: boolean;
+}> {
+  if (!isFirebaseReady() || !db) {
+    return { messages: [], nextCursor: null, hasMore: false };
+  }
+  const boundedLimit = Math.max(1, Math.min(50, Math.floor(pageSize)));
+  const chatPath = 'communityChat';
+  try {
+    const q = query(
+      collection(db, chatPath),
+      orderBy('createdAt', 'desc'),
+      startAfter(afterCursor),
+      limit(boundedLimit),
+    );
+    const snapshot = await getDocs(q);
+    const descList = snapshot.docs
+      .map(docToCommunityChatMessage)
+      .filter((m): m is CommunityChatMessage => Boolean(m));
+    const nextCursor =
+      snapshot.docs.length > 0
+        ? snapshot.docs[snapshot.docs.length - 1]
+        : null;
+    return {
+      messages: descList.reverse(),
+      nextCursor,
+      hasMore: snapshot.docs.length >= boundedLimit,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, chatPath);
+  }
+}
+
+export async function createCloudCommunityChatMessage(params: {
+  id?: string;
+  user: VolunteerUser;
+  text: string;
+}): Promise<CommunityChatMessage> {
+  if (!isFirebaseReady() || !db) {
+    throw new Error('Cloud chat sync is unavailable.');
+  }
+  const cleanText = params.text.trim();
+  if (!cleanText || cleanText.length > COMMUNITY_CHAT_MAX_LENGTH) {
+    throw new Error(
+      `Message must be between 1 and ${COMMUNITY_CHAT_MAX_LENGTH} characters.`,
+    );
+  }
+
+  const rawId =
+    params.id?.trim() ||
+    `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const docId = sanitizeFirestoreId(rawId, 'chat');
+  const authorId = sanitizeFirestoreId(params.user.id || 'vol', 'vol');
+  const authorAccountKey = params.user.phone
+    ? await computePhoneAccountKey(params.user.phone)
+    : undefined;
+  const authorNickname = resolveChatAuthorNickname(params.user);
+  const authorAvatarId = params.user.avatarId?.trim()
+    ? params.user.avatarId.trim().slice(0, 40)
+    : undefined;
+  const authorRole: VolunteerRole = VALID_CHAT_ROLES.has(
+    params.user.preferredRole,
+  )
+    ? params.user.preferredRole
+    : 'Volunteer';
+
+  const payload = stripUndefinedDeep({
+    id: docId,
+    authorId,
+    authorAccountKey:
+      authorAccountKey && VALID_ACCOUNT_KEY_RE.test(authorAccountKey)
+        ? authorAccountKey
+        : undefined,
+    authorNickname,
+    authorAvatarId,
+    authorRole,
+    text: cleanText.slice(0, COMMUNITY_CHAT_MAX_LENGTH),
+    createdAt: serverTimestamp(),
+  });
+
+  const docPath = `communityChat/${docId}`;
+  try {
+    await setDoc(doc(db, 'communityChat', docId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, docPath);
+  }
+
+  return stripUndefinedDeep({
+    id: docId,
+    authorId,
+    authorAccountKey:
+      authorAccountKey && VALID_ACCOUNT_KEY_RE.test(authorAccountKey)
+        ? authorAccountKey
+        : undefined,
+    authorNickname,
+    authorAvatarId,
+    authorRole,
+    text: cleanText.slice(0, COMMUNITY_CHAT_MAX_LENGTH),
+    createdAt: new Date().toISOString(),
+  });
+}
+
+export async function deleteCloudCommunityChatMessage(
+  messageId: string,
+): Promise<boolean> {
+  if (!isFirebaseReady() || !db) return false;
+  const docId = sanitizeFirestoreId(messageId, 'chat');
+  const docPath = `communityChat/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'communityChat', docId));
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+

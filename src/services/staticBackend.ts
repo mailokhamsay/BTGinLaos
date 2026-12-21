@@ -13,28 +13,31 @@ import {
   normalizePhoneDisplay,
   normalizePhoneKey,
 } from '../utils/phoneAuth.ts';
-import type {
-  CertificateType,
-  CertificateVerificationRecord,
-  DuplicateCheckResult,
-  DuplicateMatchCandidate,
-  DuplicateMatchReason,
-  LeaderContact,
-  ParticipationMode,
-  PeerProfileTarget,
-  PublicPeerProfile,
-  RegistrationDeskType,
-  ShiftCategory,
-  ShiftNotification,
-  ShiftNotificationAction,
-  ShiftParticipant,
-  ShiftSlot,
-  ShiftStatus,
-  SpokenLanguages,
-  TimePeriod,
-  VolunteerRole,
-  VolunteerLeadGrant,
-  VolunteerUser,
+import {
+  COMMUNITY_CHAT_MAX_LENGTH,
+  COMMUNITY_CHAT_PAGE_SIZE,
+  type CertificateType,
+  type CertificateVerificationRecord,
+  type CommunityChatMessage,
+  type DuplicateCheckResult,
+  type DuplicateMatchCandidate,
+  type DuplicateMatchReason,
+  type LeaderContact,
+  type ParticipationMode,
+  type PeerProfileTarget,
+  type PublicPeerProfile,
+  type RegistrationDeskType,
+  type ShiftCategory,
+  type ShiftNotification,
+  type ShiftNotificationAction,
+  type ShiftParticipant,
+  type ShiftSlot,
+  type ShiftStatus,
+  type SpokenLanguages,
+  type TimePeriod,
+  type VolunteerRole,
+  type VolunteerLeadGrant,
+  type VolunteerUser,
 } from '../types/volunteer.ts';
 import {
   computeVolunteerAttendanceSummary,
@@ -99,6 +102,7 @@ interface StaticStoreState {
   directory: StaticSupportDirectoryState;
   certificateApprovals: CertificateVerificationRecord[];
   notifications: ShiftNotification[];
+  chatMessages?: CommunityChatMessage[];
   volunteerLeadGrants?: StoredStaticLeadGrant[];
   migratedLeadGrantsToDirectory?: boolean;
   freshLeaderResetV1?: boolean;
@@ -5852,5 +5856,102 @@ export const staticBackend = {
     });
     saveStore(store);
     return getNotificationsForViewer(store, user);
+  },
+
+  getCommunityChatMessages(options?: {
+    limit?: number;
+    before?: string;
+  }): { messages: CommunityChatMessage[]; hasMore: boolean } {
+    const store = loadStore();
+    const pageLimit = Math.max(
+      1,
+      Math.min(
+        COMMUNITY_CHAT_PAGE_SIZE,
+        Math.floor(options?.limit || COMMUNITY_CHAT_PAGE_SIZE),
+      ),
+    );
+    const list = Array.isArray(store.chatMessages) ? store.chatMessages : [];
+    const sorted = [...list].sort((a, b) => {
+      const tDiff = a.createdAt.localeCompare(b.createdAt);
+      return tDiff !== 0 ? tDiff : a.id.localeCompare(b.id);
+    });
+    let pool = sorted;
+    if (options?.before) {
+      const idx = sorted.findIndex((m) => m.id === options.before);
+      pool =
+        idx >= 0
+          ? sorted.slice(0, idx)
+          : sorted.filter((m) => m.createdAt < options.before!);
+    }
+    const startIdx = Math.max(0, pool.length - pageLimit);
+    return {
+      messages: pool.slice(startIdx).map((m) => ({
+        id: m.id,
+        authorId: m.authorId,
+        ...(m.authorAccountKey ? { authorAccountKey: m.authorAccountKey } : {}),
+        authorNickname: m.authorNickname,
+        ...(m.authorAvatarId ? { authorAvatarId: m.authorAvatarId } : {}),
+        authorRole: m.authorRole,
+        text: m.text,
+        createdAt: m.createdAt,
+      })),
+      hasMore: startIdx > 0,
+    };
+  },
+
+  sendCommunityChatMessage(
+    params: { text: string; viewerOverride?: VolunteerUser | null; messageOverride?: CommunityChatMessage },
+    tokenOverride?: string | null,
+  ): CommunityChatMessage {
+    const store = loadStore();
+    const user =
+      params.viewerOverride || requireAuthUser(store, tokenOverride);
+    const cleanText = params.text.trim();
+    if (!cleanText || cleanText.length > COMMUNITY_CHAT_MAX_LENGTH) {
+      throw new StaticApiError(
+        `Message must be between 1 and ${COMMUNITY_CHAT_MAX_LENGTH} characters.`,
+      );
+    }
+    const nickname =
+      user.nickname?.trim().slice(0, 80) ||
+      (user.fullName?.trim().split(/\s+/)[0] || 'Volunteer').slice(0, 80);
+
+    const msg: CommunityChatMessage = params.messageOverride || {
+      id: `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+      authorId: user.id,
+      authorNickname: nickname,
+      ...(user.avatarId ? { authorAvatarId: user.avatarId } : {}),
+      authorRole: user.preferredRole,
+      text: cleanText,
+      createdAt: new Date().toISOString(),
+    };
+    const prev = Array.isArray(store.chatMessages) ? store.chatMessages : [];
+    const deduped = prev.filter((m) => m.id !== msg.id);
+    store.chatMessages = [...deduped, msg].slice(-1000);
+    saveStore(store);
+    return msg;
+  },
+
+  deleteCommunityChatMessage(
+    messageId: string,
+    tokenOverride?: string | null,
+    viewerOverride?: VolunteerUser | null,
+  ): string {
+    const store = loadStore();
+    const user = viewerOverride || requireAuthUser(store, tokenOverride);
+    const prev = Array.isArray(store.chatMessages) ? store.chatMessages : [];
+    const target = prev.find((m) => m.id === messageId);
+    if (!target) {
+      return messageId;
+    }
+    const isAdmin =
+      user.preferredRole === 'Admin' ||
+      user.email?.toLowerCase() === ADMIN_EMAIL;
+    if (!isAdmin && target.authorId !== user.id) {
+      throw new StaticApiError('You can only delete your own chat messages.');
+    }
+    store.chatMessages = prev.filter((m) => m.id !== messageId);
+    saveStore(store);
+    return messageId;
   },
 };

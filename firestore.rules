@@ -389,6 +389,37 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidCommunityChatMessage(data, messageId) {
+      return data.keys().hasAll([
+        'id',
+        'authorId',
+        'authorNickname',
+        'authorRole',
+        'text',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'authorId',
+        'authorAccountKey',
+        'authorNickname',
+        'authorAvatarId',
+        'authorRole',
+        'text',
+        'createdAt'
+      ]) &&
+      isValidId(messageId) &&
+      isValidId(data.id) &&
+      data.id == messageId &&
+      isValidId(data.authorId) &&
+      (!('authorAccountKey' in data) || isValidPhoneAccountKey(data.authorAccountKey)) &&
+      data.authorNickname is string && data.authorNickname.size() >= 1 && data.authorNickname.size() <= 80 &&
+      (!('authorAvatarId' in data) || (data.authorAvatarId is string && data.authorAvatarId.size() <= 40)) &&
+      data.authorRole in ['Volunteer Lead', 'Volunteer', 'Registration/Translation', 'Donation', 'Fundraising', 'Admin'] &&
+      data.text is string && data.text.size() >= 1 && data.text.size() <= 400 &&
+      data.createdAt is timestamp;
+    }
+
     // 1. Public Schedule Slots (PII-free)
     match /shifts/{shiftId} {
       allow get: if isValidId(shiftId);
@@ -609,6 +640,30 @@ service cloud.firestore {
         isAdmin() ||
         !exists(/databases/$(database)/documents/volunteerAccounts/$(accountKey)) ||
         get(/databases/$(database)/documents/volunteerAccounts/$(accountKey)).data.preferredRole != 'Volunteer Lead'
+      );
+    }
+
+    // 10. PII-Free Community Chat Messages (avatar + nickname + role only; never phone or email)
+    match /communityChat/{messageId} {
+      allow get: if isValidId(messageId);
+      allow list: if resource.data.authorRole in ['Volunteer Lead', 'Volunteer', 'Registration/Translation', 'Donation', 'Fundraising', 'Admin'];
+      allow create: if isValidId(messageId) &&
+        isValidCommunityChatMessage(incoming(), messageId) &&
+        incoming().createdAt == request.time && (
+          isAdmin() || (
+            'authorAccountKey' in incoming() &&
+            exists(/databases/$(database)/documents/volunteerAccounts/$(incoming().authorAccountKey)) &&
+            get(/databases/$(database)/documents/volunteerAccounts/$(incoming().authorAccountKey)).data.id == incoming().authorId &&
+            get(/databases/$(database)/documents/volunteerAccounts/$(incoming().authorAccountKey)).data.preferredRole == incoming().authorRole
+          )
+        );
+      allow update: if false;
+      allow delete: if isValidId(messageId) && (
+        isAdmin() || (
+          'authorAccountKey' in existing() &&
+          isValidPhoneAccountKey(existing().authorAccountKey) &&
+          exists(/databases/$(database)/documents/volunteerAccounts/$(existing().authorAccountKey))
+        )
       );
     }
   }

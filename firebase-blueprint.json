@@ -605,6 +605,68 @@
         "roleTitleLo",
         "updatedAt"
       ]
+    },
+    "CommunityChatMessage": {
+      "title": "CommunityChatMessage",
+      "description": "PII-free volunteer community chat message displaying only avatar, nickname, subtle role badge, and timestamp (never phone or email).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorAccountKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 128,
+          "pattern": "^ph_[a-f0-9]{40}$"
+        },
+        "authorNickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorAvatarId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "authorRole": {
+          "type": "string",
+          "enum": [
+            "Volunteer Lead",
+            "Volunteer",
+            "Registration/Translation",
+            "Donation",
+            "Fundraising",
+            "Admin"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "authorId",
+        "authorNickname",
+        "authorRole",
+        "text",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -643,6 +705,10 @@
     "/publicLeaders/{accountKey}": {
       "schema": { "$ref": "#/entities/PublicVolunteerLeader" },
       "description": "Public Direct Contact directory synced exclusively from registered accounts with Preferred Role = Volunteer Lead."
+    },
+    "/communityChat/{messageId}": {
+      "schema": { "$ref": "#/entities/CommunityChatMessage" },
+      "description": "PII-free community chat messages synced across browsers and devices (latest 50 queried initially with cursor pagination)."
     }
   }
 }

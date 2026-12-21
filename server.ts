@@ -13,6 +13,7 @@ import {
   WHATSAPP_GROUP_INVITE_URL,
 } from './src/data/initialSchedule.ts';
 import {
+  computePhoneAccountKey,
   normalizePhoneDisplay,
   normalizePhoneKey,
 } from './src/utils/phoneAuth.ts';
@@ -22,28 +23,31 @@ import {
   type GuidelineSection,
   type TaskBrief,
 } from './src/data/guidelinesData.ts';
-import type {
-  CertificateType,
-  CertificateVerificationRecord,
-  DuplicateCheckResult,
-  DuplicateMatchCandidate,
-  DuplicateMatchReason,
-  LeaderContact,
-  ParticipationMode,
-  PeerProfileTarget,
-  PublicPeerProfile,
-  RegistrationDeskType,
-  ShiftCategory,
-  ShiftNotification,
-  ShiftNotificationAction,
-  ShiftParticipant,
-  ShiftSlot,
-  ShiftStatus,
-  SpokenLanguages,
-  TimePeriod,
-  VolunteerRole,
-  VolunteerLeadGrant,
-  VolunteerUser,
+import {
+  COMMUNITY_CHAT_MAX_LENGTH,
+  COMMUNITY_CHAT_PAGE_SIZE,
+  type CertificateType,
+  type CertificateVerificationRecord,
+  type CommunityChatMessage,
+  type DuplicateCheckResult,
+  type DuplicateMatchCandidate,
+  type DuplicateMatchReason,
+  type LeaderContact,
+  type ParticipationMode,
+  type PeerProfileTarget,
+  type PublicPeerProfile,
+  type RegistrationDeskType,
+  type ShiftCategory,
+  type ShiftNotification,
+  type ShiftNotificationAction,
+  type ShiftParticipant,
+  type ShiftSlot,
+  type ShiftStatus,
+  type SpokenLanguages,
+  type TimePeriod,
+  type VolunteerRole,
+  type VolunteerLeadGrant,
+  type VolunteerUser,
 } from './src/types/volunteer.ts';
 import {
   computeVolunteerAttendanceSummary,
@@ -132,6 +136,7 @@ interface PersistedStore {
   directory: SupportDirectoryState;
   certificateApprovals: CertificateVerificationRecord[];
   notifications?: ShiftNotification[];
+  chatMessages?: CommunityChatMessage[];
   volunteerLeadGrants?: StoredVolunteerLeadGrant[];
   migratedLeadGrantsToDirectory?: boolean;
   freshLeaderResetV1?: boolean;
@@ -153,6 +158,7 @@ let claimedLeadCodeHash: string | null = null;
 let claimedResetCodeHash: string | null = null;
 const certificateApprovalsStore = new Map<string, CertificateVerificationRecord>();
 let notificationsStore: ShiftNotification[] = [];
+let chatMessagesStore: CommunityChatMessage[] = [];
 let volunteerLeadGrantsStore: StoredVolunteerLeadGrant[] = [];
 let migratedLeadGrantsToDirectory = false;
 let freshLeaderResetV1 = false;
@@ -248,6 +254,7 @@ function saveStoreToDisk(reason = 'mutation'): void {
       directory: directoryStore,
       certificateApprovals: Array.from(certificateApprovalsStore.values()),
       notifications: notificationsStore,
+      chatMessages: chatMessagesStore,
       volunteerLeadGrants: volunteerLeadGrantsStore,
       migratedLeadGrantsToDirectory,
       freshLeaderResetV1,
@@ -347,6 +354,36 @@ function loadStoreFromDisk(): void {
       }
       if (Array.isArray(parsed.notifications)) {
         notificationsStore = parsed.notifications.slice(0, 300);
+      }
+      if (Array.isArray(parsed.chatMessages)) {
+        chatMessagesStore = parsed.chatMessages
+          .filter(
+            (m): m is CommunityChatMessage =>
+              Boolean(
+                m &&
+                  typeof m.id === 'string' &&
+                  typeof m.authorId === 'string' &&
+                  typeof m.authorNickname === 'string' &&
+                  typeof m.text === 'string' &&
+                  m.text.trim().length > 0,
+              ),
+          )
+          .map((m) => ({
+            id: m.id.slice(0, 128),
+            authorId: m.authorId.slice(0, 128),
+            ...(typeof m.authorAccountKey === 'string' &&
+            /^ph_[a-f0-9]{40}$/.test(m.authorAccountKey)
+              ? { authorAccountKey: m.authorAccountKey }
+              : {}),
+            authorNickname: m.authorNickname.trim().slice(0, 80) || 'Volunteer',
+            ...(typeof m.authorAvatarId === 'string' && m.authorAvatarId.trim()
+              ? { authorAvatarId: m.authorAvatarId.trim().slice(0, 40) }
+              : {}),
+            authorRole: m.authorRole || 'Volunteer',
+            text: m.text.trim().slice(0, COMMUNITY_CHAT_MAX_LENGTH),
+            createdAt: m.createdAt || new Date().toISOString(),
+          }))
+          .slice(-1000);
       }
       if (Array.isArray(parsed.volunteerLeadGrants)) {
         volunteerLeadGrantsStore = parsed.volunteerLeadGrants.filter(
@@ -2812,6 +2849,141 @@ async function createServer() {
     };
 
     res.json({ profile });
+  });
+
+  // Community Chat helpers (strictly PII-free: avatar + nickname + role + timestamp only)
+  const sanitizeServerChatMessage = (m: CommunityChatMessage): CommunityChatMessage => ({
+    id: m.id,
+    authorId: m.authorId,
+    ...(m.authorAccountKey && /^ph_[a-f0-9]{40}$/.test(m.authorAccountKey)
+      ? { authorAccountKey: m.authorAccountKey }
+      : {}),
+    authorNickname: m.authorNickname,
+    ...(m.authorAvatarId ? { authorAvatarId: m.authorAvatarId } : {}),
+    authorRole: m.authorRole,
+    text: m.text,
+    createdAt: m.createdAt,
+  });
+
+  const resolveServerChatNickname = (user: StoredUser): string => {
+    const nick = (user.nickname || '').trim();
+    if (nick) return nick.slice(0, 80);
+    const full = (user.fullName || '').trim();
+    if (full) {
+      return (full.split(/\s+/)[0] || full).slice(0, 80);
+    }
+    return 'Volunteer';
+  };
+
+  // GET /api/chat/messages — returns latest N messages (default 50, ascending order) with cursor pagination
+  app.get('/api/chat/messages', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const rawLimit = Number(req.query.limit);
+    const pageLimit = Number.isFinite(rawLimit)
+      ? Math.max(1, Math.min(COMMUNITY_CHAT_PAGE_SIZE, Math.floor(rawLimit)))
+      : COMMUNITY_CHAT_PAGE_SIZE;
+    const beforeParam =
+      typeof req.query.before === 'string' ? req.query.before.trim() : '';
+
+    // Sort ascending by createdAt then id
+    const sorted = [...chatMessagesStore].sort((a, b) => {
+      const tDiff = a.createdAt.localeCompare(b.createdAt);
+      return tDiff !== 0 ? tDiff : a.id.localeCompare(b.id);
+    });
+
+    let slicePool = sorted;
+    if (beforeParam) {
+      const idxById = sorted.findIndex((m) => m.id === beforeParam);
+      if (idxById >= 0) {
+        slicePool = sorted.slice(0, idxById);
+      } else {
+        slicePool = sorted.filter((m) => m.createdAt < beforeParam);
+      }
+    }
+
+    const startIdx = Math.max(0, slicePool.length - pageLimit);
+    const page = slicePool.slice(startIdx).map(sanitizeServerChatMessage);
+    const hasMore = startIdx > 0;
+    res.json({ messages: page, hasMore });
+  });
+
+  // POST /api/chat/messages — authenticated users post a PII-free message (max 400 chars)
+  app.post('/api/chat/messages', requireAuth, async (req: AuthedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const user = req.authUser!;
+    const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
+    const cleanText = rawText.trim();
+    if (!cleanText) {
+      res.status(400).json({ error: 'Message text cannot be empty.' });
+      return;
+    }
+    if (cleanText.length > COMMUNITY_CHAT_MAX_LENGTH) {
+      res.status(400).json({
+        error: `Message must be ${COMMUNITY_CHAT_MAX_LENGTH} characters or fewer.`,
+      });
+      return;
+    }
+
+    const authorAccountKey = user.phone
+      ? (await computePhoneAccountKey(user.phone)) || undefined
+      : undefined;
+
+    const msg: CommunityChatMessage = sanitizeServerChatMessage({
+      id: `chat_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+      authorId: user.id,
+      authorAccountKey,
+      authorNickname: resolveServerChatNickname(user),
+      authorAvatarId: user.avatarId?.trim()
+        ? user.avatarId.trim().slice(0, 40)
+        : undefined,
+      authorRole: user.preferredRole,
+      text: cleanText,
+      createdAt: new Date().toISOString(),
+    });
+
+    chatMessagesStore = [...chatMessagesStore, msg].slice(-1000);
+    saveStoreToDisk('chat');
+    res.status(201).json({ message: msg });
+  });
+
+  // DELETE /api/chat/messages/:id — message owner or Admin only
+  app.delete('/api/chat/messages/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const user = req.authUser!;
+    const targetId = String(req.params.id || '').trim();
+    if (!targetId) {
+      res.status(400).json({ error: 'Message ID is required.' });
+      return;
+    }
+
+    const existing = chatMessagesStore.find((m) => m.id === targetId);
+    if (!existing) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+
+    const viewerAccountKey = user.phone
+      ? (await computePhoneAccountKey(user.phone)) || undefined
+      : undefined;
+    const isAdminViewer = user.preferredRole === 'Admin' || isMainAdminUser(user);
+    const isOwnerViewer =
+      existing.authorId === user.id ||
+      Boolean(
+        viewerAccountKey &&
+          existing.authorAccountKey &&
+          existing.authorAccountKey === viewerAccountKey,
+      );
+
+    if (!isAdminViewer && !isOwnerViewer) {
+      res.status(403).json({
+        error: 'You can only delete your own chat messages.',
+      });
+      return;
+    }
+
+    chatMessagesStore = chatMessagesStore.filter((m) => m.id !== targetId);
+    saveStoreToDisk('chat');
+    res.json({ deletedId: targetId });
   });
 
   // Update profile

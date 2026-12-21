@@ -6,6 +6,7 @@ export type RealtimeSyncReason =
   | 'directory'
   | 'guidelines'
   | 'notifications'
+  | 'chat'
   | 'mutation'
   | 'all';
 

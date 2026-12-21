@@ -83,6 +83,7 @@ import { GuidelinesTab } from './components/GuidelinesTab.tsx';
 import { SupportTab } from './components/SupportTab.tsx';
 import { AccountTab } from './components/AccountTab.tsx';
 import { SupportChatbot } from './components/SupportChatbot.tsx';
+import { CommunityChatDrawer } from './components/CommunityChatDrawer.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { PeerProfileModal } from './components/PeerProfileModal.tsx';
 import { AdminShiftModal } from './components/AdminShiftModal.tsx';
@@ -2424,6 +2425,15 @@ export default function App() {
 
       {/* Compact Floating Popup Chatbot (Hidden by default) */}
       <SupportChatbot lang={lang} />
+
+      {/* Lightweight Volunteer Community Chat Drawer (Avatar + Nickname Only) */}
+      <CommunityChatDrawer
+        lang={lang}
+        currentUser={currentUser}
+        effectiveUser={effectiveUser}
+        onPromptLogin={() => setActiveTab('account')}
+        onOpenPeerProfile={currentUser ? handleOpenPeerProfile : undefined}
+      />
 
       {/* Floating Undo Toast */}
       {(undoToast || undoFeedback) && (

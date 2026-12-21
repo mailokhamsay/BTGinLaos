@@ -353,3 +353,18 @@ export interface PublicPeerProfile {
   attendance: VolunteerAttendanceSummary;
 }
 
+export const COMMUNITY_CHAT_MAX_LENGTH = 400;
+export const COMMUNITY_CHAT_PAGE_SIZE = 50;
+
+export interface CommunityChatMessage {
+  id: string;
+  authorId: string;
+  authorAccountKey?: string;
+  authorNickname: string;
+  authorAvatarId?: string;
+  authorRole: VolunteerRole;
+  text: string;
+  createdAt: string;
+}
+
+

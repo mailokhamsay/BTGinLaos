@@ -2,6 +2,8 @@ import {
   AppsScriptConfig,
   CertificateType,
   CertificateVerificationRecord,
+  COMMUNITY_CHAT_PAGE_SIZE,
+  CommunityChatMessage,
   DuplicateCheckResult,
   LeaderContact,
   ParticipationMode,
@@ -26,7 +28,9 @@ import {
   adminUpdateCloudUserRole,
   checkCloudVolunteerPhoneExists,
   CloudAuthError,
+  createCloudCommunityChatMessage,
   deleteAllCloudUsers,
+  deleteCloudCommunityChatMessage,
   deleteCloudLeadGrant,
   deleteCloudShift,
   deleteCloudShiftsBatch,
@@ -2860,5 +2864,129 @@ export const apiService = {
       );
     }
     return { reply: String(res.data.reply || '') };
+  },
+
+  async getCommunityChatMessages(options?: {
+    limit?: number;
+    before?: string;
+  }): Promise<{ messages: CommunityChatMessage[]; hasMore: boolean }> {
+    const params = new URLSearchParams();
+    params.set(
+      'limit',
+      String(
+        Math.max(
+          1,
+          Math.min(
+            COMMUNITY_CHAT_PAGE_SIZE,
+            Math.floor(options?.limit || COMMUNITY_CHAT_PAGE_SIZE),
+          ),
+        ),
+      ),
+    );
+    if (options?.before) {
+      params.set('before', options.before);
+    }
+    const res = await tryBackendJson<{
+      messages: CommunityChatMessage[];
+      hasMore: boolean;
+    }>(
+      `/api/chat/messages?${params.toString()}`,
+      {
+        headers: authHeaders(),
+        credentials: 'include',
+      },
+      'Failed to load community chat messages',
+    );
+    if (res.kind === 'ok') {
+      return {
+        messages: Array.isArray(res.data.messages) ? res.data.messages : [],
+        hasMore: Boolean(res.data.hasMore),
+      };
+    }
+    return staticBackend.getCommunityChatMessages(options);
+  },
+
+  async sendCommunityChatMessage(params: {
+    text: string;
+    viewer: VolunteerUser;
+  }): Promise<CommunityChatMessage> {
+    const res = await tryBackendJson<{ message: CommunityChatMessage }>(
+      '/api/chat/messages',
+      {
+        method: 'POST',
+        headers: {
+          ...authHeaders(),
+          'Content-Type': 'application/json',
+        },
+        credentials: 'include',
+        body: JSON.stringify({ text: params.text }),
+      },
+      'Failed to send message',
+    );
+
+    let saved: CommunityChatMessage;
+    if (res.kind === 'ok') {
+      saved = res.data.message;
+      // Mirror to Firestore when configured so static/cross-device listeners receive it too
+      if (isFirebaseReady()) {
+        void createCloudCommunityChatMessage({
+          id: saved.id,
+          user: params.viewer,
+          text: saved.text,
+        }).catch(() => undefined);
+      }
+    } else if (isFirebaseReady()) {
+      saved = await createCloudCommunityChatMessage({
+        user: params.viewer,
+        text: params.text,
+      });
+      staticBackend.sendCommunityChatMessage(
+        { text: saved.text, viewerOverride: params.viewer, messageOverride: saved },
+        memorySessionToken,
+      );
+    } else {
+      saved = staticBackend.sendCommunityChatMessage(
+        { text: params.text, viewerOverride: params.viewer },
+        memorySessionToken,
+      );
+    }
+
+    emitLocalRealtimeSync('chat');
+    return saved;
+  },
+
+  async deleteCommunityChatMessage(params: {
+    messageId: string;
+    viewer: VolunteerUser;
+  }): Promise<string> {
+    const res = await tryBackendJson<{ deletedId: string }>(
+      `/api/chat/messages/${encodeURIComponent(params.messageId)}`,
+      {
+        method: 'DELETE',
+        headers: authHeaders(),
+        credentials: 'include',
+      },
+      'Failed to delete message',
+    );
+
+    if (res.kind === 'ok') {
+      if (isFirebaseReady()) {
+        void deleteCloudCommunityChatMessage(params.messageId).catch(
+          () => undefined,
+        );
+      }
+    } else {
+      if (isFirebaseReady()) {
+        await deleteCloudCommunityChatMessage(params.messageId);
+      }
+      staticBackend.deleteCommunityChatMessage(
+        params.messageId,
+        memorySessionToken,
+        params.viewer,
+      );
+    }
+
+    emitLocalRealtimeSync('chat');
+    return params.messageId;
   },
 };
