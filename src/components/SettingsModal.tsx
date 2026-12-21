@@ -25,7 +25,11 @@ import {
   VolunteerRole,
   VolunteerUser,
 } from '../types/volunteer.ts';
-import { apiService, APPS_SCRIPT_TEMPLATE } from '../services/apiService.ts';
+import {
+  apiService,
+  APPS_SCRIPT_TEMPLATE,
+  type SupportDirectoryState,
+} from '../services/apiService.ts';
 import {
   fetchSpreadsheetMetadata,
   googleWorkspaceSignIn,
@@ -55,7 +59,10 @@ interface SettingsModalProps {
   shifts: ShiftSlot[];
   workspaceUser: User | null;
   workspaceToken: string | null;
-  onAdminSessionLinked: (user: VolunteerUser) => void;
+  onAdminSessionLinked: (
+    user: VolunteerUser,
+    directory?: SupportDirectoryState,
+  ) => void;
   onSaveConfig: (next: AppsScriptConfig) => void;
   onFetchAppsScript: () => Promise<void>;
   onSignOut: () => Promise<void> | void;
@@ -160,7 +167,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             ? editLeadCode
             : undefined,
       });
-      onAdminSessionLinked(res.user);
+      onAdminSessionLinked(res.user, res.directory);
       setEditingProfile(false);
       setEditLeadCode('');
       setStatusMsg(isLo ? 'ອັບເດດຂໍ້ມູນສ່ວນຕົວແລ້ວ.' : 'Profile updated.');
@@ -265,7 +272,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const res = await googleWorkspaceSignIn();
       if (res) {
         const session = await apiService.exchangeGoogleSession(res.accessToken);
-        onAdminSessionLinked(session.user);
+        onAdminSessionLinked(session.user, session.directory);
         setStatusMsg(
           lang === 'lo'
             ? `ເຊື່ອມຕໍ່ບັນຊີ Google ແລ້ວ: ${res.user.email || res.user.displayName} (${getRoleLabel(session.user.preferredRole, lang)})`

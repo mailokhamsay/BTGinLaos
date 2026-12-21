@@ -23,6 +23,7 @@ import {
 } from '../data/initialSchedule.ts';
 import { UI_COPY } from '../data/translations.ts';
 import {
+  dedupeLeaderContactsByPhone,
   formatDateWithYear,
   formatWhatsAppNumber,
   getPlannedScheduleShifts,
@@ -60,7 +61,10 @@ export const SupportTab: React.FC<SupportTabProps> = ({
   const copy = UI_COPY[lang];
   const isAdminOrLead = isLeadOrAdminRole(currentUser?.preferredRole);
 
-  const leaders = directory?.leaders ?? [];
+  const leaders = useMemo(
+    () => dedupeLeaderContactsByPhone(directory?.leaders ?? []),
+    [directory?.leaders],
+  );
   const hospitalContact = directory?.hospitalContact || HOSPITAL_CONTACT;
   const whatsappUrl = directory?.whatsappInviteUrl || WHATSAPP_GROUP_INVITE_URL;
 
@@ -396,8 +400,8 @@ export const SupportTab: React.FC<SupportTabProps> = ({
             </p>
             <p className="mt-0.5 text-[11px] text-neutral-600">
               {lang === 'lo'
-                ? 'ລາຍຊື່ຕິດຕໍ່ຜູ້ນຳອາສາສະໝັກຊິ້ງໂດຍກົງຈາກໜ້າ ບັນຊີ → ອະນຸມັດຜູ້ນຳອາສາ ແລະ ລະຫັດສ່ວນບຸກຄົນ (Admin Only).'
-                : 'Volunteer Leader cards stay automatically in sync with Account → Authorized Volunteer Leaders & Individual Access Codes (Admin Only).'}
+                ? 'ລາຍຊື່ຕິດຕໍ່ຜູ້ນຳອາສາສະໝັກຊິ້ງໂດຍອັດຕະໂນມັດຈາກບັນຊີທີ່ລົງທະບຽນແລ້ວ ເຊິ່ງມີບົດບາດເປັນ ຜູ້ນຳອາສາສະໝັກ.'
+                : 'Volunteer Leader cards stay automatically synced with registered user accounts whose Preferred Role is Volunteer Leader.'}
             </p>
           </div>
 
@@ -461,48 +465,61 @@ export const SupportTab: React.FC<SupportTabProps> = ({
               </div>
               <p className="mt-3 text-sm font-semibold text-[#111111]">
                 {lang === 'lo'
-                  ? 'ຍັງບໍ່ມີລາຍຊື່ຜູ້ນຳອາສາສະໝັກເທື່ອ.'
-                  : 'No Volunteer Leaders available yet.'}
+                  ? 'ຍັງບໍ່ມີຜູ້ນຳອາສາສະໝັກລົງທະບຽນເທື່ອ.'
+                  : 'No Volunteer Leaders registered yet.'}
               </p>
               <p className="mt-1 text-xs text-neutral-600">
-                {currentUser?.preferredRole === 'Admin'
-                  ? lang === 'lo'
-                    ? 'ເພີ່ມຜູ້ນຳອາສາຢູ່ໜ້າ ບັນຊີ → ອະນຸມັດຜູ້ນຳອາສາ ແລະ ລະຫັດສ່ວນບຸກຄົນ ເພື່ອສະແດງທີ່ນີ້ໂດຍອັດຕະໂນມັດ.'
-                    : 'Authorize Volunteer Leaders under Account → Authorized Volunteer Leaders to display them here automatically.'
-                  : lang === 'lo'
-                    ? 'ລາຍຊື່ຕິດຕໍ່ຜູ້ນຳອາສາສະໝັກຈະສະແດງທີ່ນີ້ເມື່ອຜູ້ດູແລລະບົບອະນຸມັດແລ້ວ.'
-                    : 'Volunteer Leader contact cards will appear here once authorized by the Admin.'}
+                {lang === 'lo'
+                  ? 'ບັດຕິດຕໍ່ຜູ້ນຳອາສາສະໝັກຈະສະແດງທີ່ນີ້ໂດຍອັດຕະໂນມັດ ເມື່ອມີບັນຊີລົງທະບຽນດ້ວຍບົດບາດ ຜູ້ນຳອາສາສະໝັກ.'
+                  : 'Volunteer Leader contact cards appear here automatically once accounts register with Preferred Role = Volunteer Leader.'}
               </p>
             </div>
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 rounded-2xl bg-white border border-[#FB5A0A]/30 p-5">
-              {leaders.map((lead) => (
-                <div
-                  key={`${lead.name}-${lead.phone}`}
-                  className="flex items-center justify-between gap-3 rounded-xl bg-[#FCFCFA] border border-neutral-200 px-4 py-3"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-[#111111] truncate">
-                      {lead.nickname?.trim()
-                        ? `${lead.name} (${lead.nickname.trim()})`
-                        : lead.name}
-                    </p>
-                    <p className="text-xs text-neutral-600">
-                      {getSpokenLangLabel(lead.languages || 'LA+EN', lang)} ·{' '}
-                      <span className="font-mono-tabular">{lead.phone}</span>
-                    </p>
-                  </div>
-                  <a
-                    href={`https://wa.me/${formatWhatsAppNumber(lead.phone)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="min-h-[36px] inline-flex items-center gap-1 rounded-lg bg-white border border-neutral-300 px-2.5 py-1 text-xs font-semibold text-[#111111] hover:bg-neutral-50 shrink-0"
+              {leaders.map((lead) => {
+                const waDigits = formatWhatsAppNumber(lead.phone);
+                return (
+                  <div
+                    key={waDigits || `${lead.name}-${lead.phone}`}
+                    className="flex items-center justify-between gap-3 rounded-xl bg-[#FCFCFA] border border-neutral-200 px-4 py-3"
                   >
-                    <MessageCircle className="h-3.5 w-3.5 text-[#FB5A0A]" />
-                    {lang === 'lo' ? 'ສົນທະນາ' : 'Chat'}
-                  </a>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#111111] truncate">
+                        {lead.nickname?.trim()
+                          ? `${lead.name} (${lead.nickname.trim()})`
+                          : lead.name}
+                      </p>
+                      <p className="text-xs text-neutral-600">
+                        {getSpokenLangLabel(lead.languages || 'LA+EN', lang)} ·{' '}
+                        <span className="font-mono-tabular">{lead.phone}</span>
+                      </p>
+                    </div>
+                    {waDigits ? (
+                      <a
+                        href={`https://wa.me/${waDigits}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="min-h-[36px] inline-flex items-center gap-1 rounded-lg bg-white border border-neutral-300 px-2.5 py-1 text-xs font-semibold text-[#111111] hover:bg-neutral-50 shrink-0"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5 text-[#FB5A0A]" />
+                        {lang === 'lo' ? 'ສົນທະນາ' : 'Chat'}
+                      </a>
+                    ) : (
+                      <span
+                        title={
+                          lang === 'lo'
+                            ? 'ບໍ່ມີເບີໂທ WhatsApp ທີ່ຖືກຕ້ອງ'
+                            : 'Valid WhatsApp phone number unavailable'
+                        }
+                        className="min-h-[36px] inline-flex items-center gap-1 rounded-lg bg-neutral-100 border border-neutral-200 px-2.5 py-1 text-xs font-semibold text-neutral-400 cursor-not-allowed shrink-0"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        {lang === 'lo' ? 'ສົນທະນາ' : 'Chat'}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           ))}
 

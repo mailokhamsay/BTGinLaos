@@ -24,7 +24,11 @@ import {
   VolunteerRole,
   VolunteerUser,
 } from '../types/volunteer.ts';
-import { apiService, isStaticHostMode } from '../services/apiService.ts';
+import {
+  apiService,
+  isStaticHostMode,
+  type SupportDirectoryState,
+} from '../services/apiService.ts';
 import {
   firebaseGoogleSignIn,
   formatFirebaseAuthError,
@@ -49,7 +53,10 @@ interface AccountAuthViewProps {
   resetCodeConfigured: boolean;
   onLeadCodeConfiguredChange: (value: boolean) => void;
   onResetCodeConfiguredChange: (value: boolean) => void;
-  onAuthSuccess: (user: VolunteerUser) => void;
+  onAuthSuccess: (
+    user: VolunteerUser,
+    directory?: SupportDirectoryState,
+  ) => void;
   onDirtyChange?: (sourceKey: string, isDirty: boolean) => void;
 }
 
@@ -245,7 +252,7 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
       if (isStaticHostMode()) {
         await firebaseGoogleSignIn();
         const session = await apiService.exchangeGoogleSession();
-        onAuthSuccess(session.user);
+        onAuthSuccess(session.user, session.directory);
         return;
       }
 
@@ -267,7 +274,7 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
         await firebaseGoogleSignIn();
       }
       const session = await apiService.exchangeGoogleSession(accessToken);
-      onAuthSuccess(session.user);
+      onAuthSuccess(session.user, session.directory);
     } catch (err) {
       const formatted = formatFirebaseAuthError(err, lang);
       setErrorMsg(formatted.message);
@@ -308,7 +315,7 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
         { phone: cleanIdentifier, password },
         appsScriptUrl,
       );
-      onAuthSuccess(res.user);
+      onAuthSuccess(res.user, res.directory);
       setPassword('');
     } catch (err) {
       console.error('[Auth] Login failed:', err);
@@ -409,7 +416,7 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
       setPassword('');
       setLeadAccessCode('');
       onDirtyChange?.('account-register', false);
-      onAuthSuccess(res.user);
+      onAuthSuccess(res.user, res.directory);
     } catch (err) {
       console.error('[Auth] Registration failed:', err);
       setErrorMsg(
@@ -453,7 +460,7 @@ export const AccountAuthView: React.FC<AccountAuthViewProps> = ({
       setMergeTarget(null);
       setMergeVerifyInput('');
       setDuplicateMatches([]);
-      onAuthSuccess(res.user);
+      onAuthSuccess(res.user, res.directory);
     } catch (err) {
       setErrorMsg(
         err instanceof Error

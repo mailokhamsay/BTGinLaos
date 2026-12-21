@@ -98,7 +98,10 @@ interface AccountTabProps {
   notifications?: ShiftNotification[];
   realtimeSyncTick?: number;
   appsScriptUrl?: string;
-  onAuthSuccess: (user: VolunteerUser) => void;
+  onAuthSuccess: (
+    user: VolunteerUser,
+    directory?: SupportDirectoryState,
+  ) => void;
   onSignOut: () => void;
   onCancelShift: (
     shift: ShiftSlot,
@@ -1102,8 +1105,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       setLeadGrantCode('');
       setSuccessMsg(
         isLo
-          ? `ບັນທຶກຂໍ້ມູນຜູ້ນຳອາສາ ${savedName} ແລະ ອັບເດດລາຍຊື່ຕິດຕໍ່ຜູ້ນຳອາສາແລ້ວ.`
-          : `Authorized Volunteer Leader saved for ${savedName} and synced to Direct Contact to Volunteer Leaders.`,
+          ? `ບັນທຶກການອະນຸມັດຜູ້ນຳອາສາ ${savedName} ແລ້ວ. ເມື່ອລົງທະບຽນດ້ວຍບົດບາດ ຜູ້ນຳອາສາສະໝັກ ລາຍຊື່ຈະປາກົດໃນ ຕິດຕໍ່ຜູ້ນຳອາສາ ໂດຍອັດຕະໂນມັດ.`
+          : `Authorized Volunteer Leader saved for ${savedName}. Once they register with Preferred Role = Volunteer Leader, they will appear automatically in Direct Contact to Volunteer Leaders.`,
       );
     } catch (err) {
       setErrorMsg(
@@ -1141,8 +1144,8 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       }
       setSuccessMsg(
         isLo
-          ? `ຖອນສິດຜູ້ນຳອາສາຂອງ ${revokeGrantTarget.fullName} ແລະ ອັບເດດລາຍຊື່ຕິດຕໍ່ແລ້ວ.`
-          : `Removed Volunteer Leader authorization for ${revokeGrantTarget.fullName} and updated Direct Contact to Volunteer Leaders.`,
+          ? `ຖອນລະຫັດອະນຸມັດຜູ້ນຳອາສາຂອງ ${revokeGrantTarget.fullName} ແລ້ວ.`
+          : `Removed Volunteer Leader access code authorization for ${revokeGrantTarget.fullName}.`,
       );
       setRevokeGrantTarget(null);
     } catch (err) {

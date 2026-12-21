@@ -36,12 +36,14 @@ import {
   listCloudVolunteerAccounts,
   publishAllStateToCloud,
   publishShiftsBatchToCloud,
+  reconcileCloudPublicLeadersFromAccounts,
   registerCloudVolunteerAccount,
   saveCloudCertificateRecord,
   saveCloudDirectory,
   saveCloudGuidelines,
   saveCloudLeadGrant,
   setActiveCloudActorPhone,
+  syncCloudPublicLeaderForUser,
   syncVolunteerProfileToCloud,
   upsertCloudShift,
   upsertCloudVolunteerAccount,
@@ -395,11 +397,19 @@ export const apiService = {
 
   async exchangeGoogleSession(
     googleAccessToken?: string,
-  ): Promise<{ token: string; user: VolunteerUser }> {
+  ): Promise<{
+    token: string;
+    user: VolunteerUser;
+    directory?: SupportDirectoryState;
+  }> {
     const resolvedAccessToken =
       googleAccessToken || getLastFirebaseGoogleAccessToken() || undefined;
     if (resolvedAccessToken) {
-      const res = await tryBackendJson<{ token: string; user: VolunteerUser }>(
+      const res = await tryBackendJson<{
+        token: string;
+        user: VolunteerUser;
+        directory?: SupportDirectoryState;
+      }>(
         '/api/auth/google-session',
         {
           method: 'POST',
@@ -413,6 +423,7 @@ export const apiService = {
         setMemorySessionToken(res.data.token);
         setActiveCloudActorPhone(res.data.user?.phone || null);
         void syncVolunteerProfileToCloud(res.data.user).catch(() => undefined);
+        emitLocalRealtimeSync('directory');
         return res.data;
       }
     }
@@ -432,13 +443,22 @@ export const apiService = {
     setMemorySessionToken(localSession.token);
     setActiveCloudActorPhone(localSession.user?.phone || null);
     void syncVolunteerProfileToCloud(localSession.user).catch(() => undefined);
+    emitLocalRealtimeSync('directory');
     return localSession;
   },
 
   async claimLeadCode(
     accessCode: string,
-  ): Promise<{ ok: boolean; user?: VolunteerUser }> {
-    const res = await tryBackendJson<{ ok: boolean; user?: VolunteerUser }>(
+  ): Promise<{
+    ok: boolean;
+    user?: VolunteerUser;
+    directory?: SupportDirectoryState;
+  }> {
+    const res = await tryBackendJson<{
+      ok: boolean;
+      user?: VolunteerUser;
+      directory?: SupportDirectoryState;
+    }>(
       '/api/auth/claim-lead-code',
       {
         method: 'POST',
@@ -447,8 +467,16 @@ export const apiService = {
       },
       'Failed to claim coordinator code',
     );
-    if (res.kind === 'ok') return res.data;
-    return staticBackend.claimLeadCode(accessCode, memorySessionToken);
+    const result =
+      res.kind === 'ok'
+        ? res.data
+        : await staticBackend.claimLeadCode(accessCode, memorySessionToken);
+    emitLocalRealtimeSync('users');
+    emitLocalRealtimeSync('directory');
+    if (isFirebaseReady() && result.user) {
+      void syncCloudPublicLeaderForUser(result.user).catch(() => undefined);
+    }
+    return result;
   },
 
   async getSchedule(appsScriptUrl?: string): Promise<{
@@ -595,12 +623,14 @@ export const apiService = {
   }): Promise<{
     token?: string;
     user: VolunteerUser;
+    directory?: SupportDirectoryState;
     merged: boolean;
     selfSignedIn: boolean;
   }> {
     const res = await tryBackendJson<{
       token?: string;
       user: VolunteerUser;
+      directory?: SupportDirectoryState;
       merged: boolean;
       selfSignedIn: boolean;
     }>(
@@ -621,6 +651,11 @@ export const apiService = {
       setMemorySessionToken(data.token);
     }
     emitLocalRealtimeSync('users');
+    emitLocalRealtimeSync('directory');
+    if (isFirebaseReady() && data.user) {
+      void upsertCloudVolunteerAccount(data.user).catch(() => undefined);
+      void syncCloudPublicLeaderForUser(data.user).catch(() => undefined);
+    }
     return data;
   },
 
@@ -638,7 +673,11 @@ export const apiService = {
       leadAccessCode?: string;
     },
     appsScriptUrl?: string,
-  ): Promise<{ token: string; user: VolunteerUser }> {
+  ): Promise<{
+    token: string;
+    user: VolunteerUser;
+    directory?: SupportDirectoryState;
+  }> {
     const cleanPhone = normalizePhoneDisplay(input.phone);
     const phoneNormalized = normalizePhoneKey(cleanPhone);
     if (
@@ -677,7 +716,11 @@ export const apiService = {
       sanitizedInput.password,
     );
 
-    const res = await tryBackendJson<{ token: string; user: VolunteerUser }>(
+    const res = await tryBackendJson<{
+      token: string;
+      user: VolunteerUser;
+      directory?: SupportDirectoryState;
+    }>(
       '/api/auth/register',
       {
         method: 'POST',
@@ -688,7 +731,11 @@ export const apiService = {
       'Registration failed',
     );
 
-    let data: { token: string; user: VolunteerUser };
+    let data: {
+      token: string;
+      user: VolunteerUser;
+      directory?: SupportDirectoryState;
+    };
 
     if (res.kind === 'ok') {
       data = res.data;
@@ -763,12 +810,14 @@ export const apiService = {
           }
           setMemorySessionToken(staticRes.token);
           emitLocalRealtimeSync('users');
+          emitLocalRealtimeSync('directory');
           return staticRes;
         }
       } else if (sanitizedInput.preferredRole === 'Admin') {
         const staticRes = await staticBackend.registerVolunteer(sanitizedInput);
         setMemorySessionToken(staticRes.token);
         emitLocalRealtimeSync('users');
+        emitLocalRealtimeSync('directory');
         return staticRes;
       }
 
@@ -807,6 +856,7 @@ export const apiService = {
     setMemorySessionToken(data.token);
     setActiveCloudActorPhone(data.user?.phone || null);
     emitLocalRealtimeSync('users');
+    emitLocalRealtimeSync('directory');
 
     if (appsScriptUrl) {
       void callAppsScriptPost(appsScriptUrl, {
@@ -829,7 +879,11 @@ export const apiService = {
   async loginVolunteer(
     input: { phone: string; password: string },
     appsScriptUrl?: string,
-  ): Promise<{ token: string; user: VolunteerUser }> {
+  ): Promise<{
+    token: string;
+    user: VolunteerUser;
+    directory?: SupportDirectoryState;
+  }> {
     const rawIdentifier = String(input.phone || '').trim();
     const isEmail = rawIdentifier.includes('@');
     const normalizedIdentifier = isEmail
@@ -848,13 +902,24 @@ export const apiService = {
       password: input.password,
     };
 
-    let data: { token: string; user: VolunteerUser } | null = null;
-    let backendRes: BackendResult<{ token: string; user: VolunteerUser }> | null =
-      null;
+    let data: {
+      token: string;
+      user: VolunteerUser;
+      directory?: SupportDirectoryState;
+    } | null = null;
+    let backendRes: BackendResult<{
+      token: string;
+      user: VolunteerUser;
+      directory?: SupportDirectoryState;
+    }> | null = null;
     let backendAuthFailed = false;
 
     try {
-      backendRes = await tryBackendJson<{ token: string; user: VolunteerUser }>(
+      backendRes = await tryBackendJson<{
+        token: string;
+        user: VolunteerUser;
+        directory?: SupportDirectoryState;
+      }>(
         '/api/auth/login',
         {
           method: 'POST',
@@ -910,6 +975,7 @@ export const apiService = {
         const syncRes = await tryBackendJson<{
           token: string;
           user: VolunteerUser;
+          directory?: SupportDirectoryState;
         }>(
           '/api/auth/cloud-login',
           {
@@ -1095,12 +1161,17 @@ export const apiService = {
     preferredRole?: VolunteerRole;
     participationMode?: ParticipationMode;
     leadAccessCode?: string;
-  }): Promise<{ user: VolunteerUser }> {
+  }): Promise<{ user: VolunteerUser; directory?: SupportDirectoryState }> {
+    const previousSession = await this.getCurrentSession().catch(() => null);
+    const previousPhone = previousSession?.phone;
     const sanitized = {
       ...input,
       phone: input.phone ? normalizePhoneDisplay(input.phone) : undefined,
     };
-    const res = await tryBackendJson<{ user: VolunteerUser }>(
+    const res = await tryBackendJson<{
+      user: VolunteerUser;
+      directory?: SupportDirectoryState;
+    }>(
       '/api/auth/profile',
       {
         method: 'PATCH',
@@ -1118,8 +1189,13 @@ export const apiService = {
       setActiveCloudActorPhone(result.user.phone);
     }
     emitLocalRealtimeSync('users');
+    emitLocalRealtimeSync('directory');
     if (isFirebaseReady() && result.user) {
-      void upsertCloudVolunteerAccount(result.user).catch(() => undefined);
+      void upsertCloudVolunteerAccount(
+        result.user,
+        undefined,
+        previousPhone,
+      ).catch(() => undefined);
     }
     return result;
   },
@@ -2074,7 +2150,14 @@ export const apiService = {
 
     // Merge with Cloud Firestore volunteerAccounts so Admin sees users registered on ANY browser/device
     const cloudUsers = await listCloudVolunteerAccounts().catch(() => []);
-    if (cloudUsers.length === 0) return localUsers;
+    if (cloudUsers.length === 0) {
+      if (isFirebaseReady() && localUsers.length > 0) {
+        void reconcileCloudPublicLeadersFromAccounts(localUsers).catch(
+          () => undefined,
+        );
+      }
+      return localUsers;
+    }
 
     const mergedByPhone = new Map<string, VolunteerUser>();
     for (const u of cloudUsers) {
@@ -2093,11 +2176,17 @@ export const apiService = {
         mergedByPhone.set(pKey, localTs >= existingTs ? u : existing);
       }
     }
-    return Array.from(mergedByPhone.values()).sort((a, b) =>
+    const mergedUsers = Array.from(mergedByPhone.values()).sort((a, b) =>
       (b.lastLoginAt || b.createdAt || '').localeCompare(
         a.lastLoginAt || a.createdAt || '',
       ),
     );
+    if (isFirebaseReady()) {
+      void reconcileCloudPublicLeadersFromAccounts(mergedUsers).catch(
+        () => undefined,
+      );
+    }
+    return mergedUsers;
   },
 
   async adminDeleteUser(targetUser: VolunteerUser): Promise<{
@@ -2308,9 +2397,6 @@ export const apiService = {
         ? res.data
         : await staticBackend.adminSaveLeadGrant(input, memorySessionToken);
     emitLocalRealtimeSync('directory');
-    if (result.directory) {
-      void saveCloudDirectory(result.directory).catch(() => undefined);
-    }
     if (input.accessCode?.trim()) {
       void saveCloudLeadGrant({
         fullName: input.fullName,
@@ -2347,9 +2433,6 @@ export const apiService = {
           }
         : staticBackend.adminDeleteLeadGrant(grantId, memorySessionToken);
     emitLocalRealtimeSync('directory');
-    if (result.directory) {
-      void saveCloudDirectory(result.directory).catch(() => undefined);
-    }
     if (targetGrant?.phone) {
       void deleteCloudLeadGrant(targetGrant.phone).catch(() => undefined);
     }

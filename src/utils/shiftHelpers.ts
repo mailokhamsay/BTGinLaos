@@ -1331,13 +1331,77 @@ export function screenDuplicateParticipantsClient(
   );
 }
 
+export function isRegisteredVolunteerLeaderRole(
+  role?: VolunteerRole | string | null,
+): boolean {
+  const norm = String(role || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+  return norm === 'volunteer lead' || norm === 'volunteer leader';
+}
+
+export function normalizeLeaderPhoneLookupKey(phone?: string | null): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('856020') || digits.startsWith('856030')) {
+    return `0${digits.slice(4)}`;
+  }
+  if (digits.startsWith('85620') || digits.startsWith('85630')) {
+    return `0${digits.slice(3)}`;
+  }
+  if ((digits.startsWith('20') || digits.startsWith('30')) && digits.length >= 9 && digits.length <= 10) {
+    return `0${digits}`;
+  }
+  return digits;
+}
+
+export function dedupeLeaderContactsByPhone(
+  leaders: LeaderContact[] = [],
+): LeaderContact[] {
+  const seen = new Map<string, LeaderContact>();
+  for (const lead of leaders) {
+    if (!lead || !String(lead.name || '').trim()) continue;
+    const pKey = normalizeLeaderPhoneLookupKey(lead.phone);
+    const key =
+      pKey.length >= 7
+        ? `ph:${pKey}`
+        : `name:${String(lead.name).trim().toLowerCase()}`;
+    if (!seen.has(key)) {
+      seen.set(key, {
+        ...lead,
+        name: String(lead.name).trim(),
+        nickname: lead.nickname?.trim() || undefined,
+        phone: String(lead.phone || '').trim(),
+        languages:
+          lead.languages === 'LA' || lead.languages === 'EN' || lead.languages === 'LA+EN'
+            ? lead.languages
+            : 'LA+EN',
+        roleTitleEn: 'Volunteer Lead',
+        roleTitleLo: lead.roleTitleLo || 'ຜູ້ນຳອາສາສະໝັກ',
+      });
+    }
+  }
+  return Array.from(seen.values());
+}
+
 export function formatWhatsAppNumber(phone: string): string {
-  const digits = phone.replace(/\D/g, '');
+  let digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith('856020') || digits.startsWith('856030')) {
+    return `856${digits.slice(4)}`;
+  }
   if (digits.startsWith('020') || digits.startsWith('030')) {
     return `856${digits.slice(1)}`;
   }
   if (digits.startsWith('856')) return digits;
-  return `856${digits}`;
+  if ((digits.startsWith('20') || digits.startsWith('30')) && digits.length >= 9 && digits.length <= 10) {
+    return `856${digits}`;
+  }
+  return digits;
 }
 
 export function buildEmergencyLeadWhatsAppLink(

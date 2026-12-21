@@ -397,7 +397,7 @@ function loadStoreFromDisk(): void {
         saveStoreToDisk();
       } else {
         const leadersBefore = JSON.stringify(directoryStore.leaders || []);
-        rebuildDirectoryLeadersFromGrants();
+        rebuildDirectoryLeadersFromUsers();
         migratedLeadGrantsToDirectory = true;
         if (JSON.stringify(directoryStore.leaders || []) !== leadersBefore) {
           saveStoreToDisk();
@@ -1120,22 +1120,48 @@ function normalizeSpokenLanguages(raw: unknown): SpokenLanguages {
   return raw === 'LA' || raw === 'EN' || raw === 'LA+EN' ? raw : 'LA+EN';
 }
 
-function rebuildDirectoryLeadersFromGrants(): LeaderContact[] {
-  const nextLeaders: LeaderContact[] = volunteerLeadGrantsStore.map((grant) => {
-    const pKey = phoneLookupKey(grant.phone);
-    const matchedUser = usersByPhone.get(pKey);
-    const resolvedLang = normalizeSpokenLanguages(
-      grant.languages || matchedUser?.languages,
-    );
-    return {
-      name: grant.fullName,
-      nickname: matchedUser?.nickname?.trim() || undefined,
-      roleTitleEn: 'Volunteer Lead',
-      roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
-      phone: grant.phone,
-      languages: resolvedLang,
-    };
-  });
+function isRegisteredVolunteerLeaderRole(role?: string | null): boolean {
+  const norm = String(role || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+  return norm === 'volunteer lead' || norm === 'volunteer leader';
+}
+
+function rebuildDirectoryLeadersFromUsers(): LeaderContact[] {
+  const dedupedByPhone = new Map<
+    string,
+    { contact: LeaderContact; ts: string }
+  >();
+
+  for (const user of usersById.values()) {
+    if (!isRegisteredVolunteerLeaderRole(user.preferredRole)) continue;
+    const cleanName = String(user.fullName || '').trim();
+    if (!cleanName) continue;
+    const cleanPhone = normalizePhone(user.phone || '');
+    const pKey = phoneLookupKey(cleanPhone);
+    const dedupeKey = pKey.length >= 7 ? `ph:${pKey}` : `id:${user.id}`;
+    const ts = user.lastLoginAt || user.createdAt || '';
+    const existing = dedupedByPhone.get(dedupeKey);
+    if (!existing || ts >= existing.ts) {
+      dedupedByPhone.set(dedupeKey, {
+        ts,
+        contact: {
+          name: cleanName,
+          nickname: user.nickname?.trim() || undefined,
+          roleTitleEn: 'Volunteer Lead',
+          roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
+          phone: cleanPhone,
+          languages: normalizeSpokenLanguages(user.languages),
+        },
+      });
+    }
+  }
+
+  const nextLeaders = Array.from(dedupedByPhone.values())
+    .map((entry) => entry.contact)
+    .sort((a, b) => a.name.localeCompare(b.name));
+
   directoryStore.leaders = nextLeaders;
   return nextLeaders;
 }
@@ -1167,7 +1193,7 @@ function syncLeadGrantToDirectory(entry: {
       grant.languages = normalizeSpokenLanguages(entry.languages);
     }
   }
-  rebuildDirectoryLeadersFromGrants();
+  rebuildDirectoryLeadersFromUsers();
   return true;
 }
 
@@ -1175,7 +1201,7 @@ function removeLeadGrantFromDirectory(_grant: {
   fullName: string;
   phone: string;
 }): boolean {
-  rebuildDirectoryLeadersFromGrants();
+  rebuildDirectoryLeadersFromUsers();
   return true;
 }
 
@@ -1437,6 +1463,7 @@ async function createServer() {
         existing.lastLoginAt = new Date().toISOString();
       }
 
+      rebuildDirectoryLeadersFromUsers();
       saveStoreToDisk();
       const sessionPayload: SessionPayload = {
         userId: existing.id,
@@ -1451,6 +1478,7 @@ async function createServer() {
       res.json({
         token,
         user: sanitizeUser(existing, sessionPayload),
+        directory: directoryStore,
       });
     } catch {
       res.status(500).json({ error: 'Failed to verify Google account.' });
@@ -1472,10 +1500,12 @@ async function createServer() {
       if (matched === 'main_admin') {
         req.authUser.isMainAdmin = true;
       }
+      rebuildDirectoryLeadersFromUsers();
       saveStoreToDisk();
       res.json({
         ok: true,
         user: sanitizeUser(req.authUser),
+        directory: directoryStore,
       });
       return;
     }
@@ -1878,13 +1908,15 @@ async function createServer() {
       }
     }
 
-    if (isLeadOrAdminRole(target.preferredRole)) {
+    if (isRegisteredVolunteerLeaderRole(target.preferredRole)) {
       syncLeadGrantToDirectory({
         fullName: target.fullName,
         nickname: target.nickname,
         phone: target.phone,
         languages: target.languages,
       });
+    } else {
+      rebuildDirectoryLeadersFromUsers();
     }
 
     saveStoreToDisk();
@@ -1899,6 +1931,7 @@ async function createServer() {
       res.json({
         token,
         user: sanitizeUser(target),
+        directory: directoryStore,
         merged: true,
         selfSignedIn: true,
       });
@@ -1907,6 +1940,7 @@ async function createServer() {
 
     res.json({
       user: sanitizeUser(target),
+      directory: directoryStore,
       merged: true,
       selfSignedIn: false,
     });
@@ -2051,13 +2085,15 @@ async function createServer() {
 
     usersByPhone.set(key, user);
     usersById.set(user.id, user);
-    if (isLeadOrAdminRole(user.preferredRole)) {
+    if (isRegisteredVolunteerLeaderRole(user.preferredRole)) {
       syncLeadGrantToDirectory({
         fullName: user.fullName,
         nickname: user.nickname,
         phone: user.phone,
         languages: user.languages,
       });
+    } else {
+      rebuildDirectoryLeadersFromUsers();
     }
     try {
       saveStoreToDisk('users');
@@ -2065,6 +2101,7 @@ async function createServer() {
       // Roll back in-memory maps if persistence failed
       usersByPhone.delete(key);
       usersById.delete(user.id);
+      rebuildDirectoryLeadersFromUsers();
       console.error('[Auth] Failed to persist newly registered user:', err);
       res.status(500).json({
         error: 'Failed to save your registration. Please try again.',
@@ -2082,6 +2119,7 @@ async function createServer() {
     res.status(201).json({
       token,
       user: sanitizeUser(user),
+      directory: directoryStore,
     });
   });
 
@@ -2206,6 +2244,7 @@ async function createServer() {
         existing.passwordHash = hashSecret(password);
       }
       existing.lastLoginAt = nowIso;
+      rebuildDirectoryLeadersFromUsers();
       saveStoreToDisk('users');
 
       const token = signToken({
@@ -2214,7 +2253,11 @@ async function createServer() {
         exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
       });
       setSessionCookie(req, res, token);
-      res.json({ token, user: sanitizeUser(existing) });
+      res.json({
+        token,
+        user: sanitizeUser(existing),
+        directory: directoryStore,
+      });
       return;
     }
 
@@ -2271,6 +2314,7 @@ async function createServer() {
 
     usersByPhone.set(key, user);
     usersById.set(user.id, user);
+    rebuildDirectoryLeadersFromUsers();
     saveStoreToDisk('users');
 
     const token = signToken({
@@ -2283,6 +2327,7 @@ async function createServer() {
     res.json({
       token,
       user: sanitizeUser(user),
+      directory: directoryStore,
     });
   });
 
@@ -2592,8 +2637,13 @@ async function createServer() {
         : undefined;
     }
     if (nextPhone !== user.phone) {
+      const prevPhoneKey = phoneLookupKey(prevPhone);
+      const nextPhoneKey = phoneLookupKey(nextPhone);
+      if (prevPhoneKey && prevPhoneKey !== nextPhoneKey && usersByPhone.get(prevPhoneKey)?.id === user.id) {
+        usersByPhone.delete(prevPhoneKey);
+      }
       user.phone = nextPhone;
-      usersByPhone.set(phoneLookupKey(user.phone), user);
+      usersByPhone.set(nextPhoneKey, user);
     }
     if (typeof email === 'string') {
       user.email = email.trim() ? email.trim().slice(0, 120) : undefined;
@@ -2635,6 +2685,7 @@ async function createServer() {
               ...p,
               name: user.fullName,
               nickname: user.nickname,
+              phone: user.phone,
               email: user.email,
               languages: user.languages,
             }
@@ -2642,7 +2693,7 @@ async function createServer() {
       ),
     }));
 
-    if (isLeadOrAdminRole(user.preferredRole)) {
+    if (isRegisteredVolunteerLeaderRole(user.preferredRole)) {
       syncLeadGrantToDirectory({
         fullName: user.fullName,
         nickname: user.nickname,
@@ -2651,6 +2702,8 @@ async function createServer() {
         previousFullName: prevFullName,
         previousPhone: prevPhone,
       });
+    } else {
+      rebuildDirectoryLeadersFromUsers();
     }
 
     saveStoreToDisk();
@@ -2689,6 +2742,7 @@ async function createServer() {
   // Get schedule, directory, guidelines, and verified certificate records
   app.get('/api/schedule', (req: AuthedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    rebuildDirectoryLeadersFromUsers();
     res.json({
       shifts: sanitizeScheduleForViewer(scheduleStore, req.authUser),
       directory: directoryStore,
@@ -3958,19 +4012,8 @@ async function createServer() {
         return undefined;
       };
 
-      if (Array.isArray(leaders)) {
-        directoryStore.leaders = leaders.map((l) => ({
-          name: normalizeLeaderName(String(l.name || '')),
-          nickname:
-            typeof l.nickname === 'string' && l.nickname.trim()
-              ? l.nickname.trim().replace(/\s+/g, ' ').slice(0, 60)
-              : undefined,
-          roleTitleEn: String(l.roleTitleEn || 'Volunteer Lead'),
-          roleTitleLo: String(l.roleTitleLo || 'ຜູ້ນຳອາສາສະໝັກ'),
-          phone: normalizePhone(String(l.phone || '020 00000000')),
-          languages: l.languages === 'LA' ? 'LA' : 'LA+EN',
-        }));
-      }
+      // Direct Contact to Volunteer Leaders is always derived from registered Volunteer Lead accounts
+      rebuildDirectoryLeadersFromUsers();
       if (hospitalContact && typeof hospitalContact.phone === 'string') {
         directoryStore.hospitalContact = {
           nameEn: String(hospitalContact.nameEn || directoryStore.hospitalContact.nameEn),
@@ -4329,25 +4372,9 @@ async function createServer() {
       grantsBefore - volunteerLeadGrantsStore.length,
     );
 
-    // 3. Remove Direct Contact to Volunteer Leaders entries
+    // 3. Re-sync Direct Contact to Volunteer Leaders directly from remaining registered Volunteer Leader accounts
     const dirBefore = directoryStore.leaders.length;
-    directoryStore = {
-      ...directoryStore,
-      leaders: directoryStore.leaders.filter((leader) => {
-        if (wipeAllNonAdmin) return false;
-        const lPhoneKey = phoneLookupKey(leader.phone || '');
-        const lNameLower = (leader.name || '').trim().toLowerCase();
-        const lLeadNorm = normalizeLeaderName(leader.name || '')
-          .trim()
-          .toLowerCase();
-        if (lPhoneKey.length >= 7 && targetPhoneKeys.has(lPhoneKey)) {
-          return false;
-        }
-        if (lNameLower && targetNameKeys.has(lNameLower)) return false;
-        if (lLeadNorm && targetNameKeys.has(lLeadNorm)) return false;
-        return true;
-      }),
-    };
+    rebuildDirectoryLeadersFromUsers();
     const removedDirectoryLeaders = Math.max(
       0,
       dirBefore - directoryStore.leaders.length,
@@ -4718,7 +4745,7 @@ async function createServer() {
       volunteerLeadGrantsStore.unshift(savedGrant);
     }
 
-    rebuildDirectoryLeadersFromGrants();
+    rebuildDirectoryLeadersFromUsers();
     migratedLeadGrantsToDirectory = true;
 
     saveStoreToDisk();
@@ -4739,7 +4766,7 @@ async function createServer() {
       return;
     }
     volunteerLeadGrantsStore = volunteerLeadGrantsStore.filter((g) => g.id !== grantId);
-    rebuildDirectoryLeadersFromGrants();
+    rebuildDirectoryLeadersFromUsers();
     saveStoreToDisk();
     res.json({
       ok: true,

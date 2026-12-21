@@ -354,6 +354,41 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidPublicVolunteerLeader(data, accountKey) {
+      return data.keys().hasAll([
+        'accountKey',
+        'name',
+        'phone',
+        'phoneNormalized',
+        'languages',
+        'roleTitleEn',
+        'roleTitleLo',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'accountKey',
+        'name',
+        'nickname',
+        'phone',
+        'phoneNormalized',
+        'languages',
+        'roleTitleEn',
+        'roleTitleLo',
+        'updatedAt'
+      ]) &&
+      isValidPhoneAccountKey(accountKey) &&
+      data.accountKey == accountKey &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+      (!('nickname' in data) || (data.nickname is string && data.nickname.size() <= 80)) &&
+      data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 40 &&
+      data.phoneNormalized is string && data.phoneNormalized.size() >= 7 && data.phoneNormalized.size() <= 24 &&
+      data.phoneNormalized.matches('^[0-9]+$') &&
+      data.languages in ['LA', 'EN', 'LA+EN'] &&
+      data.roleTitleEn == 'Volunteer Lead' &&
+      data.roleTitleLo is string && data.roleTitleLo.size() >= 1 && data.roleTitleLo.size() <= 80 &&
+      data.updatedAt is timestamp;
+    }
+
     // 1. Public Schedule Slots (PII-free)
     match /shifts/{shiftId} {
       allow get: if isValidId(shiftId);
@@ -486,7 +521,6 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isAdmin() || (
-            incoming().preferredRole == existing().preferredRole &&
             incoming().phoneNormalized == existing().phoneNormalized &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'fullName',
@@ -495,11 +529,23 @@ service cloud.firestore {
               'email',
               'avatarId',
               'languages',
+              'preferredRole',
               'participationMode',
               'passwordHash',
               'lastLoginAt',
               'updatedAt'
-            ])
+            ]) && (
+              incoming().preferredRole == existing().preferredRole ||
+              (
+                existing().preferredRole != 'Admin' &&
+                incoming().preferredRole in ['Volunteer', 'Registration/Translation', 'Donation', 'Fundraising']
+              ) ||
+              (
+                existing().preferredRole != 'Admin' &&
+                incoming().preferredRole == 'Volunteer Lead' &&
+                exists(/databases/$(database)/documents/leadGrants/$(accountKey))
+              )
+            )
           )
         );
       allow delete: if isBootstrappedAdmin() && isValidPhoneAccountKey(accountKey);
@@ -538,6 +584,25 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
       allow delete: if isVerifiedUser() && isAdmin() && isValidPhoneAccountKey(accountKey);
+    }
+
+    // 9. Public Direct Contact Directory for Registered Volunteer Leaders
+    match /publicLeaders/{accountKey} {
+      allow get: if isValidPhoneAccountKey(accountKey);
+      allow list: if resource.data.roleTitleEn == 'Volunteer Lead';
+      allow create, update: if isValidPhoneAccountKey(accountKey) &&
+        isValidPublicVolunteerLeader(incoming(), accountKey) &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            exists(/databases/$(database)/documents/volunteerAccounts/$(accountKey)) &&
+            get(/databases/$(database)/documents/volunteerAccounts/$(accountKey)).data.preferredRole == 'Volunteer Lead'
+          )
+        );
+      allow delete: if isValidPhoneAccountKey(accountKey) && (
+        isAdmin() ||
+        !exists(/databases/$(database)/documents/volunteerAccounts/$(accountKey)) ||
+        get(/databases/$(database)/documents/volunteerAccounts/$(accountKey)).data.preferredRole != 'Volunteer Lead'
+      );
     }
   }
 }

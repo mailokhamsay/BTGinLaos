@@ -409,7 +409,14 @@ function loadStore(): StaticStoreState {
       saveStore(loadedStore);
     } else {
       const syncedBefore = JSON.stringify(loadedStore.directory.leaders || []);
-      rebuildDirectoryLeadersFromGrants(loadedStore);
+      if (loadedStore.users.length > 0 && (loadedStore.directory.leaders || []).length === 0) {
+        rebuildDirectoryLeadersFromUsers(loadedStore);
+      } else {
+        // Deduplicate existing directory leaders by normalized phone without wiping cloud-hydrated leaders
+        loadedStore.directory.leaders = dedupeStaticLeaderContacts(
+          loadedStore.directory.leaders || [],
+        );
+      }
       loadedStore.migratedLeadGrantsToDirectory = true;
       if (JSON.stringify(loadedStore.directory.leaders || []) !== syncedBefore) {
         saveStore(loadedStore);
@@ -511,27 +518,113 @@ function sanitizeLeadGrant(
   };
 }
 
-function rebuildDirectoryLeadersFromGrants(
+function isRegisteredVolunteerLeaderRole(role?: string | null): boolean {
+  const norm = String(role || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+  return norm === 'volunteer lead' || norm === 'volunteer leader';
+}
+
+function dedupeStaticLeaderContacts(leaders: LeaderContact[]): LeaderContact[] {
+  const seen = new Map<string, LeaderContact>();
+  for (const lead of leaders) {
+    if (!lead || !String(lead.name || '').trim()) continue;
+    const cleanPhone = normalizePhone(lead.phone || '');
+    const pKey = phoneLookupKey(cleanPhone);
+    const key = pKey.length >= 7 ? `ph:${pKey}` : `name:${lead.name.trim().toLowerCase()}`;
+    if (!seen.has(key)) {
+      seen.set(key, {
+        ...lead,
+        name: lead.name.trim(),
+        nickname: lead.nickname?.trim() || undefined,
+        phone: cleanPhone,
+        languages: normalizeSpokenLanguages(lead.languages),
+        roleTitleEn: 'Volunteer Lead',
+        roleTitleLo: lead.roleTitleLo || 'ຜູ້ນຳອາສາສະໝັກ',
+      });
+    }
+  }
+  return Array.from(seen.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function rebuildDirectoryLeadersFromUsers(
   store: StaticStoreState,
 ): LeaderContact[] {
-  const grants = store.volunteerLeadGrants || [];
-  const nextLeaders: LeaderContact[] = grants.map((grant) => {
-    const pKey = phoneLookupKey(grant.phone);
-    const matchedUser = store.users.find((u) => phoneLookupKey(u.phone) === pKey);
-    const resolvedLang = normalizeSpokenLanguages(
-      grant.languages || matchedUser?.languages,
-    );
-    return {
-      name: grant.fullName,
-      nickname: matchedUser?.nickname?.trim() || undefined,
-      roleTitleEn: 'Volunteer Lead',
-      roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
-      phone: grant.phone,
-      languages: resolvedLang,
-    };
-  });
+  const dedupedByPhone = new Map<
+    string,
+    { contact: LeaderContact; ts: string }
+  >();
+
+  for (const user of store.users || []) {
+    if (!isRegisteredVolunteerLeaderRole(user.preferredRole)) continue;
+    const cleanName = String(user.fullName || '').trim();
+    if (!cleanName) continue;
+    const cleanPhone = normalizePhone(user.phone || '');
+    const pKey = phoneLookupKey(cleanPhone);
+    const dedupeKey = pKey.length >= 7 ? `ph:${pKey}` : `id:${user.id}`;
+    const ts = user.lastLoginAt || user.createdAt || '';
+    const existing = dedupedByPhone.get(dedupeKey);
+    if (!existing || ts >= existing.ts) {
+      dedupedByPhone.set(dedupeKey, {
+        ts,
+        contact: {
+          name: cleanName,
+          nickname: user.nickname?.trim() || undefined,
+          roleTitleEn: 'Volunteer Lead',
+          roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
+          phone: cleanPhone,
+          languages: normalizeSpokenLanguages(user.languages),
+        },
+      });
+    }
+  }
+
+  const nextLeaders = Array.from(dedupedByPhone.values())
+    .map((entry) => entry.contact)
+    .sort((a, b) => a.name.localeCompare(b.name));
+
   store.directory.leaders = nextLeaders;
   return nextLeaders;
+}
+
+function upsertUserIntoDirectoryLeaders(
+  store: StaticStoreState,
+  user: StoredStaticUser,
+  previousPhone?: string,
+  previousFullName?: string,
+): LeaderContact[] {
+  const cleanPhone = normalizePhone(user.phone || '');
+  const pKey = phoneLookupKey(cleanPhone);
+  const prevPKey = previousPhone ? phoneLookupKey(previousPhone) : '';
+  const prevNameLower = (previousFullName || '').trim().toLowerCase();
+  const curNameLower = (user.fullName || '').trim().toLowerCase();
+
+  const filtered = (store.directory.leaders || []).filter((leader) => {
+    const lKey = phoneLookupKey(leader.phone || '');
+    const lName = (leader.name || '').trim().toLowerCase();
+    if (pKey.length >= 7 && lKey === pKey) return false;
+    if (prevPKey.length >= 7 && lKey === prevPKey) return false;
+    if (prevNameLower && lName === prevNameLower && (!lKey || lKey === prevPKey || lKey === pKey)) {
+      return false;
+    }
+    if (curNameLower && lName === curNameLower && lKey === pKey) return false;
+    return true;
+  });
+
+  if (isRegisteredVolunteerLeaderRole(user.preferredRole) && user.fullName.trim()) {
+    filtered.push({
+      name: user.fullName.trim(),
+      nickname: user.nickname?.trim() || undefined,
+      roleTitleEn: 'Volunteer Lead',
+      roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
+      phone: cleanPhone,
+      languages: normalizeSpokenLanguages(user.languages),
+    });
+  }
+
+  store.directory.leaders = dedupeStaticLeaderContacts(filtered);
+  return store.directory.leaders;
 }
 
 function syncLeadGrantToDirectory(
@@ -565,7 +658,6 @@ function syncLeadGrantToDirectory(
       grant.languages = normalizeSpokenLanguages(entry.languages);
     }
   }
-  rebuildDirectoryLeadersFromGrants(store);
   return true;
 }
 
@@ -573,7 +665,7 @@ function removeLeadGrantFromDirectory(
   store: StaticStoreState,
   _grant: { fullName: string; phone: string },
 ): boolean {
-  rebuildDirectoryLeadersFromGrants(store);
+  rebuildDirectoryLeadersFromUsers(store);
   return true;
 }
 
@@ -1387,6 +1479,7 @@ export const staticBackend = {
       store.directory = {
         ...store.directory,
         ...structuredClone(payload.directory),
+        leaders: dedupeStaticLeaderContacts(payload.directory.leaders || []),
       };
       changed = true;
     }
@@ -1445,6 +1538,7 @@ export const staticBackend = {
       existing.isMainAdmin = true;
     }
 
+    upsertUserIntoDirectoryLeaders(store, existing);
     saveStore(store);
     const token = saveStaticSessionToken(existing.id, true) || `static-google:${existing.id}`;
     return { token, user: sanitizeUser(existing, true) };
@@ -1478,7 +1572,11 @@ export const staticBackend = {
   async claimLeadCode(
     accessCode: string,
     tokenOverride?: string | null,
-  ): Promise<{ ok: boolean; user?: VolunteerUser }> {
+  ): Promise<{
+    ok: boolean;
+    user?: VolunteerUser;
+    directory?: StaticSupportDirectoryState;
+  }> {
     const store = loadStore();
     const matched = await verifyAdminAccessCode(accessCode);
     if (!matched) {
@@ -1490,8 +1588,9 @@ export const staticBackend = {
       if (matched === 'main_admin') {
         user.isMainAdmin = true;
       }
+      upsertUserIntoDirectoryLeaders(store, user);
       saveStore(store);
-      return { ok: true, user: sanitizeUser(user) };
+      return { ok: true, user: sanitizeUser(user), directory: store.directory };
     }
     return { ok: true };
   },
@@ -1734,6 +1833,7 @@ export const staticBackend = {
   ): Promise<{
     token?: string;
     user: VolunteerUser;
+    directory?: StaticSupportDirectoryState;
     merged: boolean;
     selfSignedIn: boolean;
   }> {
@@ -1902,7 +2002,7 @@ export const staticBackend = {
       }
     }
 
-    if (isLeadOrAdminRole(target.preferredRole)) {
+    if (isRegisteredVolunteerLeaderRole(target.preferredRole)) {
       syncLeadGrantToDirectory(store, {
         fullName: target.fullName,
         nickname: target.nickname,
@@ -1910,6 +2010,7 @@ export const staticBackend = {
         languages: target.languages,
       });
     }
+    upsertUserIntoDirectoryLeaders(store, target);
 
     saveStore(store);
     if (!viewer || callerIsSelf) {
@@ -1917,12 +2018,14 @@ export const staticBackend = {
       return {
         token,
         user: sanitizeUser(target),
+        directory: store.directory,
         merged: true,
         selfSignedIn: true,
       };
     }
     return {
       user: sanitizeUser(target),
+      directory: store.directory,
       merged: true,
       selfSignedIn: false,
     };
@@ -1939,7 +2042,11 @@ export const staticBackend = {
     preferredRole: VolunteerRole;
     participationMode?: ParticipationMode;
     leadAccessCode?: string;
-  }): Promise<{ token: string; user: VolunteerUser }> {
+  }): Promise<{
+    token: string;
+    user: VolunteerUser;
+    directory?: StaticSupportDirectoryState;
+  }> {
     const store = loadStore();
     const {
       fullName,
@@ -2084,7 +2191,7 @@ export const staticBackend = {
     };
 
     store.users.push(user);
-    if (isLeadOrAdminRole(user.preferredRole)) {
+    if (isRegisteredVolunteerLeaderRole(user.preferredRole)) {
       syncLeadGrantToDirectory(store, {
         fullName: user.fullName,
         nickname: user.nickname,
@@ -2092,9 +2199,10 @@ export const staticBackend = {
         languages: user.languages,
       });
     }
+    upsertUserIntoDirectoryLeaders(store, user);
     saveStore(store);
     const token = saveStaticSessionToken(user.id) || `static:${user.id}`;
-    return { token, user: sanitizeUser(user) };
+    return { token, user: sanitizeUser(user), directory: store.directory };
   },
 
   async loginVolunteer(input: {
@@ -2137,7 +2245,11 @@ export const staticBackend = {
   hydrateCloudSession(
     cloudUser: VolunteerUser,
     passwordHash?: string,
-  ): { token: string; user: VolunteerUser } {
+  ): {
+    token: string;
+    user: VolunteerUser;
+    directory?: StaticSupportDirectoryState;
+  } {
     const store = loadStore();
     const pKey = phoneLookupKey(cloudUser.phone);
     const nowIso = new Date().toISOString();
@@ -2171,9 +2283,10 @@ export const staticBackend = {
       };
       store.users.push(target);
     }
+    upsertUserIntoDirectoryLeaders(store, target);
     saveStore(store);
     const token = saveStaticSessionToken(target.id) || `static:${target.id}`;
-    return { token, user: sanitizeUser(target) };
+    return { token, user: sanitizeUser(target), directory: store.directory };
   },
 
   getResetCodeStatus(): { resetCodeConfigured: boolean; hasEnvResetCode: boolean } {
@@ -2337,7 +2450,7 @@ export const staticBackend = {
       leadAccessCode?: string;
     },
     tokenOverride?: string | null,
-  ): Promise<{ user: VolunteerUser }> {
+  ): Promise<{ user: VolunteerUser; directory?: StaticSupportDirectoryState }> {
     const store = loadStore();
     const user = requireAuthUser(store, tokenOverride);
     const prevFullName = user.fullName;
@@ -2459,14 +2572,18 @@ export const staticBackend = {
     }
 
     const userKey = phoneLookupKey(user.phone);
+    const prevPhoneKey = phoneLookupKey(prevPhone);
     store.schedule = store.schedule.map((shift) => ({
       ...shift,
       participants: shift.participants.map((p) =>
-        p.volunteerId === user.id || phoneLookupKey(p.phone) === userKey
+        p.volunteerId === user.id ||
+        (userKey.length >= 7 && phoneLookupKey(p.phone) === userKey) ||
+        (prevPhoneKey.length >= 7 && phoneLookupKey(p.phone) === prevPhoneKey)
           ? {
               ...p,
               name: user.fullName,
               nickname: user.nickname,
+              phone: user.phone,
               email: user.email,
               languages: user.languages,
             }
@@ -2474,7 +2591,7 @@ export const staticBackend = {
       ),
     }));
 
-    if (isLeadOrAdminRole(user.preferredRole)) {
+    if (isRegisteredVolunteerLeaderRole(user.preferredRole)) {
       syncLeadGrantToDirectory(store, {
         fullName: user.fullName,
         nickname: user.nickname,
@@ -2484,9 +2601,10 @@ export const staticBackend = {
         previousPhone: prevPhone,
       });
     }
+    upsertUserIntoDirectoryLeaders(store, user, prevPhone, prevFullName);
 
     saveStore(store);
-    return { user: sanitizeUser(user) };
+    return { user: sanitizeUser(user), directory: store.directory };
   },
 
   bookShift(
@@ -4081,17 +4199,7 @@ export const staticBackend = {
     const store = loadStore();
     requireLeadOrAdminUser(store, tokenOverride);
     if (Array.isArray(payload.leaders)) {
-      store.directory.leaders = payload.leaders.map((l) => ({
-        name: normalizeLeaderName(String(l.name || '')),
-        nickname:
-          typeof l.nickname === 'string' && l.nickname.trim()
-            ? l.nickname.trim().replace(/\s+/g, ' ').slice(0, 60)
-            : undefined,
-        roleTitleEn: String(l.roleTitleEn || 'Volunteer Lead'),
-        roleTitleLo: String(l.roleTitleLo || 'ຜູ້ນຳອາສາສະໝັກ'),
-        phone: normalizePhone(String(l.phone || '020 00000000')),
-        languages: l.languages === 'LA' ? 'LA' : 'LA+EN',
-      }));
+      store.directory.leaders = dedupeStaticLeaderContacts(payload.leaders);
     }
     if (payload.hospitalContact && typeof payload.hospitalContact.phone === 'string') {
       store.directory.hospitalContact = {
@@ -5021,7 +5129,6 @@ export const staticBackend = {
     }
 
     store.volunteerLeadGrants = grants;
-    rebuildDirectoryLeadersFromGrants(store);
     store.migratedLeadGrantsToDirectory = true;
     saveStore(store);
     return {
@@ -5043,7 +5150,6 @@ export const staticBackend = {
     requireAdminUser(store, tokenOverride);
     const grants = (store.volunteerLeadGrants || []).filter((g) => g.id !== grantId);
     store.volunteerLeadGrants = grants;
-    rebuildDirectoryLeadersFromGrants(store);
     saveStore(store);
     return {
       grants: grants

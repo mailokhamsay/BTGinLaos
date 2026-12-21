@@ -1304,9 +1304,15 @@ export default function App() {
     refreshNotifications();
   };
 
-  const handleAuthSuccess = (user: VolunteerUser) => {
+  const handleAuthSuccess = (
+    user: VolunteerUser,
+    updatedDirectory?: SupportDirectoryState,
+  ) => {
     const wasSignedOut = !currentUser;
     setCurrentUser(user);
+    if (updatedDirectory) {
+      setDirectory(updatedDirectory);
+    }
     setDirtySources((prev) => {
       if (!prev['account-register']) return prev;
       const next = { ...prev };
@@ -1360,6 +1366,9 @@ export default function App() {
         await firebaseGoogleSignIn();
         const session = await apiService.exchangeGoogleSession();
         setCurrentUser(session.user);
+        if (session.directory) {
+          setDirectory(session.directory);
+        }
       }
       if (!cloudHasLiveShifts && shifts.length > 0) {
         await apiService.publishLiveCloudData({

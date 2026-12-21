@@ -545,6 +545,66 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PublicVolunteerLeader": {
+      "title": "PublicVolunteerLeader",
+      "description": "Public Direct Contact card for a registered Volunteer Leader account, keyed by hashed phone accountKey.",
+      "type": "object",
+      "properties": {
+        "accountKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 128,
+          "pattern": "^ph_[a-f0-9]{40}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "nickname": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 40
+        },
+        "phoneNormalized": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 24,
+          "pattern": "^[0-9]+$"
+        },
+        "languages": {
+          "type": "string",
+          "enum": ["LA", "EN", "LA+EN"]
+        },
+        "roleTitleEn": {
+          "type": "string",
+          "enum": ["Volunteer Lead"]
+        },
+        "roleTitleLo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "accountKey",
+        "name",
+        "phone",
+        "phoneNormalized",
+        "languages",
+        "roleTitleEn",
+        "roleTitleLo",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -579,6 +639,10 @@
     "/leadGrants/{accountKey}": {
       "schema": { "$ref": "#/entities/LeadAccessGrant" },
       "description": "Admin-authorized Volunteer Leader access grants keyed by hashed phone number."
+    },
+    "/publicLeaders/{accountKey}": {
+      "schema": { "$ref": "#/entities/PublicVolunteerLeader" },
+      "description": "Public Direct Contact directory synced exclusively from registered accounts with Preferred Role = Volunteer Lead."
     }
   }
 }

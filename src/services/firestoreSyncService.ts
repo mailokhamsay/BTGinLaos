@@ -26,14 +26,18 @@ import {
 import type {
   ActivityIdea,
   CertificateVerificationRecord,
+  LeaderContact,
   ShiftParticipant,
   ShiftSlot,
+  SpokenLanguages,
   VolunteerUser,
 } from '../types/volunteer.ts';
 import type { GuidelineSection } from '../data/guidelinesData.ts';
 import type { SupportDirectoryState } from './apiService.ts';
 import {
+  dedupeLeaderContactsByPhone,
   isMaskedContactValue,
+  isRegisteredVolunteerLeaderRole,
   isViewerInSameShift,
   maskEmailAddress,
   maskPhoneNumber,
@@ -46,7 +50,11 @@ import {
   normalizePhoneKey,
   verifyPasswordPortable,
 } from '../utils/phoneAuth.ts';
-import { normalizeLeaderName } from '../data/initialSchedule.ts';
+import {
+  HOSPITAL_CONTACT,
+  normalizeLeaderName,
+  WHATSAPP_GROUP_INVITE_URL,
+} from '../data/initialSchedule.ts';
 
 const ADMIN_EMAIL = 'mailokhamsay@gmail.com';
 
@@ -55,6 +63,8 @@ let hasSyncedCloudShifts = false;
 let cloudShiftsCount = 0;
 let cachedCloudGuidelines: GuidelineSection[] | null = null;
 let cachedCloudDirectory: SupportDirectoryState | null = null;
+let cachedCloudPublicLeaders: LeaderContact[] = [];
+let hasSyncedCloudPublicLeaders = false;
 let cachedCloudCertificates: CertificateVerificationRecord[] = [];
 let hasSyncedCloudCertificates = false;
 let activeCloudActorPhone: string | null = null;
@@ -491,6 +501,52 @@ export function subscribeLiveCloudState(
     },
   );
 
+  function buildPublicLeadersQuery() {
+    return query(
+      collection(db!, 'publicLeaders'),
+      where('roleTitleEn', '==', 'Volunteer Lead'),
+      limit(40),
+    );
+  }
+
+  function docToPublicLeader(data: Record<string, unknown>): LeaderContact | null {
+    const name = String(data.name || '').trim();
+    const phone = String(data.phone || '').trim();
+    if (!name) return null;
+    const rawLang = data.languages;
+    const languages: SpokenLanguages =
+      rawLang === 'LA' || rawLang === 'EN' || rawLang === 'LA+EN'
+        ? rawLang
+        : 'LA+EN';
+    return {
+      name,
+      nickname:
+        typeof data.nickname === 'string' && data.nickname.trim()
+          ? data.nickname.trim()
+          : undefined,
+      roleTitleEn: 'Volunteer Lead',
+      roleTitleLo: String(data.roleTitleLo || 'ຜູ້ນຳອາສາສະໝັກ'),
+      phone,
+      languages,
+    };
+  }
+
+  const emitCombinedDirectory = () => {
+    const base: SupportDirectoryState = cachedCloudDirectory || {
+      leaders: [],
+      hospitalContact: HOSPITAL_CONTACT,
+      whatsappInviteUrl: WHATSAPP_GROUP_INVITE_URL,
+    };
+    const merged: SupportDirectoryState = {
+      ...base,
+      leaders: hasSyncedCloudPublicLeaders
+        ? dedupeLeaderContactsByPhone(cachedCloudPublicLeaders)
+        : dedupeLeaderContactsByPhone(base.leaders || []),
+    };
+    cachedCloudDirectory = merged;
+    callbacks.onDirectoryChange(merged);
+  };
+
   const unsubDirectory = onSnapshot(
     doc(db, 'appConfig', 'directory'),
     (snap) => {
@@ -498,9 +554,12 @@ export function subscribeLiveCloudState(
         const data = snap.data() as Record<string, unknown>;
         if (Array.isArray(data.leaders) && data.hospitalContact) {
           const dir: SupportDirectoryState = {
-            leaders:
-              data.freshLeaderResetV1 === true
-                ? (data.leaders as SupportDirectoryState['leaders'])
+            leaders: hasSyncedCloudPublicLeaders
+              ? dedupeLeaderContactsByPhone(cachedCloudPublicLeaders)
+              : data.freshLeaderResetV1 === true
+                ? dedupeLeaderContactsByPhone(
+                    data.leaders as SupportDirectoryState['leaders'],
+                  )
                 : [],
             hospitalContact:
               data.hospitalContact as SupportDirectoryState['hospitalContact'],
@@ -538,6 +597,27 @@ export function subscribeLiveCloudState(
     },
   );
 
+  const unsubPublicLeaders = onSnapshot(
+    buildPublicLeadersQuery(),
+    (snapshot) => {
+      const leaders = dedupeLeaderContactsByPhone(
+        snapshot.docs
+          .map((d) => docToPublicLeader(d.data() as Record<string, unknown>))
+          .filter((item): item is LeaderContact => Boolean(item)),
+      ).sort((a, b) => a.name.localeCompare(b.name));
+      hasSyncedCloudPublicLeaders = true;
+      cachedCloudPublicLeaders = leaders;
+      emitCombinedDirectory();
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'publicLeaders');
+      } catch {
+        // Logged via handleFirestoreError
+      }
+    },
+  );
+
   const certsQuery = buildPublicCertificatesQuery();
   const unsubCerts = onSnapshot(
     certsQuery,
@@ -562,6 +642,7 @@ export function subscribeLiveCloudState(
     unsubShifts();
     unsubGuidelines();
     unsubDirectory();
+    unsubPublicLeaders();
     unsubCerts();
   };
 }
@@ -576,12 +657,18 @@ export async function fetchLiveCloudSnapshot(): Promise<{
   if (!isFirebaseReady() || !db) return null;
 
   try {
-    const [shiftsSnap, guidelinesSnap, directorySnap, certsSnap] =
+    const publicLeadersQuery = query(
+      collection(db, 'publicLeaders'),
+      where('roleTitleEn', '==', 'Volunteer Lead'),
+      limit(40),
+    );
+    const [shiftsSnap, guidelinesSnap, directorySnap, certsSnap, publicLeadersSnap] =
       await Promise.all([
         getDocs(buildPublicShiftsQuery()),
         getDoc(doc(db, 'appConfig', 'guidelines')),
         getDoc(doc(db, 'appConfig', 'directory')),
         getDocs(buildPublicCertificatesQuery()),
+        getDocs(publicLeadersQuery).catch(() => null),
       ]);
 
     const shifts = sortShifts(
@@ -602,14 +689,45 @@ export async function fetchLiveCloudSnapshot(): Promise<{
       }
     }
 
+    if (publicLeadersSnap) {
+      const parsedPublicLeaders: LeaderContact[] = [];
+      for (const d of publicLeadersSnap.docs) {
+        const data = d.data() as Record<string, unknown>;
+        const name = String(data.name || '').trim();
+        if (!name) continue;
+        const rawLang = data.languages;
+        parsedPublicLeaders.push({
+          name,
+          nickname:
+            typeof data.nickname === 'string' && data.nickname.trim()
+              ? data.nickname.trim()
+              : undefined,
+          roleTitleEn: 'Volunteer Lead',
+          roleTitleLo: String(data.roleTitleLo || 'ຜູ້ນຳອາສາສະໝັກ'),
+          phone: String(data.phone || '').trim(),
+          languages:
+            rawLang === 'LA' || rawLang === 'EN' || rawLang === 'LA+EN'
+              ? rawLang
+              : 'LA+EN',
+        });
+      }
+      hasSyncedCloudPublicLeaders = true;
+      cachedCloudPublicLeaders = dedupeLeaderContactsByPhone(
+        parsedPublicLeaders,
+      ).sort((a, b) => a.name.localeCompare(b.name));
+    }
+
     let directory: SupportDirectoryState | undefined;
     if (directorySnap.exists()) {
       const data = directorySnap.data() as Record<string, unknown>;
       if (Array.isArray(data.leaders) && data.hospitalContact) {
         directory = {
-          leaders:
-            data.freshLeaderResetV1 === true
-              ? (data.leaders as SupportDirectoryState['leaders'])
+          leaders: hasSyncedCloudPublicLeaders
+            ? dedupeLeaderContactsByPhone(cachedCloudPublicLeaders)
+            : data.freshLeaderResetV1 === true
+              ? dedupeLeaderContactsByPhone(
+                  data.leaders as SupportDirectoryState['leaders'],
+                )
               : [],
           hospitalContact:
             data.hospitalContact as SupportDirectoryState['hospitalContact'],
@@ -635,6 +753,13 @@ export async function fetchLiveCloudSnapshot(): Promise<{
         };
         cachedCloudDirectory = directory;
       }
+    } else if (hasSyncedCloudPublicLeaders) {
+      directory = {
+        leaders: dedupeLeaderContactsByPhone(cachedCloudPublicLeaders),
+        hospitalContact: HOSPITAL_CONTACT,
+        whatsappInviteUrl: WHATSAPP_GROUP_INVITE_URL,
+      };
+      cachedCloudDirectory = directory;
     }
 
     const certificateRecords = certsSnap.docs.map((d) =>
@@ -1383,6 +1508,42 @@ export async function deleteCloudUsersCascade(
       console.warn('[CloudCascade] Non-fatal leadGrants cleanup error:', err);
     }
 
+    // 3b. Delete matching /publicLeaders docs (Direct Contact to Volunteer Leaders)
+    try {
+      const publicLeadersSnap = await getDocs(
+        query(
+          collection(db, 'publicLeaders'),
+          where('roleTitleEn', '==', 'Volunteer Lead'),
+          limit(40),
+        ),
+      );
+      const publicDocsToDelete = publicLeadersSnap.docs.filter((d) => {
+        if (deleteAllNonAdmin) return true;
+        const data = d.data() as Record<string, unknown>;
+        const pNorm = normalizePhoneKey(String(data.phoneNormalized || data.phone || ''));
+        const lName = String(data.name || '').trim().toLowerCase();
+        const lNorm = normalizeLeaderName(String(data.name || ''))
+          .trim()
+          .toLowerCase();
+        return Boolean(
+          targetAccountKeys.has(d.id) ||
+            (pNorm.length >= 7 && targetPhoneKeys.has(pNorm)) ||
+            (lName && targetNameKeys.has(lName)) ||
+            (lNorm && targetNameKeys.has(lNorm)),
+        );
+      });
+      for (let i = 0; i < publicDocsToDelete.length; i += chunkSize) {
+        const chunk = publicDocsToDelete.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        for (const docSnap of chunk) {
+          batch.delete(doc(db, 'publicLeaders', docSnap.id));
+        }
+        await batch.commit();
+      }
+    } catch (err) {
+      console.warn('[CloudCascade] Non-fatal publicLeaders cleanup error:', err);
+    }
+
     // 4. Clean /appConfig/directory (Direct Contact to Volunteer Leaders)
     const deletedDirLeaderNames = new Set<string>();
     try {
@@ -1740,6 +1901,9 @@ export async function registerCloudVolunteerAccount(
 
     await setDoc(accountRef, payload);
 
+    // Sync public Direct Contact card if this registered account is a Volunteer Leader
+    await syncCloudPublicLeaderForUser(user).catch(() => undefined);
+
     // Also index hashed email -> accountKey for cross-browser email login (PII-free)
     if (user.email && user.email.trim().includes('@')) {
       const emailKey = await computeEmailIndexKey(user.email);
@@ -1841,9 +2005,192 @@ export async function verifyCloudVolunteerLogin(
   }
 }
 
+export async function syncCloudPublicLeaderForUser(
+  user: VolunteerUser,
+  previousPhone?: string,
+): Promise<boolean> {
+  if (!isFirebaseReady() || !db) return false;
+  const phoneNormalized = normalizePhoneKey(user.phone);
+  const accountKey = await computePhoneAccountKey(user.phone);
+  const prevAccountKey = previousPhone
+    ? await computePhoneAccountKey(previousPhone)
+    : '';
+
+  if (prevAccountKey && prevAccountKey !== accountKey) {
+    await deleteDoc(doc(db, 'publicLeaders', prevAccountKey)).catch(() => undefined);
+  }
+
+  if (phoneNormalized.length < 7 || !accountKey) return false;
+
+  const leaderRef = doc(db, 'publicLeaders', accountKey);
+  try {
+    if (isRegisteredVolunteerLeaderRole(user.preferredRole)) {
+      const lang: SpokenLanguages =
+        user.languages === 'LA' || user.languages === 'EN' || user.languages === 'LA+EN'
+          ? user.languages
+          : 'LA+EN';
+      const payload: Record<string, unknown> = {
+        accountKey,
+        name: String(user.fullName || 'Volunteer Leader').trim().slice(0, 120),
+        phone: normalizePhoneDisplay(user.phone).slice(0, 40),
+        phoneNormalized,
+        languages: lang,
+        roleTitleEn: 'Volunteer Lead',
+        roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
+        updatedAt: serverTimestamp(),
+      };
+      if (user.nickname && user.nickname.trim()) {
+        payload.nickname = user.nickname.trim().slice(0, 80);
+      }
+      await setDoc(leaderRef, payload);
+      return true;
+    }
+
+    await deleteDoc(leaderRef).catch(() => undefined);
+    return true;
+  } catch (error) {
+    console.warn('[CloudLeaders] Non-fatal public leader sync error:', error);
+    return false;
+  }
+}
+
+export async function reconcileCloudPublicLeadersFromAccounts(
+  accounts: VolunteerUser[],
+): Promise<LeaderContact[]> {
+  const dedupedLeaders = new Map<
+    string,
+    { user: VolunteerUser; contact: LeaderContact; ts: string }
+  >();
+  for (const user of accounts) {
+    if (!isRegisteredVolunteerLeaderRole(user.preferredRole)) continue;
+    const cleanName = String(user.fullName || '').trim();
+    if (!cleanName) continue;
+    const pNorm = normalizePhoneKey(user.phone);
+    const dedupeKey = pNorm.length >= 7 ? `ph:${pNorm}` : `id:${user.id}`;
+    const ts = user.lastLoginAt || user.createdAt || '';
+    const existing = dedupedLeaders.get(dedupeKey);
+    if (!existing || ts >= existing.ts) {
+      dedupedLeaders.set(dedupeKey, {
+        user,
+        ts,
+        contact: {
+          name: cleanName,
+          nickname: user.nickname?.trim() || undefined,
+          roleTitleEn: 'Volunteer Lead',
+          roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
+          phone: normalizePhoneDisplay(user.phone),
+          languages:
+            user.languages === 'LA' || user.languages === 'EN' || user.languages === 'LA+EN'
+              ? user.languages
+              : 'LA+EN',
+        },
+      });
+    }
+  }
+
+  const nextContacts = Array.from(dedupedLeaders.values())
+    .map((e) => e.contact)
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  if (!isFirebaseReady() || !db || !isFirebaseAdminUser()) {
+    return nextContacts;
+  }
+
+  try {
+    const desiredByKey = new Map<string, VolunteerUser>();
+    for (const entry of dedupedLeaders.values()) {
+      const key = await computePhoneAccountKey(entry.user.phone);
+      if (key) desiredByKey.set(key, entry.user);
+    }
+
+    const existingSnap = await getDocs(
+      query(
+        collection(db, 'publicLeaders'),
+        where('roleTitleEn', '==', 'Volunteer Lead'),
+        limit(40),
+      ),
+    ).catch(() => null);
+
+    const existingDocs = new Map<string, Record<string, unknown>>();
+    if (existingSnap) {
+      for (const d of existingSnap.docs) {
+        existingDocs.set(d.id, d.data() as Record<string, unknown>);
+      }
+    }
+
+    const batch = writeBatch(db);
+    let mutationCount = 0;
+
+    for (const [key, user] of desiredByKey.entries()) {
+      const prev = existingDocs.get(key);
+      const nextName = String(user.fullName || '').trim().slice(0, 120);
+      const nextNick = user.nickname?.trim().slice(0, 80) || '';
+      const nextPhone = normalizePhoneDisplay(user.phone).slice(0, 40);
+      const nextNorm = normalizePhoneKey(user.phone);
+      const nextLang: SpokenLanguages =
+        user.languages === 'LA' || user.languages === 'EN' || user.languages === 'LA+EN'
+          ? user.languages
+          : 'LA+EN';
+      const unchanged =
+        prev &&
+        String(prev.name || '') === nextName &&
+        String(prev.nickname || '') === nextNick &&
+        String(prev.phone || '') === nextPhone &&
+        String(prev.languages || '') === nextLang;
+      if (!unchanged) {
+        const payload: Record<string, unknown> = {
+          accountKey: key,
+          name: nextName,
+          phone: nextPhone,
+          phoneNormalized: nextNorm,
+          languages: nextLang,
+          roleTitleEn: 'Volunteer Lead',
+          roleTitleLo: 'ຜູ້ນຳອາສາສະໝັກ',
+          updatedAt: serverTimestamp(),
+        };
+        if (nextNick) {
+          payload.nickname = nextNick;
+        }
+        batch.set(doc(db, 'publicLeaders', key), payload);
+        mutationCount += 1;
+      }
+    }
+
+    for (const existingKey of existingDocs.keys()) {
+      if (!desiredByKey.has(existingKey)) {
+        batch.delete(doc(db, 'publicLeaders', existingKey));
+        mutationCount += 1;
+      }
+    }
+
+    if (mutationCount > 0) {
+      await batch.commit();
+    }
+
+    // Keep /appConfig/directory.leaders aligned with registered Volunteer Leaders too
+    if (cachedCloudDirectory) {
+      const before = JSON.stringify(cachedCloudDirectory.leaders || []);
+      const after = JSON.stringify(nextContacts);
+      if (before !== after) {
+        const updatedDir: SupportDirectoryState = {
+          ...cachedCloudDirectory,
+          leaders: nextContacts,
+        };
+        await saveCloudDirectory(updatedDir).catch(() => undefined);
+        cachedCloudDirectory = updatedDir;
+      }
+    }
+  } catch (error) {
+    console.warn('[CloudLeaders] Non-fatal reconciliation error:', error);
+  }
+
+  return nextContacts;
+}
+
 export async function upsertCloudVolunteerAccount(
   user: VolunteerUser,
   newPasswordHash?: string,
+  previousPhone?: string,
 ): Promise<boolean> {
   if (!isFirebaseReady() || !db) return false;
   const phoneNormalized = normalizePhoneKey(user.phone);
@@ -1881,18 +2228,23 @@ export async function upsertCloudVolunteerAccount(
       if (newPasswordHash) {
         patch.passwordHash = String(newPasswordHash).slice(0, 256);
       }
-      if (isFirebaseAdminUser() && user.preferredRole) {
+      if (user.preferredRole && (isFirebaseAdminUser() || user.preferredRole !== 'Admin')) {
         patch.preferredRole = user.preferredRole;
       }
       await updateDoc(accountRef, patch);
+      await syncCloudPublicLeaderForUser(user, previousPhone).catch(() => undefined);
       return true;
     }
 
     if (!newPasswordHash) {
+      await syncCloudPublicLeaderForUser(user, previousPhone).catch(() => undefined);
       return false;
     }
 
     await registerCloudVolunteerAccount(user, newPasswordHash);
+    if (previousPhone && normalizePhoneKey(previousPhone) !== phoneNormalized) {
+      await syncCloudPublicLeaderForUser(user, previousPhone).catch(() => undefined);
+    }
     return true;
   } catch (error) {
     console.warn('[CloudAuth] Non-fatal cloud profile sync error:', error);
