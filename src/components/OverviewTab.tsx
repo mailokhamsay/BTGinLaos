@@ -745,8 +745,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                               : lang === 'lo'
                                 ? `ຍັງວ່າງ ${cap.standardLimit - cap.regularCount}`
                                 : `${cap.standardLimit - cap.regularCount} open`}
-                            {cap.unlimitedCount > 0
-                              ? ` · +${cap.unlimitedCount} ${lang === 'lo' ? 'ທີມຫຼັກ (∞)' : 'Lead/Core (∞)'}`
+                            {` · ${cap.leaderCount}/${cap.minLeaders} ${lang === 'lo' ? 'ຜູ້ນຳ' : 'Leads'}`}
+                            {cap.needsLeader
+                              ? ` (${lang === 'lo' ? 'ຕ້ອງການຜູ້ນຳ' : 'Need Lead'})`
                               : ''}
                           </p>
                         </div>

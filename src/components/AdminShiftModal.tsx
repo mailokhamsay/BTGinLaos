@@ -1002,8 +1002,8 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-bold text-[#111111]">
                       {lang === 'lo'
-                        ? `ອາສາສະໝັກໃນຮອບ (${cap.regularCount}/${cap.standardLimit} ທົ່ວໄປ · ${cap.unlimitedCount} ຜູ້ນຳ/ທີມຫຼັກ ∞)`
-                        : `Assigned Volunteers (${cap.regularCount}/${cap.standardLimit} Regular · ${cap.unlimitedCount} Lead/Core ∞)`}
+                        ? `ອາສາສະໝັກໃນຮອບ (${cap.regularCount}/${cap.standardLimit} ທົ່ວໄປ · ${cap.leaderCount}/${cap.minLeaders} ຜູ້ນຳ)`
+                        : `Assigned Volunteers (${cap.regularCount}/${cap.standardLimit} Regular · ${cap.leaderCount}/${cap.minLeaders} Leads)`}
                     </h3>
                     {cap.pendingApprovalCount > 0 && (
                       <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">

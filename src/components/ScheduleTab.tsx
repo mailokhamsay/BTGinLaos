@@ -829,11 +829,13 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     const cap = getShiftCapacityState(shift);
     const isBusy = busyShiftId === shift.id;
 
-    const isAtFullCapacity = cap.needsAdminApproval;
-    const joinLabel = isAtFullCapacity
-      ? copy.schedule.joinFull
-      : isExemptUser
-        ? copy.schedule.joinUnlimited
+    const isRegularFullForUser = !isExemptUser && cap.needsAdminApproval;
+    const joinLabel = isExemptUser
+      ? isVolunteerLead || isAdmin
+        ? copy.schedule.joinAsLeader
+        : copy.schedule.joinAsCoreTeam
+      : cap.needsAdminApproval
+        ? copy.schedule.joinFull
         : copy.schedule.joinShift;
 
     const isFollowed = followedShiftIds.includes(shift.id);
@@ -1143,7 +1145,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               onClick={() => handleJoin(shift)}
               disabled={isBusy}
               className={`min-h-[34px] w-full inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-center text-xs font-semibold leading-tight transition-colors disabled:opacity-50 ${
-                isAtFullCapacity
+                isRegularFullForUser
                   ? 'border border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200'
                   : 'bg-[#FB5A0A] text-white hover:bg-[#E04D05]'
               }`}
@@ -1164,7 +1166,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             onClick={() => handleJoin(shift)}
             disabled={isBusy}
             className={`min-h-[34px] w-full inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-center text-xs font-semibold leading-tight transition-colors disabled:opacity-50 ${
-              isAtFullCapacity
+              isRegularFullForUser
                 ? 'border border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200'
                 : 'bg-[#FB5A0A] text-white hover:bg-[#E04D05]'
             }`}
@@ -1196,11 +1198,13 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     const isBusy = busyShiftId === shift.id;
     const isFollowed = followedShiftIds.includes(shift.id);
 
-    const isAtFullCapacity = cap.needsAdminApproval;
-    const joinLabel = isAtFullCapacity
-      ? copy.schedule.joinFull
-      : isExemptUser
-        ? copy.schedule.joinUnlimited
+    const isRegularFullForUser = !isExemptUser && cap.needsAdminApproval;
+    const joinLabel = isExemptUser
+      ? isVolunteerLead || isAdmin
+        ? copy.schedule.joinAsLeader
+        : copy.schedule.joinAsCoreTeam
+      : cap.needsAdminApproval
+        ? copy.schedule.joinFull
         : copy.schedule.joinShift;
 
     return (
@@ -1488,7 +1492,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             onClick={() => handleJoin(shift)}
             disabled={isBusy}
             className={`min-h-[42px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition-colors disabled:opacity-50 ${
-              isAtFullCapacity
+              isRegularFullForUser
                 ? 'border border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200'
                 : 'bg-[#FB5A0A] text-white hover:bg-[#E04D05]'
             }`}
@@ -2476,10 +2480,27 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                           {cap.regularCount}/{cap.standardLimit}{' '}
                           <span className="font-normal text-neutral-600">{volUnit}</span>
                         </div>
-                        {cap.unlimitedCount > 0 && (
+                        <div className="mt-0.5 flex items-center gap-1 font-mono-tabular text-[11px]">
+                          <span
+                            className={
+                              cap.needsLeader
+                                ? 'font-semibold text-amber-800'
+                                : 'font-semibold text-emerald-700'
+                            }
+                          >
+                            {cap.leaderCount}/{cap.minLeaders}{' '}
+                            {lang === 'lo' ? 'ຜູ້ນຳ' : 'Leads'}
+                          </span>
+                          {cap.needsLeader && (
+                            <span className="font-sans text-[10px] font-semibold text-rose-700">
+                              · {lang === 'lo' ? 'ຕ້ອງການຜູ້ນຳ' : 'Need Lead'}
+                            </span>
+                          )}
+                        </div>
+                        {cap.coreTeamCount > 0 && (
                           <div className="text-[11px] text-neutral-600">
-                            +{cap.unlimitedCount}{' '}
-                            {lang === 'lo' ? 'ທີມຫຼັກ (∞)' : 'Lead/Core (∞)'}
+                            +{cap.coreTeamCount}{' '}
+                            {lang === 'lo' ? 'ທີມຫຼັກ' : 'Core Team'}
                           </div>
                         )}
                         {cap.pendingApprovalCount > 0 && (
@@ -2551,9 +2572,20 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                         <span className="font-mono-tabular text-xs font-bold text-[#111111]">
                           {cap.regularCount}/{cap.standardLimit} {volUnit}
+                        </span>
+                        <span className="text-neutral-300" aria-hidden="true">
+                          |
+                        </span>
+                        <span
+                          className={`font-mono-tabular text-xs font-semibold ${
+                            cap.needsLeader ? 'text-amber-800' : 'text-emerald-700'
+                          }`}
+                        >
+                          {cap.leaderCount}/{cap.minLeaders}{' '}
+                          {lang === 'lo' ? 'ຜູ້ນຳ' : 'Leads'}
                         </span>
                         <span className="text-neutral-300" aria-hidden="true">
                           |
@@ -2634,13 +2666,21 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                         )}
                       </div>
 
-                      {(cap.unlimitedCount > 0 ||
+                      {(cap.needsLeader ||
+                        cap.coreTeamCount > 0 ||
                         cap.pendingApprovalCount > 0) && (
                         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
-                          {cap.unlimitedCount > 0 && (
+                          {cap.needsLeader && (
+                            <span className="rounded bg-rose-50 border border-rose-200 px-1.5 py-0.5 font-semibold text-rose-700">
+                              {lang === 'lo'
+                                ? `ຕ້ອງການຜູ້ນຳ (${cap.leaderCount}/${cap.minLeaders})`
+                                : `Need Lead (${cap.leaderCount}/${cap.minLeaders})`}
+                            </span>
+                          )}
+                          {cap.coreTeamCount > 0 && (
                             <span className="rounded bg-neutral-100 px-1.5 py-0.5 font-medium text-neutral-700">
-                              +{cap.unlimitedCount}{' '}
-                              {lang === 'lo' ? 'ທີມຫຼັກ (∞)' : 'Lead/Core (∞)'}
+                              +{cap.coreTeamCount}{' '}
+                              {lang === 'lo' ? 'ທີມຫຼັກ' : 'Core Team'}
                             </span>
                           )}
                           {cap.pendingApprovalCount > 0 && (
@@ -3076,6 +3116,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         }
         warningBanner={
           pendingJoinShift &&
+          !isExemptUser &&
           getShiftCapacityState(pendingJoinShift).needsAdminApproval
             ? lang === 'lo'
               ? 'ຮອບອາສານີ້ເຕັມແລ້ວ—ກະລຸນາພິຈາລະນາເຂົ້າຮ່ວມຮອບອື່ນ. ຖ້າທ່ານຍັງຕ້ອງການເຂົ້າຮ່ວມຮອບນີ້ ທ່ານສາມາດດຳເນີນການຕໍ່ໄດ້, ແຕ່ຜູ້ດູແລລະບົບຕ້ອງອະນຸມັດທີ່ນັ່ງຂອງທ່ານກ່ອນ (ຫຼື ທ່ານສາມາດລໍຖ້າຈົນກວ່າຈະມີບ່ອນວ່າງ).'

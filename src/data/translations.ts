@@ -71,7 +71,7 @@ export const UI_COPY = {
     schedule: {
       title: 'Volunteer Schedule',
       subtitle:
-        'At least 5 Volunteer spots per shift (6+ requires Admin approval · Volunteer Lead & BTG Core Team unlimited).',
+        '5 regular Volunteer spots per shift (6+ requires Admin approval) · At least 2 Volunteer Leaders per shift (counted separately).',
       activityTab: 'PLAY',
       registrationTab: 'Registration Day',
       onlineTab: 'Online',
@@ -90,8 +90,10 @@ export const UI_COPY = {
       colStatus: 'Status',
       colCapacity: 'Capacity',
       colAction: 'Action',
-      joinShift: 'Join Shift',
-      joinUnlimited: 'Join Shift (Unlimited)',
+      joinShift: 'Join Shift (Limited)',
+      joinUnlimited: 'Join as Leader',
+      joinAsLeader: 'Join as Leader',
+      joinAsCoreTeam: 'Join Shift (Core Team)',
       joinFull: 'Join Shift (Full)',
       requestExtraSpot: 'Request 6th+ Spot (Admin Approval)',
       pendingApprovalBadge: 'Pending Admin Approval (6th+)',
@@ -259,7 +261,7 @@ export const UI_COPY = {
     schedule: {
       title: 'ຕາຕະລາງອາສາສະໝັກ',
       subtitle:
-        'ຢ່າງໜ້ອຍ 5 ຄົນຕໍ່ຮອບ (ເກີນ 5 ຄົນຕ້ອງໃຫ້ຜູ້ດູແລລະບົບອະນຸມັດ · ຜູ້ນຳອາສາ ແລະ ທີມຫຼັກ BtG ບໍ່ຈຳກັດ).',
+        'ຈຳກັດອາສາທົ່ວໄປ 5 ຄົນຕໍ່ຮອບ (ຄົນທີ 6+ ຕ້ອງໃຫ້ຜູ້ດູແລລະບົບອະນຸມັດ) · ຜູ້ນຳອາສາຢ່າງໜ້ອຍ 2 ຄົນຕໍ່ຮອບ (ນັບແຍກຕ່າງຫາກ).',
       activityTab: 'PLAY',
       registrationTab: 'ມື້ລົງທະບຽນ',
       onlineTab: 'ອອນລາຍ',
@@ -278,8 +280,10 @@ export const UI_COPY = {
       colStatus: 'ສະຖານະ',
       colCapacity: 'ຈຳນວນຄົນ',
       colAction: 'ດຳເນີນການ',
-      joinShift: 'ເຂົ້າຮ່ວມຮອບ',
-      joinUnlimited: 'ເຂົ້າຮ່ວມຮອບ (ບໍ່ຈຳກັດ)',
+      joinShift: 'ເຂົ້າຮ່ວມຮອບ (ຈຳກັດ)',
+      joinUnlimited: 'ເຂົ້າຮ່ວມ (ຜູ້ນຳອາສາ)',
+      joinAsLeader: 'ເຂົ້າຮ່ວມ (ຜູ້ນຳອາສາ)',
+      joinAsCoreTeam: 'ເຂົ້າຮ່ວມ (ທີມຫຼັກ)',
       joinFull: 'ເຂົ້າຮ່ວມຮອບ (ເຕັມແລ້ວ)',
       requestExtraSpot: 'ຂໍເພີ່ມຄົນທີ 6+ (ຜູ້ດູແລລະບົບອະນຸມັດ)',
       pendingApprovalBadge: 'ລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ (6+)',

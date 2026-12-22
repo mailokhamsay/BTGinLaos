@@ -26,6 +26,7 @@ export const LOCK_MS = LOCK_HOURS * 60 * 60 * 1000;
 export const WEEK_LOCK_HOURS = 168; // 7 days before shift start
 export const WEEK_LOCK_MS = WEEK_LOCK_HOURS * 60 * 60 * 1000;
 export const MIN_STANDARD_VOLUNTEERS_PER_SHIFT = 5;
+export const MIN_LEADERS_PER_SHIFT = 2;
 
 const EN_MONTHS_LONG = [
   'January',
@@ -1700,6 +1701,10 @@ export function getShiftCapacityState(shift: ShiftSlot): {
   count: number;
   regularCount: number;
   unlimitedCount: number;
+  leaderCount: number;
+  minLeaders: number;
+  needsLeader: boolean;
+  coreTeamCount: number;
   pendingApprovalCount: number;
   totalActiveCount: number;
   standardLimit: number;
@@ -1726,13 +1731,39 @@ export function getShiftCapacityState(shift: ShiftSlot): {
   const unlimitedCount = activeParticipants.filter((p) =>
     isExemptFromShiftLimit(p),
   ).length;
+  const activeLeaderParticipants = activeParticipants.filter(
+    (p) => p.role === 'Volunteer Lead' || p.role === 'Admin',
+  );
+  const coreTeamCount = activeParticipants.filter(
+    (p) =>
+      p.participationMode === 'core_team' &&
+      p.role !== 'Volunteer Lead' &&
+      p.role !== 'Admin',
+  ).length;
+  const leaderKeys = new Set<string>();
+  for (const p of activeLeaderParticipants) {
+    const key = (p.name || p.nickname || p.id).trim().toLowerCase();
+    if (key) leaderKeys.add(key);
+  }
+  for (const rawLeader of shift.leaders || []) {
+    const trimmed = String(rawLeader || '').trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    const alreadyCounted = activeLeaderParticipants.some(
+      (p) =>
+        p.name?.trim().toLowerCase() === lower ||
+        (p.nickname && p.nickname.trim().toLowerCase() === lower),
+    );
+    if (!alreadyCounted) {
+      leaderKeys.add(lower);
+    }
+  }
+  const leaderCount = leaderKeys.size;
+  const minLeaders = MIN_LEADERS_PER_SHIFT;
+  const needsLeader = leaderCount < minLeaders;
   const totalActiveCount = activeParticipants.length;
   const needsAdminApproval = regularCount >= standardLimit;
-  const hasLead =
-    shift.leaders.length > 0 ||
-    activeParticipants.some(
-      (p) => p.role === 'Volunteer Lead' || p.role === 'Admin',
-    );
+  const hasLead = leaderCount > 0;
 
   let tagKey: 'full' | 'approvalRequired' | 'neededLead' | 'needed' = 'needed';
   if (needsAdminApproval) {
@@ -1745,6 +1776,10 @@ export function getShiftCapacityState(shift: ShiftSlot): {
     count: regularCount,
     regularCount,
     unlimitedCount,
+    leaderCount,
+    minLeaders,
+    needsLeader,
+    coreTeamCount,
     pendingApprovalCount,
     totalActiveCount,
     standardLimit,
