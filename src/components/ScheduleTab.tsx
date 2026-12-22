@@ -829,10 +829,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     const cap = getShiftCapacityState(shift);
     const isBusy = busyShiftId === shift.id;
 
-    const joinLabel = isExemptUser
-      ? copy.schedule.joinUnlimited
-      : cap.needsAdminApproval
-        ? copy.schedule.requestExtraSpot
+    const isAtFullCapacity = cap.needsAdminApproval;
+    const joinLabel = isAtFullCapacity
+      ? copy.schedule.joinFull
+      : isExemptUser
+        ? copy.schedule.joinUnlimited
         : copy.schedule.joinShift;
 
     const isFollowed = followedShiftIds.includes(shift.id);
@@ -1141,9 +1142,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               type="button"
               onClick={() => handleJoin(shift)}
               disabled={isBusy}
-              className={`min-h-[34px] w-full inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-center text-xs font-semibold leading-tight disabled:opacity-50 ${
-                !isExemptUser && cap.needsAdminApproval
-                  ? 'border border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#111111] hover:bg-[#FB5A0A]/20'
+              className={`min-h-[34px] w-full inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-center text-xs font-semibold leading-tight transition-colors disabled:opacity-50 ${
+                isAtFullCapacity
+                  ? 'border border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200'
                   : 'bg-[#FB5A0A] text-white hover:bg-[#E04D05]'
               }`}
             >
@@ -1162,9 +1163,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             type="button"
             onClick={() => handleJoin(shift)}
             disabled={isBusy}
-            className={`min-h-[34px] w-full inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-center text-xs font-semibold leading-tight disabled:opacity-50 ${
-              !isExemptUser && cap.needsAdminApproval
-                ? 'border border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#111111] hover:bg-[#FB5A0A]/20'
+            className={`min-h-[34px] w-full inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-center text-xs font-semibold leading-tight transition-colors disabled:opacity-50 ${
+              isAtFullCapacity
+                ? 'border border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200'
                 : 'bg-[#FB5A0A] text-white hover:bg-[#E04D05]'
             }`}
           >
@@ -1195,10 +1196,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     const isBusy = busyShiftId === shift.id;
     const isFollowed = followedShiftIds.includes(shift.id);
 
-    const joinLabel = isExemptUser
-      ? copy.schedule.joinUnlimited
-      : cap.needsAdminApproval
-        ? copy.schedule.requestExtraSpot
+    const isAtFullCapacity = cap.needsAdminApproval;
+    const joinLabel = isAtFullCapacity
+      ? copy.schedule.joinFull
+      : isExemptUser
+        ? copy.schedule.joinUnlimited
         : copy.schedule.joinShift;
 
     return (
@@ -1486,8 +1488,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             onClick={() => handleJoin(shift)}
             disabled={isBusy}
             className={`min-h-[42px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition-colors disabled:opacity-50 ${
-              !isExemptUser && cap.needsAdminApproval
-                ? 'border border-[#FB5A0A] bg-[#FB5A0A]/10 text-[#111111] hover:bg-[#FB5A0A]/20'
+              isAtFullCapacity
+                ? 'border border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200'
                 : 'bg-[#FB5A0A] text-white hover:bg-[#E04D05]'
             }`}
           >
@@ -3071,6 +3073,14 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               ? `ກະລຸນາກວດສອບໃຫ້ແນ່ໃຈວ່າທ່ານສາມາດມາຮ່ວມໄດ້ໃນວັນທີ ${formatDateWithYear(pendingJoinShift.date, 'lo')} (${pendingJoinShift.timeRange}) ສຳລັບກິດຈະກຳ: ${getShiftActivitiesText(pendingJoinShift, 'lo')}.`
               : `Please make sure you can come on ${formatDateWithYear(pendingJoinShift.date, 'en')} (${pendingJoinShift.timeRange}) for ${getShiftActivitiesText(pendingJoinShift, 'en')}.`
             : ''
+        }
+        warningBanner={
+          pendingJoinShift &&
+          getShiftCapacityState(pendingJoinShift).needsAdminApproval
+            ? lang === 'lo'
+              ? 'ຮອບອາສານີ້ເຕັມແລ້ວ—ກະລຸນາພິຈາລະນາເຂົ້າຮ່ວມຮອບອື່ນ. ຖ້າທ່ານຍັງຕ້ອງການເຂົ້າຮ່ວມຮອບນີ້ ທ່ານສາມາດດຳເນີນການຕໍ່ໄດ້, ແຕ່ຜູ້ດູແລລະບົບຕ້ອງອະນຸມັດທີ່ນັ່ງຂອງທ່ານກ່ອນ (ຫຼື ທ່ານສາມາດລໍຖ້າຈົນກວ່າຈະມີບ່ອນວ່າງ).'
+              : 'This shift is full—please consider joining another shift. If you still want to join this shift, you can go ahead, but Admin must approve your spot (or you can wait until a spot becomes available).'
+            : undefined
         }
         details={
           pendingJoinShift

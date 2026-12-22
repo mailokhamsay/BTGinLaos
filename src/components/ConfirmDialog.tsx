@@ -8,6 +8,7 @@ interface ConfirmDialogProps {
   lang?: UILanguage;
   title: string;
   description: string;
+  warningBanner?: string;
   details?: string[];
   requireAcknowledgeLabel?: string;
   confirmLabel: string;
@@ -24,6 +25,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   lang = 'en',
   title,
   description,
+  warningBanner,
   details,
   requireAcknowledgeLabel,
   confirmLabel,
@@ -88,6 +90,13 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {warningBanner && (
+          <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-3 text-xs sm:text-sm font-medium leading-relaxed text-amber-950">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <span>{warningBanner}</span>
+          </div>
+        )}
 
         {details && details.length > 0 && (
           <ul className="mt-4 space-y-1.5 rounded-xl bg-[#FCFCFA] border border-[#FB5A0A]/25 p-3.5 text-xs text-[#111111]">
