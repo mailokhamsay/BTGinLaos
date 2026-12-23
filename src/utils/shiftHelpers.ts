@@ -248,6 +248,77 @@ export function getSortedDistinctParticipantRoleLabels(
     .map((entry) => entry.label);
 }
 
+export type ParticipantRoleGroupKey =
+  | 'admin_core'
+  | 'volunteer_lead'
+  | 'volunteer'
+  | 'pending_admin';
+
+export interface ParticipantRoleGroupMeta {
+  key: ParticipantRoleGroupKey;
+  priority: number;
+  label: string;
+}
+
+export function getParticipantRoleGroupMeta(
+  participant: Pick<
+    ShiftParticipant,
+    'role' | 'participationMode' | 'approvalStatus'
+  >,
+  lang: UILanguage,
+): ParticipantRoleGroupMeta {
+  const priority = getParticipantSortPriority(participant);
+  if (priority === 3) {
+    return {
+      key: 'pending_admin',
+      priority: 3,
+      label:
+        lang === 'lo' ? 'ລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ' : 'Pending Admin Approval',
+    };
+  }
+  if (priority === 0) {
+    return {
+      key: 'admin_core',
+      priority: 0,
+      label:
+        lang === 'lo'
+          ? 'ຜູ້ດູແລລະບົບ / ທີມຫຼັກ BtG'
+          : 'Admin / BTG Core Team',
+    };
+  }
+  if (priority === 1) {
+    return {
+      key: 'volunteer_lead',
+      priority: 1,
+      label: getRoleLabel('Volunteer Lead', lang),
+    };
+  }
+  return {
+    key: 'volunteer',
+    priority: 2,
+    label: getRoleLabel('Volunteer', lang),
+  };
+}
+
+export function groupSortedShiftParticipants(
+  participants: ShiftParticipant[],
+  lang: UILanguage,
+): Array<ParticipantRoleGroupMeta & { items: ShiftParticipant[] }> {
+  const sorted = sortShiftParticipants(participants);
+  const groups: Array<ParticipantRoleGroupMeta & { items: ShiftParticipant[] }> =
+    [];
+  for (const p of sorted) {
+    const meta = getParticipantRoleGroupMeta(p, lang);
+    const last = groups[groups.length - 1];
+    if (last && last.key === meta.key) {
+      last.items.push(p);
+    } else {
+      groups.push({ ...meta, items: [p] });
+    }
+  }
+  return groups;
+}
+
 export function getShiftStartTimestamp(
   shift: Pick<ShiftSlot, 'date' | 'startTime'>,
 ): number {
