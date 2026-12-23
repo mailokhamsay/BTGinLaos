@@ -3,12 +3,15 @@ import {
   AlertTriangle,
   Bell,
   Bookmark,
+  Building2,
+  CalendarClock,
   CheckCircle2,
   Clock,
   Download,
   Edit3,
   Eye,
   EyeOff,
+  Globe,
   Lock,
   MessageCircle,
   Plus,
@@ -43,6 +46,7 @@ import {
   getAvailableYears,
   getDisplayName,
   getModeLabel,
+  getOnlineTaskScheduleBadge,
   getParticipantApprovalStatus,
   getParticipantMode,
   getParticipantRoleGroupMeta,
@@ -59,8 +63,10 @@ import {
   getSpokenLangLabel,
   getStatusLabel,
   groupSortedShiftParticipants,
+  hasOnlineTaskDeadline,
   isExemptFromShiftLimit,
   isLeadOrAdminRole,
+  isOnlineTask,
   isShiftAtOrAfterDailyConfirmWindow,
   isShiftWithin72Hours,
   isShiftWithinOneWeek,
@@ -123,7 +129,7 @@ interface ScheduleTabProps {
     note?: string,
   ) => Promise<void>;
   onConfirmAllShift?: (shift: ShiftSlot) => Promise<void>;
-  onOpenCreateShift: () => void;
+  onOpenCreateShift: (defaultCategory?: ShiftCategory) => void;
   onOpenEditShift: (shift: ShiftSlot) => void;
   onPromptLogin: () => void;
   onOpenPeerProfile?: (
@@ -175,6 +181,10 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   }, []);
 
   const [category, setCategory] = useState<ShiftCategory>('activity');
+  const [lastOnsiteCategory, setLastOnsiteCategory] = useState<
+    'activity' | 'registration'
+  >('activity');
+  const isOnlineBoard = category === 'online';
   const [yearFilter, setYearFilter] = useState<'ALL' | number>('ALL');
   const [cycleFilter, setCycleFilter] = useState<'ALL' | string>('ALL');
   const [search, setSearch] = useState('');
@@ -182,10 +192,28 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const [statusFilter, setStatusFilter] = useState<'ALL' | ShiftStatus>('ALL');
   const [modeFilter, setModeFilter] = useState<'ALL' | ParticipationMode>('ALL');
   const [showFilters, setShowFilters] = useState(false);
+
+  const boardCounts = useMemo(() => {
+    let activity = 0;
+    let registration = 0;
+    let online = 0;
+    for (const s of shifts) {
+      if (s.category === 'online') online += 1;
+      else if (s.category === 'registration') registration += 1;
+      else activity += 1;
+    }
+    return {
+      activity,
+      registration,
+      onsiteTotal: activity + registration,
+      online,
+    };
+  }, [shifts]);
+
   const activeFilterCount =
-    (yearFilter !== 'ALL' ? 1 : 0) +
-    (cycleFilter !== 'ALL' ? 1 : 0) +
-    (modeFilter !== 'ALL' ? 1 : 0) +
+    (isOnlineBoard ? 0 : yearFilter !== 'ALL' ? 1 : 0) +
+    (isOnlineBoard ? 0 : cycleFilter !== 'ALL' ? 1 : 0) +
+    (isOnlineBoard ? 0 : modeFilter !== 'ALL' ? 1 : 0) +
     (langFilter !== 'ALL' ? 1 : 0) +
     (statusFilter !== 'ALL' ? 1 : 0);
   const [ideaDrafts, setIdeaDrafts] = useState<Record<string, string>>({});
@@ -202,9 +230,16 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     pendingAdminApproval?: boolean;
   } | null>(null);
 
+  const handleSelectCategory = (nextCat: ShiftCategory) => {
+    setCategory(nextCat);
+    if (nextCat === 'activity' || nextCat === 'registration') {
+      setLastOnsiteCategory(nextCat);
+    }
+  };
+
   useEffect(() => {
     if (!focusedShift) return;
-    setCategory(focusedShift.category);
+    handleSelectCategory(focusedShift.category);
     setYearFilter('ALL');
     setCycleFilter('ALL');
     setSearch('');
@@ -249,18 +284,20 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     const q = search.trim().toLowerCase();
     return shifts.filter((s) => {
       if (s.category !== category) return false;
-      if (yearFilter !== 'ALL' && getShiftYear(s) !== yearFilter) return false;
-      if (cycleFilter !== 'ALL' && getShiftCycleKey(s) !== cycleFilter) return false;
+      if (!isOnlineBoard) {
+        if (yearFilter !== 'ALL' && getShiftYear(s) !== yearFilter) return false;
+        if (cycleFilter !== 'ALL' && getShiftCycleKey(s) !== cycleFilter) return false;
+        if (
+          modeFilter !== 'ALL' &&
+          !s.participants.some((p) => getParticipantMode(p, s) === modeFilter)
+        ) {
+          return false;
+        }
+      }
       if (statusFilter !== 'ALL' && s.status !== statusFilter) return false;
       if (
         langFilter !== 'ALL' &&
         !s.participants.some((p) => p.languages === langFilter)
-      ) {
-        return false;
-      }
-      if (
-        modeFilter !== 'ALL' &&
-        !s.participants.some((p) => getParticipantMode(p, s) === modeFilter)
       ) {
         return false;
       }
@@ -271,6 +308,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         s.timeRange,
         ...s.activities,
         s.activitiesLo,
+        s.notes,
+        s.notesLo,
         ...s.leaders,
         ...s.leaders.map((l) => resolveLeaderDisplayName(l, directoryLeaders)),
         ...s.participants.map(
@@ -285,6 +324,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   }, [
     shifts,
     category,
+    isOnlineBoard,
     yearFilter,
     cycleFilter,
     statusFilter,
@@ -452,11 +492,16 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
           .join(', ') || (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin');
       const formattedDate = formatDateWithYear(shift.date, lang);
+      const isTask = isOnlineTask(shift);
+      const taskTitle = getShiftActivitiesText(shift, lang);
       if (pendingAdminApproval) {
         setFeedback({
           type: 'ok',
-          text:
-            lang === 'lo'
+          text: isTask
+            ? lang === 'lo'
+              ? `ສົ່ງຄຳຂໍເຂົ້າຮ່ວມໜ້າວຽກ "${taskTitle}" ແລ້ວ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳ (${leadList}) ແລ້ວ (ກຳລັງລໍຖ້າອະນຸມັດ).`
+              : `Request submitted for online task "${taskTitle}" — notification sent to Admin & Task Lead (${leadList}). Pending Admin approval (5/5 regular slots filled).`
+            : lang === 'lo'
               ? `ສົ່ງຄຳຂໍເຂົ້າຮ່ວມຮອບ ${formattedDate} (${shift.timeRange}) ແລ້ວ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳຮອບອາສາ (${leadList}) ແລ້ວ (ກຳລັງລໍຖ້າອະນຸມັດ).`
               : `Request submitted for ${formattedDate} (${shift.timeRange}) — notification sent to Admin & Shift Lead (${leadList}). Pending Admin approval (5/5 regular slots filled).`,
           shift,
@@ -466,8 +511,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       } else {
         setFeedback({
           type: 'ok',
-          text:
-            lang === 'lo'
+          text: isTask
+            ? lang === 'lo'
+              ? `ເຂົ້າຮ່ວມໜ້າວຽກອອນລາຍ "${taskTitle}" ສຳເລັດ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳ (${leadList}) ແລ້ວ.`
+              : `Joined online task "${taskTitle}" — notification sent to Admin & Task Lead (${leadList}).`
+            : lang === 'lo'
               ? `ເຂົ້າຮ່ວມຮອບ ${formattedDate} (${shift.timeRange}) ສຳເລັດ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳຮອບອາສາ (${leadList}) ແລ້ວ.`
               : `Joined ${formattedDate} (${shift.timeRange}) — ${getShiftActivitiesText(shift, 'en')}. Notification sent to Admin & Shift Lead (${leadList}).`,
           shift,
@@ -597,6 +645,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
           .join(', ') || (lang === 'lo' ? 'ຜູ້ດູແລລະບົບ' : 'Admin');
       const formattedDate = formatDateWithYear(shift.date, lang);
+      const isTask = isOnlineTask(shift);
+      const taskTitle = getShiftActivitiesText(shift, lang);
       if (result && result.withdrewCancelRequest) {
         setFeedback({
           type: 'ok',
@@ -620,8 +670,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         setPendingCancelShift(null);
         setFeedback({
           type: 'ok',
-          text:
-            lang === 'lo'
+          text: isTask
+            ? lang === 'lo'
+              ? `ອອກຈາກໜ້າວຽກອອນລາຍ "${taskTitle}" ແລ້ວ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳ (${leadList}) ແລ້ວ.`
+              : `Left online task "${taskTitle}" — notification sent to Admin & Task Lead (${leadList}).`
+            : lang === 'lo'
               ? `ຍົກເລີກຮອບ ${formattedDate} (${shift.timeRange}) ແລ້ວ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳຮອບອາສາ (${leadList}) ແລ້ວ.`
               : `Canceled ${formattedDate} (${shift.timeRange}) — notification sent to Admin & Shift Lead (${leadList}).`,
           shift,
@@ -728,10 +781,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     try {
       await onConfirmAllShift(shift);
       const formattedDate = formatDateWithYear(shift.date, lang);
+      const isTask = isOnlineTask(shift);
+      const taskTitle = getShiftActivitiesText(shift, lang);
       setFeedback({
         type: 'ok',
-        text:
-          lang === 'lo'
+        text: isTask
+          ? lang === 'lo'
+            ? `ຢືນຢັນສຳເລັດທັງໝົດ (${pendingList.length} ຄົນ) ໃນໜ້າວຽກ "${taskTitle}" ແລ້ວ.`
+            : `Confirmed all (${pendingList.length}) participants as Completed for "${taskTitle}".`
+          : lang === 'lo'
             ? `ຢືນຢັນສຳເລັດທັງໝົດ (${pendingList.length} ຄົນ) ໃນຮອບ ${formattedDate} (${shift.timeRange}) ແລ້ວ.`
             : `Confirmed all (${pendingList.length}) participants as Completed for ${formattedDate} (${shift.timeRange}).`,
       });
@@ -833,14 +891,21 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     const cap = getShiftCapacityState(shift);
     const isBusy = busyShiftId === shift.id;
 
+    const isTask = isOnlineTask(shift);
     const isRegularFullForUser = !isExemptUser && cap.needsAdminApproval;
     const joinLabel = isExemptUser
       ? isVolunteerLead || isAdmin
         ? copy.schedule.joinAsLeader
-        : copy.schedule.joinAsCoreTeam
+        : isTask
+          ? copy.schedule.joinTaskCoreTeam
+          : copy.schedule.joinAsCoreTeam
       : cap.needsAdminApproval
-        ? copy.schedule.joinFull
-        : copy.schedule.joinShift;
+        ? isTask
+          ? copy.schedule.joinTaskFull
+          : copy.schedule.joinFull
+        : isTask
+          ? copy.schedule.joinTask
+          : copy.schedule.joinShift;
 
     const isFollowed = followedShiftIds.includes(shift.id);
     const canManageConfirm = canManageShiftAttendance(shift);
@@ -892,7 +957,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 className="min-h-[30px] inline-flex items-center justify-center gap-1 rounded-lg border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-2 py-1 text-[11px] font-semibold text-[#FB5A0A] hover:bg-[#FB5A0A]/20 whitespace-nowrap"
               >
                 <Edit3 className="h-3 w-3 shrink-0" />
-                {lang === 'lo' ? 'ແກ້ໄຂຮອບ' : 'Edit Shift'}
+                {isTask
+                  ? copy.schedule.editTask
+                  : lang === 'lo'
+                    ? 'ແກ້ໄຂຮອບ'
+                    : 'Edit Shift'}
               </button>
             )}
           </div>
@@ -909,20 +978,22 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   ? 'ປຸ່ມຢືນຢັນທັງໝົດຈະເປີດໃຫ້ຜູ້ນຳອາສາຕັ້ງແຕ່ 22:00 ຂອງມື້ເຮັດວຽກ (ຫຼື ຜູ້ດູແລລະບົບສາມາດຢືນຢັນໄດ້ທຸກເວລາ)'
                   : 'Opens for Volunteer Leaders at 22:00 on shift day (Admin can confirm anytime as fallback)'
                 : lang === 'lo'
-                  ? `ຢືນຢັນສຳເລັດທັງໝົດ ${pendingConfirmList.length} ຄົນໃນຮອບນີ້`
-                  : `Confirm all ${pendingConfirmList.length} pending participant(s) completed for this shift`
+                  ? `ຢືນຢັນສຳເລັດທັງໝົດ ${pendingConfirmList.length} ຄົນ`
+                  : `Confirm all ${pendingConfirmList.length} pending participant(s) completed`
             }
             className="min-h-[34px] w-full inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1.5 text-center text-xs font-semibold leading-tight text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
             <span>
-              {shift.leaders.length === 0 && isAdmin
-                ? lang === 'lo'
-                  ? 'Admin ຢືນຢັນທັງໝົດ'
-                  : 'Confirm All / Shift'
-                : lang === 'lo'
-                  ? 'ຢືນຢັນທັງໝົດ / ຮອບ'
-                  : 'Confirm All / Shift'}
+              {isTask
+                ? copy.schedule.confirmAllTask
+                : shift.leaders.length === 0 && isAdmin
+                  ? lang === 'lo'
+                    ? 'Admin ຢືນຢັນທັງໝົດ'
+                    : 'Confirm All / Shift'
+                  : lang === 'lo'
+                    ? 'ຢືນຢັນທັງໝົດ / ຮອບ'
+                    : 'Confirm All / Shift'}
             </span>
           </button>
         )}
@@ -1131,9 +1202,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 >
                   {isBusy
                     ? lang === 'lo'
-                      ? 'ກຳລັງອອກຈາກຮອບ...'
+                      ? 'ກຳລັງອອກ...'
                       : 'Leaving...'
-                    : copy.schedule.leaveShift}
+                    : isTask
+                      ? copy.schedule.leaveTask
+                      : copy.schedule.leaveShift}
                 </button>
               )}
             </div>
@@ -1202,14 +1275,21 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     const isBusy = busyShiftId === shift.id;
     const isFollowed = followedShiftIds.includes(shift.id);
 
+    const isTask = isOnlineTask(shift);
     const isRegularFullForUser = !isExemptUser && cap.needsAdminApproval;
     const joinLabel = isExemptUser
       ? isVolunteerLead || isAdmin
         ? copy.schedule.joinAsLeader
-        : copy.schedule.joinAsCoreTeam
+        : isTask
+          ? copy.schedule.joinTaskCoreTeam
+          : copy.schedule.joinAsCoreTeam
       : cap.needsAdminApproval
-        ? copy.schedule.joinFull
-        : copy.schedule.joinShift;
+        ? isTask
+          ? copy.schedule.joinTaskFull
+          : copy.schedule.joinFull
+        : isTask
+          ? copy.schedule.joinTask
+          : copy.schedule.joinShift;
 
     return (
       <div className="border-t border-neutral-200 pt-3 space-y-2.5">
@@ -1274,7 +1354,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             }`}
           >
             <Plus className="h-3.5 w-3.5 shrink-0 text-[#FB5A0A]" />
-            {copy.schedule.addIdea}
+            {isTask ? copy.schedule.addTaskIdea : copy.schedule.addIdea}
           </button>
 
           {isLead && (
@@ -1284,7 +1364,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               className="min-h-[38px] flex-1 min-w-[96px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#FB5A0A]/40 bg-[#FB5A0A]/10 px-3 py-1.5 text-xs font-semibold text-[#FB5A0A] hover:bg-[#FB5A0A]/20 whitespace-nowrap"
             >
               <Edit3 className="h-3.5 w-3.5 shrink-0" />
-              {lang === 'lo' ? 'ແກ້ໄຂຮອບ' : 'Edit Shift'}
+              {isTask
+                ? copy.schedule.editTask
+                : lang === 'lo'
+                  ? 'ແກ້ໄຂຮອບ'
+                  : 'Edit Shift'}
             </button>
           )}
         </div>
@@ -1320,9 +1404,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             >
               <CheckCircle2 className="h-4 w-4 shrink-0" />
               <span>
-                {lang === 'lo'
-                  ? `ຢືນຢັນທັງໝົດ / ຮອບ (${pendingConfirmList.length})`
-                  : `Confirm All / Shift (${pendingConfirmList.length})`}
+                {isTask
+                  ? `${copy.schedule.confirmAllTask} (${pendingConfirmList.length})`
+                  : lang === 'lo'
+                    ? `ຢືນຢັນທັງໝົດ / ຮອບ (${pendingConfirmList.length})`
+                    : `Confirm All / Shift (${pendingConfirmList.length})`}
               </span>
             </button>
           );
@@ -1483,9 +1569,11 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 >
                   {isBusy
                     ? lang === 'lo'
-                      ? 'ກຳລັງອອກຈາກຮອບ...'
+                      ? 'ກຳລັງອອກ...'
                       : 'Leaving...'
-                    : copy.schedule.leaveShift}
+                    : isTask
+                      ? copy.schedule.leaveTask
+                      : copy.schedule.leaveShift}
                 </button>
               )}
             </div>
@@ -1564,11 +1652,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               {isLead && (
                 <button
                   type="button"
-                  onClick={onOpenCreateShift}
+                  onClick={() => onOpenCreateShift(category)}
                   className="min-h-[38px] sm:min-h-[40px] w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#111111] px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800 whitespace-nowrap shrink-0"
                 >
                   <Plus className="h-4 w-4" />
-                  {lang === 'lo' ? 'ເພີ່ມຮອບອາສາໃໝ່' : 'Add New Shift'}
+                  {isOnlineBoard
+                    ? copy.schedule.addOnlineTask
+                    : lang === 'lo'
+                      ? 'ເພີ່ມຮອບອາສາໃໝ່'
+                      : 'Add New Shift'}
                 </button>
               )}
               {isVolunteerLead && (
@@ -1599,43 +1691,107 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           )}
         </div>
 
-        {/* Category Switcher + Search + Hide/Show Filters Toggle */}
-        <div className="mt-4 flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="grid grid-cols-3 w-full sm:inline-flex sm:w-auto items-center rounded-xl bg-neutral-100 p-1 border border-neutral-200 gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setCategory('activity')}
-              className={`min-h-[38px] rounded-lg px-2 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold text-center leading-tight transition-colors ${
-                category === 'activity'
-                  ? 'bg-[#FB5A0A] text-white shadow-xs'
-                  : 'text-neutral-600 hover:text-[#111111]'
+        {/* Two Clear Top-Level Board Sections: On-Site Shifts vs Online Volunteer Tasks */}
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-xl bg-neutral-100 p-1.5 border border-neutral-200">
+          <button
+            type="button"
+            onClick={() => handleSelectCategory(lastOnsiteCategory)}
+            className={`min-h-[44px] flex items-center justify-between gap-2 rounded-lg px-3.5 py-2 text-left transition-colors ${
+              !isOnlineBoard
+                ? 'bg-[#FB5A0A] text-white shadow-xs'
+                : 'bg-transparent text-neutral-700 hover:bg-white/70 hover:text-[#111111]'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold leading-tight">
+              <Building2 className="h-4 w-4 shrink-0" />
+              <span>{copy.schedule.onsiteBoardTab}</span>
+            </span>
+            <span
+              className={`rounded-md px-2 py-0.5 font-mono-tabular text-[11px] font-bold shrink-0 ${
+                !isOnlineBoard
+                  ? 'bg-white/20 text-white'
+                  : 'bg-neutral-200/90 text-neutral-700'
               }`}
             >
-              {copy.schedule.activityTab}
-            </button>
-            <button
-              type="button"
-              onClick={() => setCategory('registration')}
-              className={`min-h-[38px] rounded-lg px-2 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold text-center leading-tight transition-colors ${
-                category === 'registration'
-                  ? 'bg-[#FB5A0A] text-white shadow-xs'
-                  : 'text-neutral-600 hover:text-[#111111]'
+              {boardCounts.onsiteTotal}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelectCategory('online')}
+            className={`min-h-[44px] flex items-center justify-between gap-2 rounded-lg px-3.5 py-2 text-left transition-colors ${
+              isOnlineBoard
+                ? 'bg-[#FB5A0A] text-white shadow-xs'
+                : 'bg-transparent text-neutral-700 hover:bg-white/70 hover:text-[#111111]'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold leading-tight">
+              <Globe className="h-4 w-4 shrink-0" />
+              <span>{copy.schedule.onlineBoardTab}</span>
+            </span>
+            <span
+              className={`rounded-md px-2 py-0.5 font-mono-tabular text-[11px] font-bold shrink-0 ${
+                isOnlineBoard
+                  ? 'bg-white/20 text-white'
+                  : 'bg-neutral-200/90 text-neutral-700'
               }`}
             >
-              {copy.schedule.registrationTab}
-            </button>
-            <button
-              type="button"
-              onClick={() => setCategory('online')}
-              className={`min-h-[38px] rounded-lg px-2 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold text-center leading-tight transition-colors ${
-                category === 'online'
-                  ? 'bg-[#FB5A0A] text-white shadow-xs'
-                  : 'text-neutral-600 hover:text-[#111111]'
-              }`}
-            >
-              {copy.schedule.onlineTab}
-            </button>
-          </div>
+              {boardCounts.online}
+            </span>
+          </button>
+        </div>
+
+        {/* Sub-Switcher (for On-Site Shifts) + Search + Hide/Show Filters Toggle */}
+        <div className="mt-3 flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+          {!isOnlineBoard ? (
+            <div className="grid grid-cols-2 w-full sm:inline-flex sm:w-auto items-center rounded-xl bg-[#FCFCFA] p-1 border border-neutral-200 gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleSelectCategory('activity')}
+                className={`min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-center leading-tight transition-colors ${
+                  category === 'activity'
+                    ? 'bg-[#111111] text-white shadow-xs'
+                    : 'text-neutral-600 hover:text-[#111111]'
+                }`}
+              >
+                <span>{copy.schedule.activityTab}</span>
+                <span
+                  className={`font-mono-tabular text-[10px] ${
+                    category === 'activity' ? 'text-neutral-300' : 'text-neutral-500'
+                  }`}
+                >
+                  ({boardCounts.activity})
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectCategory('registration')}
+                className={`min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-center leading-tight transition-colors ${
+                  category === 'registration'
+                    ? 'bg-[#111111] text-white shadow-xs'
+                    : 'text-neutral-600 hover:text-[#111111]'
+                }`}
+              >
+                <span>{copy.schedule.registrationTab}</span>
+                <span
+                  className={`font-mono-tabular text-[10px] ${
+                    category === 'registration'
+                      ? 'text-neutral-300'
+                      : 'text-neutral-500'
+                  }`}
+                >
+                  ({boardCounts.registration})
+                </span>
+              </button>
+            </div>
+          ) : (
+            <div className="text-xs font-medium text-neutral-600">
+              {lang === 'lo'
+                ? 'ເລືອກເຂົ້າຮ່ວມຕາມໜ້າວຽກອອນລາຍ (ບໍ່ຈຳເປັນຕ້ອງລະບຸວັນທີ)'
+                : 'Sign up by remote task — Flexible / Ongoing unless Admin sets a Target Deadline'}
+            </div>
+          )}
 
           <div className="flex items-center gap-2 w-full lg:max-w-lg">
             <div className="relative flex-1 min-w-0">
@@ -1693,58 +1849,68 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           </div>
         </div>
 
-        {/* Collapsible Filters Panel (Year, Cycle, Mode, Language, Status) */}
+        {/* Collapsible Filters Panel */}
         {showFilters && (
           <div className="mt-3 rounded-xl border border-neutral-200/80 bg-[#FCFCFA] p-2.5 sm:p-3 space-y-2.5">
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-              <select
-                aria-label={copy.common.yearFilterLabel}
-                value={yearFilter}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setYearFilter(v === 'ALL' ? 'ALL' : Number(v));
-                  setCycleFilter('ALL');
-                }}
-                className="w-full min-w-0 min-h-[38px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-              >
-                <option value="ALL">{copy.common.allYears}</option>
-                {availableYears.map((yr) => (
-                  <option key={yr} value={yr}>
-                    {yr}
-                  </option>
-                ))}
-              </select>
+            <div
+              className={`grid gap-2 ${
+                isOnlineBoard
+                  ? 'grid-cols-1 sm:grid-cols-2'
+                  : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+              }`}
+            >
+              {!isOnlineBoard && (
+                <>
+                  <select
+                    aria-label={copy.common.yearFilterLabel}
+                    value={yearFilter}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setYearFilter(v === 'ALL' ? 'ALL' : Number(v));
+                      setCycleFilter('ALL');
+                    }}
+                    className="w-full min-w-0 min-h-[38px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                  >
+                    <option value="ALL">{copy.common.allYears}</option>
+                    {availableYears.map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
+                  </select>
 
-              <select
-                aria-label={copy.common.cycleFilterLabel}
-                value={cycleFilter}
-                onChange={(e) => setCycleFilter(e.target.value)}
-                className="w-full min-w-0 min-h-[38px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-              >
-                <option value="ALL">{copy.common.allCycles}</option>
-                {availableCycles.map((cycle) => (
-                  <option key={cycle} value={cycle}>
-                    {formatCycleLabel(cycle, lang)}
-                  </option>
-                ))}
-              </select>
+                  <select
+                    aria-label={copy.common.cycleFilterLabel}
+                    value={cycleFilter}
+                    onChange={(e) => setCycleFilter(e.target.value)}
+                    className="w-full min-w-0 min-h-[38px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                  >
+                    <option value="ALL">{copy.common.allCycles}</option>
+                    {availableCycles.map((cycle) => (
+                      <option key={cycle} value={cycle}>
+                        {formatCycleLabel(cycle, lang)}
+                      </option>
+                    ))}
+                  </select>
 
-              <select
-                aria-label={
-                  lang === 'lo'
-                    ? 'ກັ່ນຕອງຕາມຮູບແບບການເຂົ້າຮ່ວມ'
-                    : 'Filter by participation mode'
-                }
-                value={modeFilter}
-                onChange={(e) =>
-                  setModeFilter(e.target.value as 'ALL' | ParticipationMode)
-                }
-                className="w-full min-w-0 min-h-[38px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-              >
-                <option value="ALL">{copy.schedule.filterModeAll}</option>
-                <option value="onsite">{copy.schedule.modeOnsite}</option>
-                <option value="online">{copy.schedule.modeOnline}</option>
-              </select>
+                  <select
+                    aria-label={
+                      lang === 'lo'
+                        ? 'ກັ່ນຕອງຕາມຮູບແບບການເຂົ້າຮ່ວມ'
+                        : 'Filter by participation mode'
+                    }
+                    value={modeFilter}
+                    onChange={(e) =>
+                      setModeFilter(e.target.value as 'ALL' | ParticipationMode)
+                    }
+                    className="w-full min-w-0 min-h-[38px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                  >
+                    <option value="ALL">{copy.schedule.filterModeAll}</option>
+                    <option value="onsite">{copy.schedule.modeOnsite}</option>
+                    <option value="online">{copy.schedule.modeOnline}</option>
+                  </select>
+                </>
+              )}
 
               <select
                 aria-label={lang === 'lo' ? 'ກັ່ນຕອງຕາມພາສາ' : 'Filter by language'}
@@ -1766,7 +1932,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 onChange={(e) =>
                   setStatusFilter(e.target.value as 'ALL' | ShiftStatus)
                 }
-                className="w-full min-w-0 col-span-2 sm:col-span-1 min-h-[38px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                className={`w-full min-w-0 min-h-[38px] rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#111111] focus:border-[#FB5A0A] focus:outline-none ${
+                  isOnlineBoard ? '' : 'col-span-2 sm:col-span-1'
+                }`}
               >
                 <option value="ALL">{copy.schedule.filterStatusAll}</option>
                 <option value="Pending">{getStatusLabel('Pending', lang)}</option>
@@ -2074,12 +2242,38 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         </div>
       )}
 
+      {/* Online Volunteer Tasks Banner */}
+      {isOnlineBoard && (
+        <div className="rounded-xl border border-orange-200 bg-orange-50/60 px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-sm font-bold text-[#111111]">
+              {lang === 'lo'
+                ? 'ກະດານໜ້າວຽກອາສາອອນລາຍ (ລົງທະບຽນຕາມໜ້າວຽກ)'
+                : 'Online Volunteer Tasks (Task-Based Remote Board)'}
+            </p>
+            <p className="text-xs text-neutral-700">
+              {lang === 'lo'
+                ? 'ອາສາອອນລາຍສາມາດເລືອກເຂົ້າຮ່ວມຕາມໜ້າວຽກໄດ້ທຸກເວລາ (ຍືດຫຍຸ່ນ / ຕໍ່ເນື່ອງ) ໂດຍບໍ່ຕ້ອງລັອກຕາມວັນທີໂຮງໝໍ. ຜູ້ດູແລລະບົບສາມາດເພີ່ມ, ແກ້ໄຂ ຫຼື ຕັ້ງກຳນົດສົ່ງໄດ້.'
+                : 'Remote volunteers sign up by task rather than by hospital date. Tasks stay Flexible / Ongoing unless an Admin sets an optional Target Deadline.'}
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#FB5A0A]/40 bg-white px-3 py-1 text-xs font-semibold text-[#FB5A0A]">
+            <Globe className="h-3.5 w-3.5" />
+            {lang === 'lo' ? 'ອອນລາຍ · ຍືດຫຍຸ່ນ' : 'Remote · Flexible'}
+          </span>
+        </div>
+      )}
+
       {/* Empty State */}
       {filteredShifts.length === 0 ? (
         <div className="rounded-2xl bg-white border border-dashed border-neutral-300 p-10 text-center text-sm text-neutral-600">
-          {lang === 'lo'
-            ? 'ບໍ່ພົບຮອບອາສາທີ່ຕົງກັບຕົວກອງທີ່ເລືອກ.'
-            : 'No shifts match your selected filters.'}
+          {isOnlineBoard
+            ? lang === 'lo'
+              ? 'ບໍ່ພົບໜ້າວຽກອາສາອອນລາຍທີ່ຕົງກັບຕົວກອງທີ່ເລືອກ.'
+              : 'No online volunteer tasks match your selected filters.'
+            : lang === 'lo'
+              ? 'ບໍ່ພົບຮອບອາສາທີ່ຕົງກັບຕົວກອງທີ່ເລືອກ.'
+              : 'No shifts match your selected filters.'}
         </div>
       ) : (
         <>
@@ -2088,9 +2282,15 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             <table className="w-full border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-neutral-200 bg-[#FCFCFA] text-xs font-semibold text-[#111111]">
-                  <th className="px-3 py-3 whitespace-nowrap">{copy.schedule.colDate}</th>
-                  <th className="px-3 py-3 whitespace-nowrap">{copy.schedule.colTime}</th>
-                  <th className="px-3 py-3">{copy.schedule.colActivities}</th>
+                  {isOnlineBoard ? (
+                    <th className="px-3.5 py-3">{copy.schedule.colTask}</th>
+                  ) : (
+                    <>
+                      <th className="px-3 py-3 whitespace-nowrap">{copy.schedule.colDate}</th>
+                      <th className="px-3 py-3 whitespace-nowrap">{copy.schedule.colTime}</th>
+                      <th className="px-3 py-3">{copy.schedule.colActivities}</th>
+                    </>
+                  )}
                   <th className="px-3 py-3 whitespace-nowrap">{copy.schedule.colSpeak}</th>
                   <th className="px-3 py-3 whitespace-nowrap">{copy.schedule.colRole}</th>
                   <th className="px-3 py-3">{copy.schedule.colInfo}</th>
@@ -2112,8 +2312,12 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 const isHighlighted = highlightedShiftId === shift.id;
                 const rowCount = Math.max(1, sortedParticipants.length);
                 const canVerifyThisShift = canManageShiftAttendance(shift);
+                const isTaskRow = isOnlineTask(shift);
+                const taskScheduleBadge = isTaskRow
+                  ? getOnlineTaskScheduleBadge(shift, lang)
+                  : null;
 
-                const dateCell = (
+                const dateCell = !isTaskRow ? (
                   <td
                     rowSpan={rowCount}
                     className="px-3 py-3 font-semibold text-[#111111] whitespace-nowrap align-top"
@@ -2140,9 +2344,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                       </div>
                     )}
                   </td>
-                );
+                ) : null;
 
-                const timeCell = (
+                const timeCell = !isTaskRow ? (
                   <td
                     rowSpan={rowCount}
                     className="px-3 py-3 font-mono-tabular text-xs text-neutral-700 whitespace-nowrap align-top"
@@ -2154,20 +2358,39 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                       {getPeriodLabel(shift.period, lang)}
                     </div>
                   </td>
-                );
+                ) : null;
 
                 const activityCell = (
-                  <td rowSpan={rowCount} className="px-3 py-3 min-w-[175px] align-top">
-                    <div className="font-semibold text-[#111111]">
+                  <td
+                    rowSpan={rowCount}
+                    className={`${
+                      isTaskRow ? 'px-3.5 min-w-[260px] max-w-[340px]' : 'px-3 min-w-[175px]'
+                    } py-3 align-top`}
+                  >
+                    <div className="font-bold text-slate-900 leading-snug">
                       {getShiftActivitiesText(shift, lang)}
                     </div>
+                    {isTaskRow && taskScheduleBadge && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                            taskScheduleBadge.hasDeadline
+                              ? 'border border-amber-300 bg-amber-50 text-amber-900'
+                              : 'border border-neutral-200 bg-[#FCFCFA] text-slate-700'
+                          }`}
+                        >
+                          <CalendarClock className="h-3 w-3 shrink-0 text-[#FB5A0A]" />
+                          {taskScheduleBadge.label}
+                        </span>
+                      </div>
+                    )}
                     {localizedRoleLabel && sortedParticipants.length > 0 && (
                       <div className="mt-0.5 text-[11px] font-semibold text-[#FB5A0A]">
                         {localizedRoleLabel}
                       </div>
                     )}
                     {localizedNotes && (
-                      <p className="mt-1 text-xs text-neutral-700 leading-relaxed">
+                      <p className="mt-1.5 text-xs text-neutral-700 leading-relaxed">
                         {localizedNotes}
                       </p>
                     )}
@@ -2194,9 +2417,13 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                             }))
                           }
                           placeholder={
-                            lang === 'lo'
-                              ? 'ພິມແນວຄວາມຄິດກິດຈະກຳ...'
-                              : 'Type activity idea...'
+                            isTaskRow
+                              ? lang === 'lo'
+                                ? 'ພິມແນວຄວາມຄິດ ຫຼື ໝາຍເຫດ...'
+                                : 'Type task idea or note...'
+                              : lang === 'lo'
+                                ? 'ພິມແນວຄວາມຄິດກິດຈະກຳ...'
+                                : 'Type activity idea...'
                           }
                           className="w-full min-h-[32px] rounded-md border border-neutral-300 px-2 py-1 text-xs text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                         />
@@ -2215,7 +2442,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                         className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-[#FB5A0A] hover:text-[#E04D05]"
                       >
                         <Plus className="h-3.5 w-3.5" />
-                        {copy.schedule.addIdea}
+                        {isTaskRow ? copy.schedule.addTaskIdea : copy.schedule.addIdea}
                       </button>
                     )}
                   </td>
@@ -2739,18 +2966,38 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                       </div>
                     </div>
 
-                    {/* Date, Time & Activity Title */}
+                    {/* Date/Time (On-Site) OR Flexible/Deadline Badge (Online Task) + Title */}
                     <div>
-                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
-                        <span className="font-bold text-[#111111]">
-                          {formatDateWithYear(shift.date, lang)}
-                        </span>
-                        <span className="font-mono-tabular font-medium text-neutral-600">
-                          {shift.timeRange}
-                        </span>
-                      </div>
+                      {isOnlineTask(shift) ? (
+                        (() => {
+                          const taskBadge = getOnlineTaskScheduleBadge(shift, lang);
+                          return (
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                  taskBadge.hasDeadline
+                                    ? 'border border-amber-300 bg-amber-50 text-amber-900'
+                                    : 'border border-neutral-200 bg-[#FCFCFA] text-slate-700'
+                                }`}
+                              >
+                                <CalendarClock className="h-3 w-3 shrink-0 text-[#FB5A0A]" />
+                                {taskBadge.label}
+                              </span>
+                            </div>
+                          );
+                        })()
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
+                          <span className="font-bold text-[#111111]">
+                            {formatDateWithYear(shift.date, lang)}
+                          </span>
+                          <span className="font-mono-tabular font-medium text-neutral-600">
+                            {shift.timeRange}
+                          </span>
+                        </div>
+                      )}
 
-                      <h3 className="mt-1 text-base font-bold text-[#111111] leading-snug">
+                      <h3 className="mt-1.5 text-base font-bold text-[#111111] leading-snug">
                         {getShiftActivitiesText(shift, lang)}
                       </h3>
 
@@ -3262,9 +3509,20 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         <table className="w-full border-collapse text-left text-xs">
           <thead>
             <tr className="border-b-2 border-[#111111] bg-neutral-100">
-              <th className="py-2 px-2 font-bold">{copy.schedule.colDate}</th>
-              <th className="py-2 px-2 font-bold">{copy.schedule.colTime}</th>
-              <th className="py-2 px-2 font-bold">{copy.schedule.colActivities}</th>
+              {isOnlineBoard ? (
+                <>
+                  <th className="py-2 px-2 font-bold">{copy.schedule.colTask}</th>
+                  <th className="py-2 px-2 font-bold">
+                    {lang === 'lo' ? 'ໄລຍະເວລາ / ກຳນົດສົ່ງ' : 'Schedule / Deadline'}
+                  </th>
+                </>
+              ) : (
+                <>
+                  <th className="py-2 px-2 font-bold">{copy.schedule.colDate}</th>
+                  <th className="py-2 px-2 font-bold">{copy.schedule.colTime}</th>
+                  <th className="py-2 px-2 font-bold">{copy.schedule.colActivities}</th>
+                </>
+              )}
               <th className="py-2 px-2 font-bold">
                 {lang === 'lo' ? 'ຜູ້ນຳຮອບອາສາ' : 'Shift Leads'}
               </th>
@@ -3275,24 +3533,44 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           <tbody className="divide-y divide-neutral-300">
             {filteredShifts.map((shift) => (
               <tr key={`print-${shift.id}`} className="align-top">
-                <td className="py-2 px-2 whitespace-nowrap">
-                  <div className="font-semibold">
-                    {formatDateWithYear(shift.date, lang)}
-                  </div>
-                </td>
-                <td className="py-2 px-2 font-mono-tabular whitespace-nowrap">
-                  {shift.timeRange}
-                </td>
-                <td className="py-2 px-2">
-                  <div className="font-semibold">
-                    {getShiftActivitiesText(shift, lang)}
-                  </div>
-                  {getShiftNotesText(shift, lang) && (
-                    <div className="text-[10px] text-neutral-700">
-                      {getShiftNotesText(shift, lang)}
-                    </div>
-                  )}
-                </td>
+                {isOnlineBoard ? (
+                  <>
+                    <td className="py-2 px-2">
+                      <div className="font-semibold">
+                        {getShiftActivitiesText(shift, lang)}
+                      </div>
+                      {getShiftNotesText(shift, lang) && (
+                        <div className="text-[10px] text-neutral-700">
+                          {getShiftNotesText(shift, lang)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2 px-2 whitespace-nowrap">
+                      {getOnlineTaskScheduleBadge(shift, lang).label}
+                    </td>
+                  </>
+                ) : (
+                  <>
+                    <td className="py-2 px-2 whitespace-nowrap">
+                      <div className="font-semibold">
+                        {formatDateWithYear(shift.date, lang)}
+                      </div>
+                    </td>
+                    <td className="py-2 px-2 font-mono-tabular whitespace-nowrap">
+                      {shift.timeRange}
+                    </td>
+                    <td className="py-2 px-2">
+                      <div className="font-semibold">
+                        {getShiftActivitiesText(shift, lang)}
+                      </div>
+                      {getShiftNotesText(shift, lang) && (
+                        <div className="text-[10px] text-neutral-700">
+                          {getShiftNotesText(shift, lang)}
+                        </div>
+                      )}
+                    </td>
+                  </>
+                )}
                 <td className="py-2 px-2">
                   {shift.leaders
                     .map((l) => resolveLeaderDisplayName(l, directoryLeaders))
@@ -3322,20 +3600,28 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
         </table>
       </div>
 
-      {/* Confirm Before Joining Shift (Strict Single Language) */}
+      {/* Confirm Before Joining Shift / Online Task (Strict Single Language) */}
       <ConfirmDialog
         open={Boolean(pendingJoinShift)}
         lang={lang}
         title={
-          lang === 'lo'
-            ? 'ກະລຸນາຢືນຢັນການມາຮ່ວມກ່ອນເຂົ້າຮ່ວມຮອບອາສາ'
-            : 'Important Notice Before Joining Shift'
+          pendingJoinShift && isOnlineTask(pendingJoinShift)
+            ? lang === 'lo'
+              ? 'ຢືນຢັນການເຂົ້າຮ່ວມໜ້າວຽກອອນລາຍ'
+              : 'Confirm Joining Online Volunteer Task'
+            : lang === 'lo'
+              ? 'ກະລຸນາຢືນຢັນການມາຮ່ວມກ່ອນເຂົ້າຮ່ວມຮອບອາສາ'
+              : 'Important Notice Before Joining Shift'
         }
         description={
           pendingJoinShift
-            ? lang === 'lo'
-              ? `ກະລຸນາກວດສອບໃຫ້ແນ່ໃຈວ່າທ່ານສາມາດມາຮ່ວມໄດ້ໃນວັນທີ ${formatDateWithYear(pendingJoinShift.date, 'lo')} (${pendingJoinShift.timeRange}) ສຳລັບກິດຈະກຳ: ${getShiftActivitiesText(pendingJoinShift, 'lo')}.`
-              : `Please make sure you can come on ${formatDateWithYear(pendingJoinShift.date, 'en')} (${pendingJoinShift.timeRange}) for ${getShiftActivitiesText(pendingJoinShift, 'en')}.`
+            ? isOnlineTask(pendingJoinShift)
+              ? lang === 'lo'
+                ? `ທ່ານກຳລັງເຂົ້າຮ່ວມໜ້າວຽກອອນລາຍ "${getShiftActivitiesText(pendingJoinShift, 'lo')}" (${getOnlineTaskScheduleBadge(pendingJoinShift, 'lo').label}).`
+                : `You are joining the remote task "${getShiftActivitiesText(pendingJoinShift, 'en')}" (${getOnlineTaskScheduleBadge(pendingJoinShift, 'en').label}).`
+              : lang === 'lo'
+                ? `ກະລຸນາກວດສອບໃຫ້ແນ່ໃຈວ່າທ່ານສາມາດມາຮ່ວມໄດ້ໃນວັນທີ ${formatDateWithYear(pendingJoinShift.date, 'lo')} (${pendingJoinShift.timeRange}) ສຳລັບກິດຈະກຳ: ${getShiftActivitiesText(pendingJoinShift, 'lo')}.`
+                : `Please make sure you can come on ${formatDateWithYear(pendingJoinShift.date, 'en')} (${pendingJoinShift.timeRange}) for ${getShiftActivitiesText(pendingJoinShift, 'en')}.`
             : ''
         }
         warningBanner={
@@ -3343,34 +3629,68 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           !isExemptUser &&
           getShiftCapacityState(pendingJoinShift).needsAdminApproval
             ? lang === 'lo'
-              ? 'ຮອບອາສານີ້ເຕັມແລ້ວ—ກະລຸນາພິຈາລະນາເຂົ້າຮ່ວມຮອບອື່ນ. ຖ້າທ່ານຍັງຕ້ອງການເຂົ້າຮ່ວມຮອບນີ້ ທ່ານສາມາດດຳເນີນການຕໍ່ໄດ້, ແຕ່ຜູ້ດູແລລະບົບຕ້ອງອະນຸມັດທີ່ນັ່ງຂອງທ່ານກ່ອນ (ຫຼື ທ່ານສາມາດລໍຖ້າຈົນກວ່າຈະມີບ່ອນວ່າງ).'
+              ? 'ຮອບ/ໜ້າວຽກນີ້ເຕັມແລ້ວ—ກະລຸນາພິຈາລະນາເຂົ້າຮ່ວມລາຍການອື່ນ. ຖ້າທ່ານຍັງຕ້ອງການເຂົ້າຮ່ວມ ທ່ານສາມາດດຳເນີນການຕໍ່ໄດ້, ແຕ່ຜູ້ດູແລລະບົບຕ້ອງອະນຸມັດທີ່ນັ່ງຂອງທ່ານກ່ອນ (ຫຼື ທ່ານສາມາດລໍຖ້າຈົນກວ່າຈະມີບ່ອນວ່າງ).'
               : 'This shift is full—please consider joining another shift. If you still want to join this shift, you can go ahead, but Admin must approve your spot (or you can wait until a spot becomes available).'
             : undefined
         }
         details={
           pendingJoinShift
-            ? lang === 'lo'
-              ? [
-                  'ຮອບອາສານີ້ບໍ່ສາມາດຍົກເລີກດ້ວຍຕົນເອງໄດ້ພາຍໃນ 3 ວັນ ຫາ 1 ອາທິດ ກ່ອນວັນທີກຳນົດ.',
-                  `ຫາກມີເຫດຈຳເປັນມາບໍ່ໄດ້, ທ່ານຕ້ອງຂໍໃຫ້ອາສາສະໝັກທ່ານອື່ນມາປ່ຽນແທນ ແລະ ແຈ້ງຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳຮອບອາສາ (${pendingJoinShift.leaders.map((l) => resolveLeaderDisplayName(l, directoryLeaders)).join(', ') || 'ຜູ້ດູແລລະບົບ'}).`,
-                  'ເພາະຖ້າທ່ານບໍ່ມາໂດຍບໍ່ມີຄົນແທນ ຈະບໍ່ມີໃຜດຳເນີນກິດຈະກຳໃຫ້ເດັກນ້ອຍ.',
-                ]
-              : [
-                  'You cannot cancel this shift directly 3 days to 1 week before the scheduled date.',
-                  `If an urgent issue occurs, you must ask another volunteer to cover your shift and notify Admin or your Shift Lead (${pendingJoinShift.leaders.map((l) => resolveLeaderDisplayName(l, directoryLeaders)).join(', ') || 'Admin'}).`,
-                  'If you do not show up without someone covering, no one will be there to run the activity for the children.',
-                ]
+            ? isOnlineTask(pendingJoinShift)
+              ? lang === 'lo'
+                ? [
+                    'ໜ້າວຽກອອນລາຍສາມາດເຮັດຈາກທາງໄກໄດ້ແບບຍືດຫຍຸ່ນ ໂດຍບໍ່ຕ້ອງມາທີ່ໂຮງໝໍ.',
+                    `ກະລຸນາປະສານງານກັບຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳໜ້າວຽກ (${pendingJoinShift.leaders.map((l) => resolveLeaderDisplayName(l, directoryLeaders)).join(', ') || 'ຜູ້ດູແລລະບົບ'}) ຜ່ານກຸ່ມ WhatsApp.`,
+                    ...(hasOnlineTaskDeadline(pendingJoinShift)
+                      ? [
+                          `ກຳນົດສົ່ງເປົ້າໝາຍ: ${formatDateWithYear(pendingJoinShift.date, 'lo')}. ກະລຸນາແຈ້ງທີມລ່ວງໜ້າຫາກບໍ່ສະດວກ.`,
+                        ]
+                      : [
+                          'ຫາກທ່ານບໍ່ສະດວກຊ່ວຍຕໍ່, ກະລຸນາອອກຈາກໜ້າວຽກ ຫຼື ແຈ້ງທີມລ່ວງໜ້າ.',
+                        ]),
+                  ]
+                : [
+                    'Online tasks are remote and flexible — no on-site hospital attendance is required.',
+                    `Please stay connected in the Volunteer WhatsApp group and coordinate with Admin or your Task Lead (${pendingJoinShift.leaders.map((l) => resolveLeaderDisplayName(l, directoryLeaders)).join(', ') || 'Admin'}).`,
+                    ...(hasOnlineTaskDeadline(pendingJoinShift)
+                      ? [
+                          `Target Deadline: ${formatDateWithYear(pendingJoinShift.date, 'en')}. Please let the team know early if your availability changes.`,
+                        ]
+                      : [
+                          'If your availability changes, please leave the task or notify the team so another volunteer can step in.',
+                        ]),
+                  ]
+              : lang === 'lo'
+                ? [
+                    'ຮອບອາສານີ້ບໍ່ສາມາດຍົກເລີກດ້ວຍຕົນເອງໄດ້ພາຍໃນ 3 ວັນ ຫາ 1 ອາທິດ ກ່ອນວັນທີກຳນົດ.',
+                    `ຫາກມີເຫດຈຳເປັນມາບໍ່ໄດ້, ທ່ານຕ້ອງຂໍໃຫ້ອາສາສະໝັກທ່ານອື່ນມາປ່ຽນແທນ ແລະ ແຈ້ງຜູ້ດູແລລະບົບ ຫຼື ຜູ້ນຳຮອບອາສາ (${pendingJoinShift.leaders.map((l) => resolveLeaderDisplayName(l, directoryLeaders)).join(', ') || 'ຜູ້ດູແລລະບົບ'}).`,
+                    'ເພາະຖ້າທ່ານບໍ່ມາໂດຍບໍ່ມີຄົນແທນ ຈະບໍ່ມີໃຜດຳເນີນກິດຈະກຳໃຫ້ເດັກນ້ອຍ.',
+                  ]
+                : [
+                    'You cannot cancel this shift directly 3 days to 1 week before the scheduled date.',
+                    `If an urgent issue occurs, you must ask another volunteer to cover your shift and notify Admin or your Shift Lead (${pendingJoinShift.leaders.map((l) => resolveLeaderDisplayName(l, directoryLeaders)).join(', ') || 'Admin'}).`,
+                    'If you do not show up without someone covering, no one will be there to run the activity for the children.',
+                  ]
             : []
         }
         requireAcknowledgeLabel={
           pendingJoinShift
-            ? lang === 'lo'
-              ? `ຂ້ອຍຢືນຢັນວ່າສາມາດມາຮ່ວມໄດ້ໃນວັນທີ ${pendingJoinShift.date} ແລະ ຈະຫາອາສາຄົນອື່ນມາແທນຫາກມາບໍ່ໄດ້.`
-              : `I confirm I can attend on ${pendingJoinShift.date} and will find another volunteer to cover my shift if I am unable to come.`
+            ? isOnlineTask(pendingJoinShift)
+              ? lang === 'lo'
+                ? `ຂ້ອຍຢືນຢັນວ່າຈະຊ່ວຍເຫຼືອໜ້າວຽກອອນລາຍ "${getShiftActivitiesText(pendingJoinShift, 'lo')}" ແລະ ປະສານງານກັບທີມຜ່ານ WhatsApp.`
+                : `I confirm I can contribute remotely to "${getShiftActivitiesText(pendingJoinShift, 'en')}" and will coordinate with the team on WhatsApp.`
+              : lang === 'lo'
+                ? `ຂ້ອຍຢືນຢັນວ່າສາມາດມາຮ່ວມໄດ້ໃນວັນທີ ${pendingJoinShift.date} ແລະ ຈະຫາອາສາຄົນອື່ນມາແທນຫາກມາບໍ່ໄດ້.`
+                : `I confirm I can attend on ${pendingJoinShift.date} and will find another volunteer to cover my shift if I am unable to come.`
             : undefined
         }
         confirmLabel={
-          lang === 'lo' ? 'ຢືນຢັນ ແລະ ເຂົ້າຮ່ວມຮອບອາສາ' : 'Confirm & Join Shift'
+          pendingJoinShift && isOnlineTask(pendingJoinShift)
+            ? lang === 'lo'
+              ? 'ຢືນຢັນ ແລະ ເຂົ້າຮ່ວມໜ້າວຽກ'
+              : 'Confirm & Join Task'
+            : lang === 'lo'
+              ? 'ຢືນຢັນ ແລະ ເຂົ້າຮ່ວມຮອບອາສາ'
+              : 'Confirm & Join Shift'
         }
         cancelLabel={lang === 'lo' ? 'ກັບຄືນ' : 'Go Back'}
         loading={Boolean(pendingJoinShift && busyShiftId === pendingJoinShift.id)}

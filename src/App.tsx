@@ -31,6 +31,7 @@ import {
   CertificateVerificationRecord,
   PeerProfileTarget,
   PublicPeerProfile,
+  ShiftCategory,
   ShiftNotification,
   ShiftParticipant,
   ShiftSlot,
@@ -67,6 +68,7 @@ import {
 } from './firebase.ts';
 import {
   enrichShiftsWithAuthorizedContacts,
+  migrateCloudOnlineTasksIfNeeded,
   subscribeLiveCloudState,
   subscribeMyCloudAccount,
 } from './services/firestoreSyncService.ts';
@@ -308,6 +310,8 @@ export default function App() {
     undefined,
   );
   const [defaultShiftPrep, setDefaultShiftPrep] = useState(false);
+  const [defaultShiftCategory, setDefaultShiftCategory] =
+    useState<ShiftCategory>('activity');
 
   const [workspaceUser, setWorkspaceUser] = useState<User | null>(null);
   const [workspaceToken, setWorkspaceToken] = useState<string | null>(null);
@@ -380,6 +384,9 @@ export default function App() {
     const unsubscribe = subscribeLiveCloudState({
       onShiftsChange: (cloudShifts, hasData) => {
         setCloudHasLiveShifts(hasData);
+        if (hasData) {
+          void migrateCloudOnlineTasksIfNeeded(cloudShifts);
+        }
         if (hasData && isStaticHostMode()) {
           staticBackend.hydrateFromCloud({ shifts: cloudShifts });
           const activeViewer = currentUserRef.current;
@@ -441,6 +448,12 @@ export default function App() {
     });
     return unsubscribe;
   }, []);
+
+  // When a verified Cloud Admin signs in after shifts are loaded, migrate any legacy/duplicate online rows in Firestore.
+  useEffect(() => {
+    if (!firebaseUser || shifts.length === 0 || !isFirebaseReady()) return;
+    void migrateCloudOnlineTasksIfNeeded(shifts);
+  }, [firebaseUser, shifts]);
 
   useEffect(() => {
     let active = true;
@@ -2267,12 +2280,14 @@ export default function App() {
                   setEditingShift(shift);
                   setDefaultShiftDate(undefined);
                   setDefaultShiftPrep(false);
+                  setDefaultShiftCategory(shift.category);
                   setAdminShiftModalOpen(true);
                 }}
                 onOpenCreateCalendarShift={(defaultDate, isPrepWindow) => {
                   setEditingShift(null);
                   setDefaultShiftDate(defaultDate);
                   setDefaultShiftPrep(Boolean(isPrepWindow));
+                  setDefaultShiftCategory('activity');
                   setAdminShiftModalOpen(true);
                 }}
                 onDeleteCalendarShift={handleDeleteCalendarShift}
@@ -2299,16 +2314,18 @@ export default function App() {
                 onConfirmMyCompletion={handleConfirmShiftCompletion}
                 onVerifyCompletion={handleVerifyParticipantCompletion}
                 onConfirmAllShift={handleConfirmAllShift}
-                onOpenCreateShift={() => {
+                onOpenCreateShift={(defaultCat?: ShiftCategory) => {
                   setEditingShift(null);
                   setDefaultShiftDate(undefined);
                   setDefaultShiftPrep(false);
+                  setDefaultShiftCategory(defaultCat || 'activity');
                   setAdminShiftModalOpen(true);
                 }}
                 onOpenEditShift={(shift) => {
                   setEditingShift(shift);
                   setDefaultShiftDate(undefined);
                   setDefaultShiftPrep(false);
+                  setDefaultShiftCategory(shift.category);
                   setAdminShiftModalOpen(true);
                 }}
                 onPromptLogin={() => setActiveTab('account')}
@@ -2362,6 +2379,7 @@ export default function App() {
                   setEditingShift(shift);
                   setDefaultShiftDate(undefined);
                   setDefaultShiftPrep(false);
+                  setDefaultShiftCategory(shift.category);
                   setAdminShiftModalOpen(true);
                 }}
                 onShiftSaved={(updated) => {
@@ -2560,6 +2578,7 @@ export default function App() {
         shifts={shifts}
         defaultDate={defaultShiftDate}
         defaultIsPrepWindow={defaultShiftPrep}
+        defaultCategory={defaultShiftCategory}
         isAdmin={effectiveUser?.preferredRole === 'Admin'}
         onDirtyChange={handleDirtyChange}
         onSaved={(updated, prevSnapshot) => {
@@ -2572,11 +2591,19 @@ export default function App() {
             });
           }
           refreshNotifications();
+          const itemLabel =
+            updated.category === 'online'
+              ? updated.activities[0] || updated.timeRange
+              : `${updated.date} (${updated.timeRange})`;
           if (prevSnapshot) {
             pushUndoAction(
               lang === 'lo'
-                ? `ແກ້ໄຂຮອບອາສາ ${updated.date} (${updated.timeRange}) ແລ້ວ`
-                : `Updated shift ${updated.date} (${updated.timeRange})`,
+                ? updated.category === 'online'
+                  ? `ແກ້ໄຂໜ້າວຽກອອນລາຍ "${itemLabel}" ແລ້ວ`
+                  : `ແກ້ໄຂຮອບອາສາ ${itemLabel} ແລ້ວ`
+                : updated.category === 'online'
+                  ? `Updated online task "${itemLabel}"`
+                  : `Updated shift ${itemLabel}`,
               async () => {
                 const restored = await apiService.adminRestoreShifts([prevSnapshot]);
                 setShifts(restored);
@@ -2586,8 +2613,12 @@ export default function App() {
           } else {
             pushUndoAction(
               lang === 'lo'
-                ? `ສ້າງຮອບອາສາ ${updated.date} (${updated.timeRange}) ແລ້ວ`
-                : `Created shift ${updated.date} (${updated.timeRange})`,
+                ? updated.category === 'online'
+                  ? `ສ້າງໜ້າວຽກອອນລາຍ "${itemLabel}" ແລ້ວ`
+                  : `ສ້າງຮອບອາສາ ${itemLabel} ແລ້ວ`
+                : updated.category === 'online'
+                  ? `Created online task "${itemLabel}"`
+                  : `Created shift ${itemLabel}`,
               async () => {
                 await apiService.adminDeleteShift(updated.id);
                 handleShiftDeleted(updated.id);
@@ -2600,10 +2631,18 @@ export default function App() {
           handleShiftDeleted(deletedId);
           refreshNotifications();
           if (deletedSnapshot) {
+            const deletedLabel =
+              deletedSnapshot.category === 'online'
+                ? deletedSnapshot.activities[0] || deletedSnapshot.timeRange
+                : `${deletedSnapshot.date} (${deletedSnapshot.timeRange})`;
             pushUndoAction(
               lang === 'lo'
-                ? `ລຶບຮອບອາສາ ${deletedSnapshot.date} (${deletedSnapshot.timeRange}) ແລ້ວ`
-                : `Deleted shift ${deletedSnapshot.date} (${deletedSnapshot.timeRange})`,
+                ? deletedSnapshot.category === 'online'
+                  ? `ລຶບໜ້າວຽກອອນລາຍ "${deletedLabel}" ແລ້ວ`
+                  : `ລຶບຮອບອາສາ ${deletedLabel} ແລ້ວ`
+                : deletedSnapshot.category === 'online'
+                  ? `Deleted online task "${deletedLabel}"`
+                  : `Deleted shift ${deletedLabel}`,
               async () => {
                 const restored = await apiService.adminRestoreShifts([
                   deletedSnapshot,

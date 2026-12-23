@@ -55,6 +55,7 @@ import {
   getShiftCapacityState,
   getShiftYear,
   isExemptFromShiftLimit,
+  isIsoDateString,
   isLeadOrAdminRole,
   isMaskedContactValue,
   isShiftWithin72Hours,
@@ -62,7 +63,10 @@ import {
   isViewerInSameShift,
   maskEmailAddress,
   maskPhoneNumber,
+  migrateOnlineTasksSchedule,
   MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+  ONLINE_TASK_DEFAULT_SCHEDULE,
+  ONLINE_TASK_FLEXIBLE_DATE,
 } from './src/utils/shiftHelpers.ts';
 import {
   evaluateAutomatedNotifications,
@@ -140,6 +144,7 @@ interface PersistedStore {
   volunteerLeadGrants?: StoredVolunteerLeadGrant[];
   migratedLeadGrantsToDirectory?: boolean;
   freshLeaderResetV1?: boolean;
+  migratedOnlineTasksBoardV1?: boolean;
   claimedLeadCodeHash: string | null;
   claimedResetCodeHash: string | null;
 }
@@ -162,6 +167,7 @@ let chatMessagesStore: CommunityChatMessage[] = [];
 let volunteerLeadGrantsStore: StoredVolunteerLeadGrant[] = [];
 let migratedLeadGrantsToDirectory = false;
 let freshLeaderResetV1 = false;
+let migratedOnlineTasksBoardV1 = false;
 
 const resetAttemptTracker = new Map<
   string,
@@ -258,6 +264,7 @@ function saveStoreToDisk(reason = 'mutation'): void {
       volunteerLeadGrants: volunteerLeadGrantsStore,
       migratedLeadGrantsToDirectory,
       freshLeaderResetV1,
+      migratedOnlineTasksBoardV1,
       claimedLeadCodeHash,
       claimedResetCodeHash,
     };
@@ -392,11 +399,21 @@ function loadStoreFromDisk(): void {
         );
       }
       freshLeaderResetV1 = Boolean(parsed.freshLeaderResetV1);
+      migratedOnlineTasksBoardV1 = Boolean(parsed.migratedOnlineTasksBoardV1);
       if (typeof parsed.claimedLeadCodeHash === 'string' || parsed.claimedLeadCodeHash === null) {
         claimedLeadCodeHash = parsed.claimedLeadCodeHash ?? null;
       }
       if (typeof parsed.claimedResetCodeHash === 'string' || parsed.claimedResetCodeHash === null) {
         claimedResetCodeHash = parsed.claimedResetCodeHash ?? null;
+      }
+
+      const onlineMigration = migrateOnlineTasksSchedule(scheduleStore, {
+        ensureAllCanonical: !migratedOnlineTasksBoardV1,
+      });
+      if (onlineMigration.changed || !migratedOnlineTasksBoardV1) {
+        scheduleStore = onlineMigration.shifts;
+        migratedOnlineTasksBoardV1 = true;
+        saveStoreToDisk('online_tasks_migration');
       }
 
       if (!freshLeaderResetV1) {
@@ -3192,16 +3209,42 @@ async function createServer() {
       isPrepWindow?: boolean;
     };
 
+    const validCategory: ShiftCategory =
+      category === 'registration'
+        ? 'registration'
+        : category === 'online'
+          ? 'online'
+          : 'activity';
+
+    const resolvedDate =
+      validCategory === 'online'
+        ? typeof date === 'string' && isIsoDateString(date)
+          ? date.trim()
+          : ONLINE_TASK_FLEXIBLE_DATE
+        : typeof date === 'string'
+          ? date.trim()
+          : '';
+
+    const resolvedTimeRange =
+      validCategory === 'online'
+        ? typeof timeRange === 'string' && timeRange.trim()
+          ? timeRange.trim()
+          : ONLINE_TASK_DEFAULT_SCHEDULE
+        : typeof timeRange === 'string'
+          ? timeRange.trim()
+          : '';
+
     if (
-      typeof date !== 'string' ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-      typeof timeRange !== 'string' ||
-      !timeRange.trim() ||
+      (validCategory !== 'online' && !isIsoDateString(resolvedDate)) ||
+      !resolvedTimeRange ||
       !Array.isArray(activities) ||
       activities.length === 0
     ) {
       res.status(400).json({
-        error: 'Valid date (YYYY-MM-DD), time range, and at least one activity are required.',
+        error:
+          validCategory === 'online'
+            ? 'At least one task title is required for an Online Volunteer Task.'
+            : 'Valid date (YYYY-MM-DD), time range, and at least one activity are required.',
       });
       return;
     }
@@ -3210,7 +3253,10 @@ async function createServer() {
       ? leaders.map((l) => normalizeLeaderName(String(l))).filter(Boolean)
       : [];
 
-    const newShiftId = `shift-${date}-${crypto.randomUUID().slice(0, 6)}`;
+    const newShiftId =
+      validCategory === 'online'
+        ? `online-task-${crypto.randomUUID().slice(0, 8)}`
+        : `shift-${resolvedDate}-${crypto.randomUUID().slice(0, 6)}`;
     const leaderParticipants: ShiftParticipant[] = normalizedLeaders.map((name, idx) => {
       const dir = directoryStore.leaders.find(
         (l) => l.name.toLowerCase() === name.toLowerCase(),
@@ -3223,27 +3269,22 @@ async function createServer() {
         email: `${name.toLowerCase()}@btglaos.org`,
         languages: dir?.languages || 'LA+EN',
         role: 'Volunteer Lead',
-        participationMode: category === 'online' ? 'online' : 'onsite',
+        participationMode: validCategory === 'online' ? 'online' : 'onsite',
         status: status || 'Pending',
         joinedAt: new Date().toISOString(),
       };
     });
 
-    const validCategory: ShiftCategory =
-      category === 'registration'
-        ? 'registration'
-        : category === 'online'
-          ? 'online'
-          : 'activity';
-
     const created: ShiftSlot = {
       id: newShiftId,
-      date,
-      timeRange: timeRange.trim(),
+      date: resolvedDate,
+      timeRange: resolvedTimeRange,
       startTime:
         typeof startTime === 'string' && /^\d{2}:\d{2}$/.test(startTime)
           ? startTime
-          : timeRange.trim().slice(0, 5),
+          : validCategory === 'online'
+            ? '09:00'
+            : resolvedTimeRange.slice(0, 5),
       period:
         period === 'Afternoon' || period === 'Evening' ? period : 'Morning',
       category: validCategory,
@@ -3253,7 +3294,9 @@ async function createServer() {
       leaders: normalizedLeaders,
       minVolunteers: Number.isFinite(Number(minVolunteers))
         ? Math.max(0, Number(minVolunteers))
-        : 2,
+        : validCategory === 'online'
+          ? 1
+          : 2,
       maxVolunteers:
         validCategory === 'registration'
           ? Math.max(1, Number(maxVolunteers) || 1)
@@ -3278,11 +3321,15 @@ async function createServer() {
       cohortYear:
         typeof cohortYear === 'number' && cohortYear >= 2020 && cohortYear <= 2100
           ? cohortYear
-          : Number(date.slice(0, 4)),
+          : isIsoDateString(resolvedDate)
+            ? Number(resolvedDate.slice(0, 4))
+            : 2027,
       programCycle:
         typeof programCycle === 'string' && programCycle.trim()
           ? programCycle.trim()
-          : undefined,
+          : validCategory === 'online'
+            ? 'online-tasks'
+            : undefined,
       isPrepWindow:
         validCategory === 'activity' && Boolean(isPrepWindow) ? true : undefined,
     };
@@ -3316,16 +3363,33 @@ async function createServer() {
         ? body.leaders.map((l) => normalizeLeaderName(String(l))).filter(Boolean)
         : existing.leaders;
 
+      const nextCategory: ShiftCategory =
+        body.category === 'activity' ||
+        body.category === 'registration' ||
+        body.category === 'online'
+          ? body.category
+          : existing.category;
+
+      const nextDate =
+        typeof body.date === 'string'
+          ? isIsoDateString(body.date)
+            ? body.date.trim()
+            : nextCategory === 'online' &&
+                (!body.date.trim() ||
+                  /^(flexible|ongoing)/i.test(body.date.trim()))
+              ? ONLINE_TASK_FLEXIBLE_DATE
+              : existing.date
+          : existing.date;
+
       const updated: ShiftSlot = {
         ...existing,
-        date:
-          typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
-            ? body.date
-            : existing.date,
+        date: nextDate,
         timeRange:
           typeof body.timeRange === 'string' && body.timeRange.trim()
             ? body.timeRange.trim()
-            : existing.timeRange,
+            : nextCategory === 'online'
+              ? existing.timeRange || ONLINE_TASK_DEFAULT_SCHEDULE
+              : existing.timeRange,
         startTime:
           typeof body.startTime === 'string' && /^\d{2}:\d{2}$/.test(body.startTime)
             ? body.startTime
@@ -3336,12 +3400,7 @@ async function createServer() {
           body.period === 'Evening'
             ? body.period
             : existing.period,
-        category:
-          body.category === 'activity' ||
-          body.category === 'registration' ||
-          body.category === 'online'
-            ? body.category
-            : existing.category,
+        category: nextCategory,
         deskType: body.deskType ?? existing.deskType,
         activities: Array.isArray(body.activities) && body.activities.length > 0
           ? body.activities.map((a) => String(a).trim()).filter(Boolean)

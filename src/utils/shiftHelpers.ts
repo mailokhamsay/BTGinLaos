@@ -27,6 +27,55 @@ export const WEEK_LOCK_HOURS = 168; // 7 days before shift start
 export const WEEK_LOCK_MS = WEEK_LOCK_HOURS * 60 * 60 * 1000;
 export const MIN_STANDARD_VOLUNTEERS_PER_SHIFT = 5;
 export const MIN_LEADERS_PER_SHIFT = 2;
+export const ONLINE_TASK_FLEXIBLE_DATE = 'Flexible';
+export const ONLINE_TASK_DEFAULT_SCHEDULE = 'Flexible / Ongoing';
+
+export function isIsoDateString(value?: string | null): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test((value || '').trim());
+}
+
+export function isOnlineTask(
+  shift?: Pick<ShiftSlot, 'category'> | null,
+): boolean {
+  return shift?.category === 'online';
+}
+
+export function hasOnlineTaskDeadline(
+  shift?: Pick<ShiftSlot, 'category' | 'date'> | null,
+): boolean {
+  return Boolean(shift && shift.category === 'online' && isIsoDateString(shift.date));
+}
+
+export function getOnlineTaskScheduleBadge(
+  shift: Pick<ShiftSlot, 'category' | 'date' | 'timeRange'>,
+  lang: UILanguage,
+): { hasDeadline: boolean; label: string; subLabel?: string } {
+  if (hasOnlineTaskDeadline(shift)) {
+    const formatted = formatDateWithYear(shift.date, lang);
+    return {
+      hasDeadline: true,
+      label:
+        lang === 'lo'
+          ? `ກຳນົດເປົ້າໝາຍ: ${formatted}`
+          : `Target Deadline: ${formatted}`,
+      subLabel:
+        shift.timeRange &&
+        !/flexible|ongoing/i.test(shift.timeRange)
+          ? shift.timeRange
+          : undefined,
+    };
+  }
+  const customRange = (shift.timeRange || '').trim();
+  const isDefaultFlexible =
+    !customRange ||
+    /^(flexible(\s*\(online\)|\s*\/\s*ongoing)?|ongoing)$/i.test(customRange);
+  return {
+    hasDeadline: false,
+    label:
+      lang === 'lo' ? 'ຍືດຫຍຸ່ນ / ຕໍ່ເນື່ອງ' : 'Flexible / Ongoing',
+    subLabel: isDefaultFlexible ? undefined : customRange,
+  };
+}
 
 const EN_MONTHS_LONG = [
   'January',
@@ -322,6 +371,9 @@ export function groupSortedShiftParticipants(
 export function getShiftStartTimestamp(
   shift: Pick<ShiftSlot, 'date' | 'startTime'>,
 ): number {
+  if (!isIsoDateString(shift.date)) {
+    return Number.POSITIVE_INFINITY;
+  }
   const [year, month, day] = shift.date.split('-').map(Number);
   const [hour, minute] = (shift.startTime || '09:30').split(':').map(Number);
   const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00+07:00`;
@@ -329,18 +381,26 @@ export function getShiftStartTimestamp(
 }
 
 export function isShiftWithin72Hours(
-  shift: Pick<ShiftSlot, 'date' | 'startTime'>,
+  shift: Pick<ShiftSlot, 'date' | 'startTime'> & Partial<Pick<ShiftSlot, 'category'>>,
   nowMs = Date.now(),
 ): boolean {
+  if (shift.category === 'online' || !isIsoDateString(shift.date)) {
+    return false;
+  }
   const shiftStart = getShiftStartTimestamp(shift);
+  if (!Number.isFinite(shiftStart)) return false;
   return shiftStart - nowMs < LOCK_MS;
 }
 
 export function isShiftWithinOneWeek(
-  shift: Pick<ShiftSlot, 'date' | 'startTime'>,
+  shift: Pick<ShiftSlot, 'date' | 'startTime'> & Partial<Pick<ShiftSlot, 'category'>>,
   nowMs = Date.now(),
 ): boolean {
+  if (shift.category === 'online' || !isIsoDateString(shift.date)) {
+    return false;
+  }
   const shiftStart = getShiftStartTimestamp(shift);
+  if (!Number.isFinite(shiftStart)) return false;
   return shiftStart - nowMs < WEEK_LOCK_MS;
 }
 
@@ -348,7 +408,9 @@ export function getHoursUntilShift(
   shift: Pick<ShiftSlot, 'date' | 'startTime'>,
   nowMs = Date.now(),
 ): number {
-  const diff = getShiftStartTimestamp(shift) - nowMs;
+  const shiftStart = getShiftStartTimestamp(shift);
+  if (!Number.isFinite(shiftStart)) return Number.POSITIVE_INFINITY;
+  const diff = shiftStart - nowMs;
   return Math.round(diff / (60 * 60 * 1000));
 }
 
@@ -371,6 +433,17 @@ export function getShiftPlanTimingMeta(
   countdownLabel: string;
   badgeLabel: string;
 } {
+  if (!isIsoDateString(shift.date)) {
+    return {
+      isTomorrowOnPlan: false,
+      diffMs: 0,
+      isUpcoming: false,
+      days: 0,
+      hours: 0,
+      countdownLabel: '',
+      badgeLabel: lang === 'lo' ? 'ຍືດຫຍຸ່ນ / ຕໍ່ເນື່ອງ' : 'Flexible / Ongoing',
+    };
+  }
   const LAOS_OFFSET_MS = 7 * 60 * 60 * 1000;
   const DAY_MS = 24 * 60 * 60 * 1000;
   const tomorrowLaos = new Date(nowMs + LAOS_OFFSET_MS + DAY_MS)
@@ -511,6 +584,9 @@ export function getShiftCycleKey(
 }
 
 export function formatCycleLabel(cycleKey: string, lang: UILanguage): string {
+  if (cycleKey === 'online-tasks') {
+    return lang === 'lo' ? 'ໜ້າວຽກອອນລາຍ' : 'Online Tasks';
+  }
   const prepMatch = cycleKey.match(/^prep-(\d{4})$/);
   if (prepMatch) {
     return lang === 'lo'
@@ -561,6 +637,9 @@ export function formatDateWithYear(
 ): string {
   if (!dateStr) return '';
   let isoDate = dateStr.trim();
+  if (/^(flexible(\s*\/\s*ongoing)?|ongoing)$/i.test(isoDate)) {
+    return lang === 'lo' ? 'ຍືດຫຍຸ່ນ / ຕໍ່ເນື່ອງ' : 'Flexible / Ongoing';
+  }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
     const parsed = new Date(isoDate);
     if (Number.isNaN(parsed.getTime())) return dateStr;
@@ -1403,14 +1482,379 @@ export function isViewerInSameShift(
  * Daily confirmation window opens at 22:00 Asia/Vientiane (UTC+7) on the shift date.
  */
 export function isShiftAtOrAfterDailyConfirmWindow(
-  shift: Pick<ShiftSlot, 'date'>,
+  shift: Pick<ShiftSlot, 'date'> & Partial<Pick<ShiftSlot, 'category'>>,
   nowMs: number = Date.now(),
 ): boolean {
+  if (shift.category === 'online') return true;
   const dateStr = (shift.date || '').trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
   const thresholdMs = Date.parse(`${dateStr}T22:00:00+07:00`);
   if (!Number.isFinite(thresholdMs)) return false;
   return nowMs >= thresholdMs;
+}
+
+export const CANONICAL_ONLINE_TASKS: ShiftSlot[] = [
+  {
+    id: 'online-task-facebook-content',
+    date: ONLINE_TASK_FLEXIBLE_DATE,
+    cohortYear: 2027,
+    programCycle: 'online-tasks',
+    timeRange: ONLINE_TASK_DEFAULT_SCHEDULE,
+    startTime: '09:00',
+    period: 'Morning',
+    category: 'online',
+    activities: ['Facebook Post & Content'],
+    activitiesLo: 'ໂພສ Facebook ແລະ ເນື້ອຫາປະຊາສຳພັນ',
+    leaders: [],
+    minVolunteers: 1,
+    maxVolunteers: 5,
+    participants: [],
+    activityIdeas: [],
+    status: 'Pending',
+    notes: 'Captions, bilingual EN/LA updates, and event reminders.',
+    notesLo: 'ຂຽນແຄັບຊັ່ນ, ອັບເດດຂ່າວສານສອງພາສາ (ລາວ/ອັງກິດ) ແລະ ແຈ້ງເຕືອນກິດຈະກຳ.',
+  },
+  {
+    id: 'online-task-artwork-design',
+    date: ONLINE_TASK_FLEXIBLE_DATE,
+    cohortYear: 2027,
+    programCycle: 'online-tasks',
+    timeRange: ONLINE_TASK_DEFAULT_SCHEDULE,
+    startTime: '09:00',
+    period: 'Morning',
+    category: 'online',
+    activities: ['Artwork Design'],
+    activitiesLo: 'ອອກແບບສື່ ແລະ ກຣາຟິກ (Artwork Design)',
+    leaders: [],
+    minVolunteers: 1,
+    maxVolunteers: 5,
+    participants: [],
+    activityIdeas: [],
+    status: 'Pending',
+    notes: 'Posters, social graphics, story templates, and certificate assets.',
+    notesLo: 'ໂປສເຕີ, ຮູບພາບສື່ອອນລາຍ, ແມ່ແບບ Story ແລະ ອົງປະກອບໃບຢັ້ງຢືນ.',
+  },
+  {
+    id: 'online-task-reminders-verification',
+    date: ONLINE_TASK_FLEXIBLE_DATE,
+    cohortYear: 2027,
+    programCycle: 'online-tasks',
+    timeRange: ONLINE_TASK_DEFAULT_SCHEDULE,
+    startTime: '09:00',
+    period: 'Morning',
+    category: 'online',
+    activities: ['Pre-Mission Volunteer Reminders & Shift Verification'],
+    activitiesLo: 'ແຈ້ງເຕືອນອາສາ ແລະ ກວດສອບຕາຕະລາງກ່ອນລົງພື້ນທີ່',
+    leaders: [],
+    minVolunteers: 1,
+    maxVolunteers: 5,
+    participants: [],
+    activityIdeas: [],
+    status: 'Pending',
+    notes: 'WhatsApp reminders & confirmation tracking.',
+    notesLo: 'ແຈ້ງເຕືອນຜ່ານ WhatsApp ແລະ ຕິດຕາມການຢືນຢັນຮອບອາສາ.',
+  },
+  {
+    id: 'online-task-registration-media-recap',
+    date: ONLINE_TASK_FLEXIBLE_DATE,
+    cohortYear: 2027,
+    programCycle: 'online-tasks',
+    timeRange: ONLINE_TASK_DEFAULT_SCHEDULE,
+    startTime: '09:00',
+    period: 'Morning',
+    category: 'online',
+    activities: ['Remote Registration Data & Media Recap'],
+    activitiesLo: 'ບັນທຶກຂໍ້ມູນການລົງທະບຽນ ແລະ ສະຫຼຸບສື່ອອນລາຍ',
+    leaders: [],
+    minVolunteers: 1,
+    maxVolunteers: 5,
+    participants: [],
+    activityIdeas: [],
+    status: 'Pending',
+    notes: 'Checking digital records & post-day recaps.',
+    notesLo: 'ກວດສອບຂໍ້ມູນດິຈິຕອນ ແລະ ສະຫຼຸບພາບລວມກິດຈະກຳປະຈຳວັນ.',
+  },
+];
+
+const LEGACY_ONLINE_SHIFT_IDS = new Set([
+  'online-prep-posters',
+  'online-2027-01-08-coordination',
+  'online-2027-01-10-data',
+]);
+
+const CANONICAL_ONLINE_TASK_IDS = new Set(
+  CANONICAL_ONLINE_TASKS.map((t) => t.id),
+);
+
+function resolveCanonicalOnlineTaskId(shift: ShiftSlot): string | null {
+  if (CANONICAL_ONLINE_TASK_IDS.has(shift.id)) return shift.id;
+  if (shift.id === 'online-prep-posters') return 'online-task-artwork-design';
+  if (shift.id === 'online-2027-01-08-coordination') {
+    return 'online-task-reminders-verification';
+  }
+  if (shift.id === 'online-2027-01-10-data') {
+    return 'online-task-registration-media-recap';
+  }
+
+  const hay = `${shift.activities.join(' ')} ${shift.activitiesLo || ''} ${shift.notes || ''}`.toLowerCase();
+  if (
+    hay.includes('pre-mission volunteer reminders') ||
+    hay.includes('sheet verification') ||
+    hay.includes('shift verification')
+  ) {
+    return 'online-task-reminders-verification';
+  }
+  if (
+    hay.includes('remote registration data') ||
+    hay.includes('media recap')
+  ) {
+    return 'online-task-registration-media-recap';
+  }
+  if (
+    hay.includes('bilingual hospital posters') ||
+    hay.includes('artwork design') ||
+    hay.includes('story cards')
+  ) {
+    return 'online-task-artwork-design';
+  }
+  if (
+    hay.includes('facebook post') ||
+    hay.includes('post & content')
+  ) {
+    return 'online-task-facebook-content';
+  }
+  return null;
+}
+
+export function isLegacyOrDuplicateOnlineShift(shift: ShiftSlot): boolean {
+  if (LEGACY_ONLINE_SHIFT_IDS.has(shift.id)) return true;
+  if (CANONICAL_ONLINE_TASK_IDS.has(shift.id)) return false;
+
+  const joined = shift.activities.join(' ').trim();
+  const hasOnlinePrefix = /^online\s*:/i.test(joined);
+  const canonicalMatch = resolveCanonicalOnlineTaskId(shift);
+
+  // Any date-locked On-Site row that is actually an Online task duplicate
+  if (shift.category !== 'online' && (hasOnlinePrefix || canonicalMatch)) {
+    return true;
+  }
+  // Any non-canonical online row duplicating one of the 4 canonical tasks
+  if (shift.category === 'online' && canonicalMatch) {
+    return true;
+  }
+  return false;
+}
+
+function mergeParticipantsUnique(
+  base: ShiftParticipant[],
+  incoming: ShiftParticipant[],
+): ShiftParticipant[] {
+  const out = [...base];
+  for (const p of incoming) {
+    const pPhone = (p.phone || '').replace(/\D/g, '');
+    const pName = (p.name || '').trim().toLowerCase();
+    const exists = out.some((existing) => {
+      if (p.volunteerId && existing.volunteerId && p.volunteerId === existing.volunteerId) {
+        return true;
+      }
+      if (p.accountKey && existing.accountKey && p.accountKey === existing.accountKey) {
+        return true;
+      }
+      const exPhone = (existing.phone || '').replace(/\D/g, '');
+      if (pPhone.length >= 7 && exPhone.length >= 7 && pPhone === exPhone) {
+        return true;
+      }
+      if (pName && (existing.name || '').trim().toLowerCase() === pName) {
+        return true;
+      }
+      return false;
+    });
+    if (!exists) {
+      out.push({
+        ...p,
+        participationMode:
+          p.participationMode === 'core_team' ? 'core_team' : 'online',
+      });
+    }
+  }
+  return out;
+}
+
+function mergeLeadersUnique(base: string[], incoming: string[]): string[] {
+  const seen = new Set(base.map((l) => l.trim().toLowerCase()));
+  const out = [...base];
+  for (const leader of incoming) {
+    const clean = leader.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+/**
+ * Idempotently migrates legacy date-locked online shifts and any duplicate online rows
+ * from the On-Site schedule into the 4 canonical task-based Online Volunteer Tasks,
+ * preserving all participants (e.g., Mimie, Jay), leaders, and ideas.
+ */
+export function migrateOnlineTasksSchedule(
+  shifts: ShiftSlot[],
+  options?: { ensureAllCanonical?: boolean },
+): {
+  shifts: ShiftSlot[];
+  changed: boolean;
+  upsertedShifts: ShiftSlot[];
+  deletedShiftIds: string[];
+} {
+  const hasLegacy = shifts.some((s) => isLegacyOrDuplicateOnlineShift(s));
+  const hasAnyOnline = shifts.some((s) => s.category === 'online');
+  const shouldEnsureCanonical = Boolean(
+    options?.ensureAllCanonical || hasLegacy || !hasAnyOnline,
+  );
+
+  if (!hasLegacy && !shouldEnsureCanonical) {
+    return {
+      shifts,
+      changed: false,
+      upsertedShifts: [],
+      deletedShiftIds: [],
+    };
+  }
+
+  const canonicalMap = new Map<string, ShiftSlot>();
+  const existingById = new Map(shifts.map((s) => [s.id, s]));
+
+  for (const template of CANONICAL_ONLINE_TASKS) {
+    const existing = existingById.get(template.id);
+    if (existing) {
+      canonicalMap.set(template.id, {
+        ...existing,
+        category: 'online',
+        participants: [...(existing.participants || [])],
+        leaders: [...(existing.leaders || [])],
+        activityIdeas: [...(existing.activityIdeas || [])],
+      });
+    } else if (shouldEnsureCanonical) {
+      canonicalMap.set(template.id, {
+        ...template,
+        activities: [...template.activities],
+        leaders: [],
+        participants: [],
+        activityIdeas: [],
+      });
+    }
+  }
+
+  const keptShifts: ShiftSlot[] = [];
+  const deletedShiftIds: string[] = [];
+  const touchedCanonicalIds = new Set<string>();
+  let changed = false;
+
+  for (const template of CANONICAL_ONLINE_TASKS) {
+    if (!existingById.has(template.id) && canonicalMap.has(template.id)) {
+      touchedCanonicalIds.add(template.id);
+      changed = true;
+    }
+  }
+
+  for (const shift of shifts) {
+    if (CANONICAL_ONLINE_TASK_IDS.has(shift.id)) {
+      continue; // Will be emitted from canonicalMap below
+    }
+
+    if (isLegacyOrDuplicateOnlineShift(shift)) {
+      const targetId = resolveCanonicalOnlineTaskId(shift);
+      if (targetId) {
+        let target = canonicalMap.get(targetId);
+        if (!target) {
+          const tpl = CANONICAL_ONLINE_TASKS.find((t) => t.id === targetId);
+          if (tpl) {
+            target = {
+              ...tpl,
+              activities: [...tpl.activities],
+              leaders: [],
+              participants: [],
+              activityIdeas: [],
+            };
+            canonicalMap.set(targetId, target);
+          }
+        }
+        if (target) {
+          target.participants = mergeParticipantsUnique(
+            target.participants,
+            shift.participants || [],
+          );
+          target.leaders = mergeLeadersUnique(
+            target.leaders,
+            shift.leaders || [],
+          );
+          const existingIdeaIds = new Set(target.activityIdeas.map((i) => i.id));
+          for (const idea of shift.activityIdeas || []) {
+            if (!existingIdeaIds.has(idea.id)) {
+              target.activityIdeas.push(idea);
+              existingIdeaIds.add(idea.id);
+            }
+          }
+          if (target.status === 'Pending' && shift.status === 'Complete') {
+            target.status = 'Complete';
+          }
+          touchedCanonicalIds.add(targetId);
+        }
+        deletedShiftIds.push(shift.id);
+        changed = true;
+        continue;
+      }
+
+      // Custom Online:-prefixed row mistakenly placed on On-Site schedule: move to online task board
+      const cleanedActivities = shift.activities.map((a) =>
+        a.replace(/^online\s*:\s*/i, '').trim(),
+      );
+      const cleanedActivitiesLo = (shift.activitiesLo || '')
+        .replace(/^ອອນລາຍ\s*:\s*/i, '')
+        .trim();
+      const converted: ShiftSlot = {
+        ...shift,
+        category: 'online',
+        date: ONLINE_TASK_FLEXIBLE_DATE,
+        timeRange: ONLINE_TASK_DEFAULT_SCHEDULE,
+        programCycle: 'online-tasks',
+        activities: cleanedActivities.filter(Boolean),
+        activitiesLo: cleanedActivitiesLo,
+        participants: (shift.participants || []).map((p) => ({
+          ...p,
+          participationMode:
+            p.participationMode === 'core_team' ? 'core_team' : 'online',
+        })),
+      };
+      keptShifts.push(converted);
+      touchedCanonicalIds.add(converted.id);
+      changed = true;
+      continue;
+    }
+
+    keptShifts.push(shift);
+  }
+
+  const finalShifts = [
+    ...keptShifts,
+    ...CANONICAL_ONLINE_TASKS.map((t) => canonicalMap.get(t.id)).filter(
+      (s): s is ShiftSlot => Boolean(s),
+    ),
+  ];
+
+  const upsertedShifts = finalShifts.filter((s) =>
+    touchedCanonicalIds.has(s.id),
+  );
+
+  return {
+    shifts: finalShifts,
+    changed,
+    upsertedShifts,
+    deletedShiftIds,
+  };
 }
 
 export function screenDuplicateParticipantsClient(

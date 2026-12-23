@@ -46,6 +46,7 @@ import {
   getShiftCapacityState,
   getShiftYear,
   isExemptFromShiftLimit,
+  isIsoDateString,
   isLeadOrAdminRole,
   isMaskedContactValue,
   isShiftWithin72Hours,
@@ -53,8 +54,11 @@ import {
   isViewerInSameShift,
   maskEmailAddress,
   maskPhoneNumber,
+  migrateOnlineTasksSchedule,
   MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
   normalizeCertificateNameKey,
+  ONLINE_TASK_DEFAULT_SCHEDULE,
+  ONLINE_TASK_FLEXIBLE_DATE,
 } from '../utils/shiftHelpers.ts';
 import {
   evaluateAutomatedNotifications,
@@ -106,6 +110,7 @@ interface StaticStoreState {
   volunteerLeadGrants?: StoredStaticLeadGrant[];
   migratedLeadGrantsToDirectory?: boolean;
   freshLeaderResetV1?: boolean;
+  migratedOnlineTasksBoardV1?: boolean;
   claimedLeadCodeHash: string | null;
   claimedResetCodeHash: string | null;
   adminMismatchAttempts?: Record<string, number>;
@@ -277,6 +282,7 @@ function createInitialState(): StaticStoreState {
     volunteerLeadGrants: [],
     migratedLeadGrantsToDirectory: true,
     freshLeaderResetV1: true,
+    migratedOnlineTasksBoardV1: true,
     claimedLeadCodeHash: null,
     claimedResetCodeHash: null,
     adminMismatchAttempts: {},
@@ -353,6 +359,7 @@ function loadStore(): StaticStoreState {
         : [],
       migratedLeadGrantsToDirectory: Boolean(parsed.migratedLeadGrantsToDirectory),
       freshLeaderResetV1: Boolean(parsed.freshLeaderResetV1),
+      migratedOnlineTasksBoardV1: Boolean(parsed.migratedOnlineTasksBoardV1),
       claimedLeadCodeHash:
         typeof parsed.claimedLeadCodeHash === 'string'
           ? parsed.claimedLeadCodeHash
@@ -430,6 +437,15 @@ function loadStore(): StaticStoreState {
       if (JSON.stringify(loadedStore.directory.leaders || []) !== syncedBefore) {
         saveStore(loadedStore);
       }
+    }
+
+    const onlineMigration = migrateOnlineTasksSchedule(loadedStore.schedule, {
+      ensureAllCanonical: !loadedStore.migratedOnlineTasksBoardV1,
+    });
+    if (onlineMigration.changed || !loadedStore.migratedOnlineTasksBoardV1) {
+      loadedStore.schedule = onlineMigration.shifts;
+      loadedStore.migratedOnlineTasksBoardV1 = true;
+      saveStore(loadedStore);
     }
 
     return loadedStore;
@@ -3227,7 +3243,29 @@ export const staticBackend = {
       ? payload.leaders.map((l) => normalizeLeaderName(String(l))).filter(Boolean)
       : [];
 
-    const newShiftId = `shift-${payload.date}-${makeId()}`;
+    const validCategory: ShiftCategory =
+      payload.category === 'registration'
+        ? 'registration'
+        : payload.category === 'online'
+          ? 'online'
+          : 'activity';
+
+    const resolvedDate =
+      validCategory === 'online'
+        ? typeof payload.date === 'string' && isIsoDateString(payload.date)
+          ? payload.date.trim()
+          : ONLINE_TASK_FLEXIBLE_DATE
+        : payload.date;
+
+    const resolvedTimeRange =
+      validCategory === 'online'
+        ? (payload.timeRange || '').trim() || ONLINE_TASK_DEFAULT_SCHEDULE
+        : payload.timeRange.trim();
+
+    const newShiftId =
+      validCategory === 'online'
+        ? `online-task-${makeId()}`
+        : `shift-${resolvedDate}-${makeId()}`;
     const leaderParticipants: ShiftParticipant[] = normalizedLeaders.map(
       (name, idx) => {
         const dir = store.directory.leaders.find(
@@ -3240,7 +3278,7 @@ export const staticBackend = {
           email: `${name.toLowerCase()}@btglaos.org`,
           languages: dir?.languages || 'LA+EN',
           role: 'Volunteer Lead',
-          participationMode: payload.category === 'online' ? 'online' : 'onsite',
+          participationMode: validCategory === 'online' ? 'online' : 'onsite',
           status: payload.status || 'Pending',
           joinedAt: new Date().toISOString(),
         };
@@ -3249,32 +3287,31 @@ export const staticBackend = {
 
     const created: ShiftSlot = {
       id: newShiftId,
-      date: payload.date,
-      timeRange: payload.timeRange.trim(),
+      date: resolvedDate,
+      timeRange: resolvedTimeRange,
       startTime:
         typeof payload.startTime === 'string' && /^\d{2}:\d{2}$/.test(payload.startTime)
           ? payload.startTime
-          : payload.timeRange.trim().slice(0, 5),
+          : validCategory === 'online'
+            ? '09:00'
+            : resolvedTimeRange.slice(0, 5),
       period:
         payload.period === 'Afternoon' || payload.period === 'Evening'
           ? payload.period
           : 'Morning',
-      category:
-        payload.category === 'registration'
-          ? 'registration'
-          : payload.category === 'online'
-            ? 'online'
-            : 'activity',
-      deskType: payload.category === 'registration' ? payload.deskType : undefined,
+      category: validCategory,
+      deskType: validCategory === 'registration' ? payload.deskType : undefined,
       activities: payload.activities.map((a) => String(a).trim()).filter(Boolean),
       activitiesLo:
         typeof payload.activitiesLo === 'string' ? payload.activitiesLo.trim() : '',
       leaders: normalizedLeaders,
       minVolunteers: Number.isFinite(Number(payload.minVolunteers))
         ? Math.max(0, Number(payload.minVolunteers))
-        : 2,
+        : validCategory === 'online'
+          ? 1
+          : 2,
       maxVolunteers:
-        payload.category === 'registration'
+        validCategory === 'registration'
           ? Math.max(1, Number(payload.maxVolunteers) || 1)
           : Math.max(
               MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
@@ -3304,13 +3341,17 @@ export const staticBackend = {
         payload.cohortYear >= 2020 &&
         payload.cohortYear <= 2100
           ? payload.cohortYear
-          : Number(payload.date.slice(0, 4)),
+          : isIsoDateString(resolvedDate)
+            ? Number(resolvedDate.slice(0, 4))
+            : 2027,
       programCycle:
         typeof payload.programCycle === 'string' && payload.programCycle.trim()
           ? payload.programCycle.trim()
-          : undefined,
+          : validCategory === 'online'
+            ? 'online-tasks'
+            : undefined,
       isPrepWindow:
-        payload.category === 'activity' && Boolean(payload.isPrepWindow)
+        validCategory === 'activity' && Boolean(payload.isPrepWindow)
           ? true
           : undefined,
     };
@@ -3337,16 +3378,33 @@ export const staticBackend = {
       ? payload.leaders.map((l) => normalizeLeaderName(String(l))).filter(Boolean)
       : existing.leaders;
 
+    const nextCategory: ShiftCategory =
+      payload.category === 'activity' ||
+      payload.category === 'registration' ||
+      payload.category === 'online'
+        ? payload.category
+        : existing.category;
+
+    const nextDate =
+      typeof payload.date === 'string'
+        ? isIsoDateString(payload.date)
+          ? payload.date.trim()
+          : nextCategory === 'online' &&
+              (!payload.date.trim() ||
+                /^(flexible|ongoing)/i.test(payload.date.trim()))
+            ? ONLINE_TASK_FLEXIBLE_DATE
+            : existing.date
+        : existing.date;
+
     const updated: ShiftSlot = {
       ...existing,
-      date:
-        typeof payload.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.date)
-          ? payload.date
-          : existing.date,
+      date: nextDate,
       timeRange:
         typeof payload.timeRange === 'string' && payload.timeRange.trim()
           ? payload.timeRange.trim()
-          : existing.timeRange,
+          : nextCategory === 'online'
+            ? existing.timeRange || ONLINE_TASK_DEFAULT_SCHEDULE
+            : existing.timeRange,
       startTime:
         typeof payload.startTime === 'string' && /^\d{2}:\d{2}$/.test(payload.startTime)
           ? payload.startTime
@@ -3357,12 +3415,7 @@ export const staticBackend = {
         payload.period === 'Evening'
           ? payload.period
           : existing.period,
-      category:
-        payload.category === 'activity' ||
-        payload.category === 'registration' ||
-        payload.category === 'online'
-          ? payload.category
-          : existing.category,
+      category: nextCategory,
       deskType: payload.deskType ?? existing.deskType,
       activities:
         Array.isArray(payload.activities) && payload.activities.length > 0

@@ -38,9 +38,12 @@ import {
   getShiftYear,
   getSpokenLangLabel,
   getStatusLabel,
+  isIsoDateString,
   MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
   normalizeCertificateNameKey,
   normalizePhoneKey,
+  ONLINE_TASK_DEFAULT_SCHEDULE,
+  ONLINE_TASK_FLEXIBLE_DATE,
   screenDuplicateParticipantsClient,
   sortShiftParticipants,
 } from '../utils/shiftHelpers.ts';
@@ -53,6 +56,7 @@ interface AdminShiftModalProps {
   shifts?: ShiftSlot[];
   defaultDate?: string;
   defaultIsPrepWindow?: boolean;
+  defaultCategory?: ShiftCategory;
   isAdmin?: boolean;
   onDirtyChange?: (sourceKey: string, isDirty: boolean) => void;
   onSaved: (updatedOrCreated: ShiftSlot, prevSnapshot?: ShiftSlot) => void;
@@ -89,6 +93,7 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
   shifts = [],
   defaultDate,
   defaultIsPrepWindow = false,
+  defaultCategory = 'activity',
   isAdmin = false,
   onDirtyChange,
   onSaved,
@@ -96,16 +101,27 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
   onClose,
 }) => {
   const isEditing = Boolean(shift);
-  const initialDate = shift?.date || defaultDate || '2027-01-11';
+  const initialCategory: ShiftCategory = shift?.category || defaultCategory || 'activity';
+  const initialDate =
+    initialCategory === 'online'
+      ? shift && isIsoDateString(shift.date)
+        ? shift.date
+        : ''
+      : shift?.date || defaultDate || '2027-01-11';
   const initialPrep = Boolean(shift ? shift.isPrepWindow : defaultIsPrepWindow);
 
   const [date, setDate] = useState(initialDate);
-  const [timeRange, setTimeRange] = useState(shift?.timeRange || '09:30 - 11:30');
-  const [startTime, setStartTime] = useState(shift?.startTime || '09:30');
-  const [period, setPeriod] = useState<TimePeriod>(shift?.period || 'Morning');
-  const [category, setCategory] = useState<ShiftCategory>(
-    shift?.category || 'activity',
+  const [timeRange, setTimeRange] = useState(
+    shift?.timeRange ||
+      (initialCategory === 'online'
+        ? ONLINE_TASK_DEFAULT_SCHEDULE
+        : '09:30 - 11:30'),
   );
+  const [startTime, setStartTime] = useState(
+    shift?.startTime || (initialCategory === 'online' ? '09:00' : '09:30'),
+  );
+  const [period, setPeriod] = useState<TimePeriod>(shift?.period || 'Morning');
+  const [category, setCategory] = useState<ShiftCategory>(initialCategory);
   const [deskType, setDeskType] = useState<RegistrationDeskType>(
     shift?.deskType || 'Registration Desk',
   );
@@ -128,10 +144,15 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
   const [notesLo, setNotesLo] = useState(shift?.notesLo || '');
   const [isPrepWindow, setIsPrepWindow] = useState(initialPrep);
   const [cohortYear, setCohortYear] = useState<number>(
-    shift?.cohortYear || getShiftYear(initialDate),
+    shift?.cohortYear ||
+      (isIsoDateString(initialDate) ? getShiftYear(initialDate) : 2027),
   );
   const [programCycle, setProgramCycle] = useState<string>(
-    shift ? getShiftCycleKey(shift) : computeDefaultCycle(initialDate, initialPrep),
+    shift
+      ? getShiftCycleKey(shift)
+      : initialCategory === 'online'
+        ? 'online-tasks'
+        : computeDefaultCycle(initialDate, initialPrep),
   );
 
   // Manual volunteer add form
@@ -141,7 +162,9 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
   const [volEmail, setVolEmail] = useState('');
   const [volLang, setVolLang] = useState<SpokenLanguages>('LA+EN');
   const [volRole, setVolRole] = useState<VolunteerRole>('Volunteer');
-  const [volMode, setVolMode] = useState<ParticipationMode>('onsite');
+  const [volMode, setVolMode] = useState<ParticipationMode>(
+    initialCategory === 'online' ? 'online' : 'onsite',
+  );
   const [volStatus, setVolStatus] = useState<ShiftStatus>('Pending');
 
   const [busy, setBusy] = useState(false);
@@ -149,21 +172,30 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const baselineValues = useMemo(() => {
-    const baseDate = shift?.date || defaultDate || '2027-01-11';
+    const baseCategory: ShiftCategory =
+      shift?.category || defaultCategory || 'activity';
+    const isBaseOnline = baseCategory === 'online';
+    const baseDate = isBaseOnline
+      ? shift && isIsoDateString(shift.date)
+        ? shift.date
+        : ''
+      : shift?.date || defaultDate || '2027-01-11';
     const basePrep = Boolean(shift ? shift.isPrepWindow : defaultIsPrepWindow);
     const baseMax =
-      shift?.category === 'registration'
-        ? Math.max(1, shift.maxVolunteers ?? 1)
+      baseCategory === 'registration'
+        ? Math.max(1, shift?.maxVolunteers ?? 1)
         : Math.max(
             MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
             shift?.maxVolunteers ?? MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
           );
     return {
       date: baseDate,
-      timeRange: shift?.timeRange || '09:30 - 11:30',
-      startTime: shift?.startTime || '09:30',
+      timeRange:
+        shift?.timeRange ||
+        (isBaseOnline ? ONLINE_TASK_DEFAULT_SCHEDULE : '09:30 - 11:30'),
+      startTime: shift?.startTime || (isBaseOnline ? '09:00' : '09:30'),
       period: shift?.period || ('Morning' as TimePeriod),
-      category: shift?.category || ('activity' as ShiftCategory),
+      category: baseCategory,
       deskType: shift?.deskType || ('Registration Desk' as RegistrationDeskType),
       roleLabel: shift?.roleLabel || '',
       roleLabelLo: shift?.roleLabelLo || '',
@@ -175,13 +207,17 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
       status: shift?.status || ('Pending' as ShiftStatus),
       notes: shift?.notes || '',
       notesLo: shift?.notesLo || '',
-      isPrepWindow: basePrep,
-      cohortYear: shift?.cohortYear || getShiftYear(baseDate),
+      isPrepWindow: isBaseOnline ? false : basePrep,
+      cohortYear:
+        shift?.cohortYear ||
+        (isIsoDateString(baseDate) ? getShiftYear(baseDate) : 2027),
       programCycle: shift
         ? getShiftCycleKey(shift)
-        : computeDefaultCycle(baseDate, basePrep),
+        : isBaseOnline
+          ? 'online-tasks'
+          : computeDefaultCycle(baseDate, basePrep),
     };
-  }, [shift, defaultDate, defaultIsPrepWindow]);
+  }, [shift, defaultDate, defaultIsPrepWindow, defaultCategory]);
 
   useEffect(() => {
     if (!open) return;
@@ -311,16 +347,53 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
 
   if (!open) return null;
 
+  const handleCategoryChange = (nextCategory: ShiftCategory) => {
+    setCategory(nextCategory);
+    if (nextCategory === 'online') {
+      setIsPrepWindow(false);
+      setVolMode('online');
+      if (!isEditing && date === (defaultDate || '2027-01-11')) {
+        setDate('');
+      }
+      if (!timeRange.trim() || /^\d{2}:\d{2}\s*-\s*\d{2}:\d{2}$/.test(timeRange.trim())) {
+        setTimeRange(ONLINE_TASK_DEFAULT_SCHEDULE);
+      }
+      if (!programCycle.trim() || programCycle.trim() === computeDefaultCycle(date, isPrepWindow)) {
+        setProgramCycle('online-tasks');
+      }
+    } else {
+      setVolMode('onsite');
+      const restoredDate = isIsoDateString(date)
+        ? date
+        : defaultDate || '2027-01-11';
+      if (!isIsoDateString(date)) {
+        setDate(restoredDate);
+      }
+      if (timeRange.trim() === ONLINE_TASK_DEFAULT_SCHEDULE) {
+        setTimeRange('09:30 - 11:30');
+      }
+      if (!programCycle.trim() || programCycle.trim() === 'online-tasks') {
+        setProgramCycle(computeDefaultCycle(restoredDate, false));
+      }
+    }
+  };
+
   const handleDateChange = (nextDate: string) => {
-    const prevDateYear = getShiftYear(date);
-    const prevDefaultCycle = computeDefaultCycle(date, isPrepWindow);
+    const prevDateYear = isIsoDateString(date) ? getShiftYear(date) : cohortYear;
+    const prevDefaultCycle =
+      category === 'online'
+        ? 'online-tasks'
+        : computeDefaultCycle(date, isPrepWindow);
     setDate(nextDate);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+    if (isIsoDateString(nextDate)) {
       const nextYear = getShiftYear(nextDate);
       if (cohortYear === prevDateYear) {
         setCohortYear(nextYear);
       }
-      if (!programCycle.trim() || programCycle.trim() === prevDefaultCycle) {
+      if (
+        category !== 'online' &&
+        (!programCycle.trim() || programCycle.trim() === prevDefaultCycle)
+      ) {
         setProgramCycle(computeDefaultCycle(nextDate, isPrepWindow));
       }
     }
@@ -357,19 +430,39 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const isOnlineCat = category === 'online';
+    const resolvedDate = isOnlineCat
+      ? isIsoDateString(date.trim())
+        ? date.trim()
+        : ONLINE_TASK_FLEXIBLE_DATE
+      : date.trim();
+    const resolvedTimeRange = isOnlineCat
+      ? timeRange.trim() || ONLINE_TASK_DEFAULT_SCHEDULE
+      : timeRange.trim();
+    const resolvedStartTime = isOnlineCat
+      ? startTime.trim() || '09:00'
+      : startTime.trim();
+
     const parsedYear =
       Number.isFinite(Number(cohortYear)) && Number(cohortYear) >= 2020
         ? Number(cohortYear)
-        : getShiftYear(date);
+        : isIsoDateString(resolvedDate)
+          ? getShiftYear(resolvedDate)
+          : 2027;
     const resolvedCycle =
       programCycle.trim() ||
-      computeDefaultCycle(date, category === 'activity' ? isPrepWindow : false);
+      (isOnlineCat
+        ? 'online-tasks'
+        : computeDefaultCycle(
+            resolvedDate,
+            category === 'activity' ? isPrepWindow : false,
+          ));
 
     const payload = {
-      date,
-      timeRange,
-      startTime,
-      period,
+      date: resolvedDate,
+      timeRange: resolvedTimeRange,
+      startTime: resolvedStartTime,
+      period: isOnlineCat ? 'Morning' : period,
       category,
       deskType: category === 'registration' ? deskType : undefined,
       roleLabel: roleLabel.trim() || undefined,
@@ -574,18 +667,30 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                 id="admin-shift-modal-title"
                 className="text-xl font-bold text-[#111111]"
               >
-                {lang === 'lo'
-                  ? isEditing
-                    ? 'ຜູ້ດູແລລະບົບ: ແກ້ໄຂຮອບອາສາ ແລະ ລາຍຊື່ອາສາສະໝັກ'
-                    : 'ຜູ້ດູແລລະບົບ: ເພີ່ມຮອບອາສາໃໝ່'
-                  : isEditing
-                    ? 'Admin: Edit Shift & Volunteers'
-                    : 'Admin: Add New Shift'}
+                {category === 'online'
+                  ? lang === 'lo'
+                    ? isEditing
+                      ? 'ຜູ້ດູແລລະບົບ: ແກ້ໄຂໜ້າວຽກອອນລາຍ ແລະ ອາສາສະໝັກ'
+                      : 'ຜູ້ດູແລລະບົບ: ເພີ່ມໜ້າວຽກອາສາອອນລາຍໃໝ່'
+                    : isEditing
+                      ? 'Admin: Edit Online Task & Volunteers'
+                      : 'Admin: Add Online Volunteer Task'
+                  : lang === 'lo'
+                    ? isEditing
+                      ? 'ຜູ້ດູແລລະບົບ: ແກ້ໄຂຮອບອາສາ ແລະ ລາຍຊື່ອາສາສະໝັກ'
+                      : 'ຜູ້ດູແລລະບົບ: ເພີ່ມຮອບອາສາໃໝ່'
+                    : isEditing
+                      ? 'Admin: Edit Shift & Volunteers'
+                      : 'Admin: Add New Shift'}
               </h2>
               <p className="mt-0.5 text-xs text-neutral-600">
-                {lang === 'lo'
-                  ? 'ປັບປຸງວັນທີ, ເວລາ, ຈຳນວນຮັບ, ຜູ້ນຳອາສາ ແລະ ລາຍຊື່ອາສາສະໝັກໃນຮອບນີ້.'
-                  : 'Manually update shift schedule, capacity, leaders, program cycle, and assigned volunteers.'}
+                {category === 'online'
+                  ? lang === 'lo'
+                    ? 'ກຳນົດຊື່ໜ້າວຽກອອນລາຍ, ລາຍລະອຽດ, ກຳນົດສົ່ງ (ຖ້າມີ ຫຼື ປ່ອຍວ່າງໄວ້ເປັນແບບຍືດຫຍຸ່ນ), ແລະ ຈັດການອາສາສະໝັກ.'
+                    : 'Configure task title, scope, optional target deadline (leave empty for Flexible / Ongoing), capacity, and assigned volunteers.'
+                  : lang === 'lo'
+                    ? 'ປັບປຸງວັນທີ, ເວລາ, ຈຳນວນຮັບ, ຜູ້ນຳອາສາ ແລະ ລາຍຊື່ອາສາສະໝັກໃນຮອບນີ້.'
+                    : 'Manually update shift schedule, capacity, leaders, program cycle, and assigned volunteers.'}
               </p>
             </div>
             <button
@@ -605,121 +710,62 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
           )}
 
           <form onSubmit={handleSaveShift} className="mt-5 space-y-4">
-            <div className="grid gap-3 sm:grid-cols-3">
+            {/* Category & Status Row */}
+            <div
+              className={`grid gap-3 ${
+                category === 'online' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
+              }`}
+            >
               <div>
                 <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  {lang === 'lo' ? 'ວັນທີ (YYYY-MM-DD)' : 'Date (YYYY-MM-DD)'}
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={date}
-                  onChange={(e) => handleDateChange(e.target.value)}
-                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  {lang === 'lo' ? 'ຊ່ວງເວລາ' : 'Time Range'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={timeRange}
-                  onChange={(e) => setTimeRange(e.target.value)}
-                  placeholder="09:30 - 11:30"
-                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  {lang === 'lo' ? 'ເວລາເລີ່ມ (24 ຊົ່ວໂມງ)' : 'Start Time (24h)'}
-                </label>
-                <input
-                  type="time"
-                  required
-                  value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
-                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            {/* Multi-Year & Program Cycle */}
-            <div className="grid gap-3 sm:grid-cols-2 rounded-xl border border-neutral-200 bg-[#FCFCFA] p-3">
-              <div>
-                <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  {lang === 'lo' ? 'ປີໂຄງການ (4 ຕົວເລກ)' : 'Program Year (4-digit)'}
-                </label>
-                <input
-                  type="number"
-                  min={2024}
-                  max={2100}
-                  required
-                  value={cohortYear}
-                  onChange={(e) => setCohortYear(Number(e.target.value))}
-                  className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm font-mono-tabular text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  {lang === 'lo'
-                    ? 'ຮອບໂຄງການ / ລຸ້ນ (ຕົວຢ່າງ: 2027-01)'
-                    : 'Program Cycle / Cohort (e.g. 2027-01)'}
-                </label>
-                <input
-                  type="text"
-                  value={programCycle}
-                  onChange={(e) => setProgramCycle(e.target.value)}
-                  placeholder={lang === 'lo' ? 'ຕົວຢ່າງ: 2027-01 ຫຼື prep-2026' : 'e.g. 2027-01 or prep-2026'}
-                  className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div>
-                <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  {lang === 'lo' ? 'ຊ່ວງເວລາຂອງມື້' : 'Period'}
-                </label>
-                <select
-                  value={period}
-                  onChange={(e) => setPeriod(e.target.value as TimePeriod)}
-                  className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
-                >
-                  <option value="Morning">{getPeriodLabel('Morning', lang)}</option>
-                  <option value="Afternoon">
-                    {getPeriodLabel('Afternoon', lang)}
-                  </option>
-                  <option value="Evening">{getPeriodLabel('Evening', lang)}</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  {lang === 'lo' ? 'ປະເພດຮອບອາສາ' : 'Shift Category'}
+                  {lang === 'lo' ? 'ປະເພດ' : 'Category'}
                 </label>
                 <select
                   value={category}
-                  onChange={(e) => setCategory(e.target.value as ShiftCategory)}
+                  onChange={(e) =>
+                    handleCategoryChange(e.target.value as ShiftCategory)
+                  }
                   className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 >
                   <option value="activity">
                     {lang === 'lo'
-                      ? 'ຮອບກິດຈະກຳ (PLAY / ເບິ່ງໜັງ)'
-                      : 'Activity Shift (PLAY/Movie)'}
+                      ? 'ຮອບລົງພື້ນທີ່ (PLAY / ກິດຈະກຳ)'
+                      : 'On-Site Shift (PLAY / Activity)'}
                   </option>
                   <option value="registration">
                     {lang === 'lo'
-                      ? 'ຮອບວັນລົງທະບຽນ'
-                      : 'Registration Day Shift'}
+                      ? 'ຮອບລົງພື້ນທີ່ (ມື້ລົງທະບຽນ)'
+                      : 'On-Site Shift (Registration Day)'}
                   </option>
                   <option value="online">
                     {lang === 'lo'
-                      ? 'ໜ້າວຽກອາສາອອນລາຍ'
+                      ? 'ໜ້າວຽກອາສາອອນລາຍ (ທາງໄກ)'
                       : 'Online Volunteer Task (Remote)'}
                   </option>
                 </select>
               </div>
+              {category !== 'online' && (
+                <div>
+                  <label className="block text-xs font-semibold text-[#111111] mb-1">
+                    {lang === 'lo' ? 'ຊ່ວງເວລາຂອງມື້' : 'Period'}
+                  </label>
+                  <select
+                    value={period}
+                    onChange={(e) => setPeriod(e.target.value as TimePeriod)}
+                    className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                  >
+                    <option value="Morning">
+                      {getPeriodLabel('Morning', lang)}
+                    </option>
+                    <option value="Afternoon">
+                      {getPeriodLabel('Afternoon', lang)}
+                    </option>
+                    <option value="Evening">
+                      {getPeriodLabel('Evening', lang)}
+                    </option>
+                  </select>
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-[#111111] mb-1">
                   {lang === 'lo' ? 'ສະຖານະ' : 'Status'}
@@ -739,6 +785,137 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                 </select>
               </div>
             </div>
+
+            {category === 'online' ? (
+              <div className="grid gap-3 sm:grid-cols-2 rounded-xl border border-neutral-200 bg-[#FCFCFA] p-3">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-[#111111]">
+                      {lang === 'lo'
+                        ? 'ກຳນົດສົ່ງ (ບໍ່ບັງຄັບ)'
+                        : 'Target Deadline (Optional)'}
+                    </label>
+                    {date && (
+                      <button
+                        type="button"
+                        onClick={() => setDate('')}
+                        className="text-[11px] font-semibold text-[#FB5A0A] hover:underline"
+                      >
+                        {lang === 'lo' ? 'ລ້າງ (ຍືດຫຍຸ່ນ)' : 'Clear (Flexible)'}
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="date"
+                    value={isIsoDateString(date) ? date : ''}
+                    onChange={(e) => handleDateChange(e.target.value)}
+                    className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                  />
+                  <p className="mt-1 text-[10px] text-neutral-600">
+                    {lang === 'lo'
+                      ? 'ປ່ອຍວ່າງໄວ້ເພື່ອສະແດງເປັນ "ຍືດຫຍຸ່ນ / ຕໍ່ເນື່ອງ"'
+                      : 'Leave empty to display as Flexible / Ongoing'}
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#111111] mb-1">
+                    {lang === 'lo' ? 'ປ້າຍໄລຍະເວລາ' : 'Schedule Label'}
+                  </label>
+                  <input
+                    type="text"
+                    value={timeRange}
+                    onChange={(e) => setTimeRange(e.target.value)}
+                    placeholder={ONLINE_TASK_DEFAULT_SCHEDULE}
+                    className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                  />
+                  <p className="mt-1 text-[10px] text-neutral-600">
+                    {lang === 'lo'
+                      ? 'ຕົວຢ່າງ: Flexible / Ongoing ຫຼື Pre-Mission'
+                      : 'e.g. Flexible / Ongoing or Weekly Updates'}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {lang === 'lo' ? 'ວັນທີ (YYYY-MM-DD)' : 'Date (YYYY-MM-DD)'}
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={date}
+                      onChange={(e) => handleDateChange(e.target.value)}
+                      className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {lang === 'lo' ? 'ຊ່ວງເວລາ' : 'Time Range'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={timeRange}
+                      onChange={(e) => setTimeRange(e.target.value)}
+                      placeholder="09:30 - 11:30"
+                      className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {lang === 'lo' ? 'ເວລາເລີ່ມ (24 ຊົ່ວໂມງ)' : 'Start Time (24h)'}
+                    </label>
+                    <input
+                      type="time"
+                      required
+                      value={startTime}
+                      onChange={(e) => setStartTime(e.target.value)}
+                      className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Multi-Year & Program Cycle */}
+                <div className="grid gap-3 sm:grid-cols-2 rounded-xl border border-neutral-200 bg-[#FCFCFA] p-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {lang === 'lo'
+                        ? 'ປີໂຄງການ (4 ຕົວເລກ)'
+                        : 'Program Year (4-digit)'}
+                    </label>
+                    <input
+                      type="number"
+                      min={2024}
+                      max={2100}
+                      required
+                      value={cohortYear}
+                      onChange={(e) => setCohortYear(Number(e.target.value))}
+                      className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm font-mono-tabular text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#111111] mb-1">
+                      {lang === 'lo'
+                        ? 'ຮອບໂຄງການ / ລຸ້ນ (ຕົວຢ່າງ: 2027-01)'
+                        : 'Program Cycle / Cohort (e.g. 2027-01)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={programCycle}
+                      onChange={(e) => setProgramCycle(e.target.value)}
+                      placeholder={
+                        lang === 'lo'
+                          ? 'ຕົວຢ່າງ: 2027-01 ຫຼື prep-2026'
+                          : 'e.g. 2027-01 or prep-2026'
+                      }
+                      className="w-full min-h-[38px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
 
             {category === 'registration' && (
               <div className="grid gap-3 sm:grid-cols-3">
@@ -800,31 +977,51 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  {lang === 'lo'
-                    ? 'ກິດຈະກຳ (ພາສາອັງກິດ, ຂັ້ນດ້ວຍຈຸດ)'
-                    : 'Activities (English, comma-separated)'}
+                  {category === 'online'
+                    ? lang === 'lo'
+                      ? 'ຊື່ໜ້າວຽກ (ພາສາອັງກິດ)'
+                      : 'Task Title (English)'
+                    : lang === 'lo'
+                      ? 'ກິດຈະກຳ (ພາສາອັງກິດ, ຂັ້ນດ້ວຍຈຸດ)'
+                      : 'Activities (English, comma-separated)'}
                 </label>
                 <input
                   type="text"
                   required
                   value={activitiesText}
                   onChange={(e) => setActivitiesText(e.target.value)}
-                  placeholder={lang === 'lo' ? 'PLAY, Storytelling' : 'PLAY, Storytelling'}
+                  placeholder={
+                    category === 'online'
+                      ? 'Facebook Post & Content'
+                      : lang === 'lo'
+                        ? 'PLAY, Storytelling'
+                        : 'PLAY, Storytelling'
+                  }
                   className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  {lang === 'lo' ? 'ກິດຈະກຳ (ພາສາລາວ)' : 'Activities (Lao)'}
+                  {category === 'online'
+                    ? lang === 'lo'
+                      ? 'ຊື່ໜ້າວຽກ (ພາສາລາວ)'
+                      : 'Task Title (Lao)'
+                    : lang === 'lo'
+                      ? 'ກິດຈະກຳ (ພາສາລາວ)'
+                      : 'Activities (Lao)'}
                 </label>
                 <input
                   type="text"
                   value={activitiesLo}
                   onChange={(e) => setActivitiesLo(e.target.value)}
                   placeholder={
-                    lang === 'lo'
-                      ? 'ກິດຈະກຳຫຼິ້ນຮ່ວມກັບເດັກ'
-                      : 'Lao translation of activities'
+                    category === 'online'
+                      ? lang === 'lo'
+                        ? 'ໂພສ Facebook ແລະ ເນື້ອຫາປະຊາສຳພັນ'
+                        : 'Lao task title'
+                      : lang === 'lo'
+                        ? 'ກິດຈະກຳຫຼິ້ນຮ່ວມກັບເດັກ'
+                        : 'Lao translation of activities'
                   }
                   className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
@@ -898,36 +1095,50 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  {lang === 'lo'
-                    ? 'ໝາຍເຫດ (ພາສາອັງກິດ, ບໍ່ບັງຄັບ)'
-                    : 'Notes (English, Optional)'}
+                  {category === 'online'
+                    ? lang === 'lo'
+                      ? 'ລາຍລະອຽດໜ້າວຽກ (ພາສາອັງກິດ, ບໍ່ບັງຄັບ)'
+                      : 'Task Details / Scope (English, Optional)'
+                    : lang === 'lo'
+                      ? 'ໝາຍເຫດ (ພາສາອັງກິດ, ບໍ່ບັງຄັບ)'
+                      : 'Notes (English, Optional)'}
                 </label>
                 <input
                   type="text"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder={
-                    lang === 'lo'
-                      ? 'ຄຳແນະນຳເພີ່ມເຕີມເປັນພາສາອັງກິດ...'
-                      : 'Special instructions or supply reminders...'
+                    category === 'online'
+                      ? 'Captions, bilingual EN/LA updates, event reminders...'
+                      : lang === 'lo'
+                        ? 'ຄຳແນະນຳເພີ່ມເຕີມເປັນພາສາອັງກິດ...'
+                        : 'Special instructions or supply reminders...'
                   }
                   className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[#111111] mb-1">
-                  {lang === 'lo'
-                    ? 'ໝາຍເຫດ (ພາສາລາວ, ບໍ່ບັງຄັບ)'
-                    : 'Notes (Lao, Optional)'}
+                  {category === 'online'
+                    ? lang === 'lo'
+                      ? 'ລາຍລະອຽດໜ້າວຽກ (ພາສາລາວ, ບໍ່ບັງຄັບ)'
+                      : 'Task Details / Scope (Lao, Optional)'
+                    : lang === 'lo'
+                      ? 'ໝາຍເຫດ (ພາສາລາວ, ບໍ່ບັງຄັບ)'
+                      : 'Notes (Lao, Optional)'}
                 </label>
                 <input
                   type="text"
                   value={notesLo}
                   onChange={(e) => setNotesLo(e.target.value)}
                   placeholder={
-                    lang === 'lo'
-                      ? 'ຄຳແນະນຳພິເສດ ຫຼື ອຸປະກອນທີ່ຕ້ອງກຽມ...'
-                      : 'Lao notes or supply reminders...'
+                    category === 'online'
+                      ? lang === 'lo'
+                        ? 'ຂຽນຄຳອະທິບາຍໜ້າວຽກອອນລາຍ...'
+                        : 'Lao task description...'
+                      : lang === 'lo'
+                        ? 'ຄຳແນະນຳພິເສດ ຫຼື ອຸປະກອນທີ່ຕ້ອງກຽມ...'
+                        : 'Lao notes or supply reminders...'
                   }
                   className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
@@ -958,7 +1169,13 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                   className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  {lang === 'lo' ? 'ລຶບຮອບອາສາ' : 'Delete Shift'}
+                  {category === 'online'
+                    ? lang === 'lo'
+                      ? 'ລຶບໜ້າວຽກ'
+                      : 'Delete Task'
+                    : lang === 'lo'
+                      ? 'ລຶບຮອບອາສາ'
+                      : 'Delete Shift'}
                 </button>
               ) : (
                 <span />
@@ -981,13 +1198,21 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                     ? lang === 'lo'
                       ? 'ກຳລັງບັນທຶກ...'
                       : 'Saving...'
-                    : isEditing
-                      ? lang === 'lo'
-                        ? 'ບັນທຶກການປ່ຽນແປງ'
-                        : 'Save Shift Changes'
-                      : lang === 'lo'
-                        ? 'ສ້າງຮອບອາສາ'
-                        : 'Create Shift'}
+                    : category === 'online'
+                      ? isEditing
+                        ? lang === 'lo'
+                          ? 'ບັນທຶກໜ້າວຽກ'
+                          : 'Save Task Changes'
+                        : lang === 'lo'
+                          ? 'ສ້າງໜ້າວຽກອອນລາຍ'
+                          : 'Create Online Task'
+                      : isEditing
+                        ? lang === 'lo'
+                          ? 'ບັນທຶກການປ່ຽນແປງ'
+                          : 'Save Shift Changes'
+                        : lang === 'lo'
+                          ? 'ສ້າງຮອບອາສາ'
+                          : 'Create Shift'}
                 </button>
               </div>
             </div>

@@ -50,6 +50,9 @@ import {
   isViewerInSameShift,
   maskEmailAddress,
   maskPhoneNumber,
+  migrateOnlineTasksSchedule,
+  ONLINE_TASK_DEFAULT_SCHEDULE,
+  ONLINE_TASK_FLEXIBLE_DATE,
 } from '../utils/shiftHelpers.ts';
 import {
   computeEmailIndexKey,
@@ -258,9 +261,19 @@ function buildShiftDocPayload(
 
   const payload: Record<string, unknown> = {
     id: docId,
-    date: String(shift.date || '2027-01-10').slice(0, 32),
-    timeRange: String(shift.timeRange || '09:30 - 11:30').slice(0, 64),
-    startTime: String(shift.startTime || '09:30').slice(0, 16),
+    date: String(
+      shift.date ||
+        (category === 'online' ? ONLINE_TASK_FLEXIBLE_DATE : '2027-01-10'),
+    ).slice(0, 32),
+    timeRange: String(
+      shift.timeRange ||
+        (category === 'online'
+          ? ONLINE_TASK_DEFAULT_SCHEDULE
+          : '09:30 - 11:30'),
+    ).slice(0, 64),
+    startTime: String(
+      shift.startTime || (category === 'online' ? '09:00' : '09:30'),
+    ).slice(0, 16),
     period,
     category,
     activities: (Array.isArray(shift.activities) ? shift.activities : [])
@@ -1090,6 +1103,70 @@ export async function deleteCloudShiftsBatch(
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'shifts');
+  }
+}
+
+let cloudOnlineMigrationInFlight = false;
+
+/**
+ * Idempotently migrates legacy date-locked online rows (and any duplicate Online rows
+ * on the On-Site schedule) in Firestore into the 4 canonical task-based Online Volunteer Tasks,
+ * preserving all participants (e.g., Mimie, Jay), leaders, and ideas.
+ * Only executes when a verified Cloud Admin is signed in.
+ */
+export async function migrateCloudOnlineTasksIfNeeded(
+  cloudShifts: ShiftSlot[],
+): Promise<boolean> {
+  if (
+    cloudOnlineMigrationInFlight ||
+    !isFirebaseReady() ||
+    !db ||
+    cloudShifts.length === 0
+  ) {
+    return false;
+  }
+  const migration = migrateOnlineTasksSchedule(cloudShifts);
+  if (!migration.changed) {
+    return false;
+  }
+  if (!(await isVerifiedCloudAdmin())) {
+    return false;
+  }
+
+  cloudOnlineMigrationInFlight = true;
+  try {
+    const batch = writeBatch(db);
+    for (const shift of migration.upsertedShifts) {
+      const participantsWithKeys = await attachAccountKeysToParticipants(
+        Array.isArray(shift.participants) ? shift.participants : [],
+      );
+      const docId = sanitizeFirestoreId(shift.id, 'shift');
+      const existingSnap = await getDoc(doc(db, 'shifts', docId));
+      const existingCreatedAt = existingSnap.exists()
+        ? ((existingSnap.data() as Record<string, unknown>)
+            .createdAt as Timestamp | undefined)
+        : undefined;
+      const { payload } = buildShiftDocPayload(
+        { ...shift, participants: participantsWithKeys },
+        existingCreatedAt,
+      );
+      batch.set(doc(db, 'shifts', docId), payload);
+    }
+    for (const rawId of migration.deletedShiftIds) {
+      const docId = sanitizeFirestoreId(rawId, 'shift');
+      batch.delete(doc(db, 'shifts', docId));
+    }
+    await batch.commit();
+    return true;
+  } catch (error) {
+    try {
+      handleFirestoreError(error, OperationType.WRITE, 'shifts');
+    } catch {
+      // Logged via handleFirestoreError
+    }
+    return false;
+  } finally {
+    cloudOnlineMigrationInFlight = false;
   }
 }
 
