@@ -2812,8 +2812,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                             : 'Verify Completed'
                                           : shift.leaders.length === 0 && isAdmin
                                             ? lang === 'lo'
-                                              ? 'Admin ຢືນຢັນສຳເລັດ'
-                                              : 'Admin Confirm Completed'
+                                              ? 'ຢືນຢັນສຳເລັດ'
+                                              : 'Confirm Completed'
                                             : lang === 'lo'
                                               ? 'ຢືນຢັນສຳເລັດດ້ວຍຕົນເອງ'
                                               : 'Confirm Completed'}
@@ -3354,8 +3354,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                               : shift.leaders.length === 0 &&
                                                   isAdmin
                                                 ? lang === 'lo'
-                                                  ? 'Admin ຢືນຢັນສຳເລັດ'
-                                                  : 'Admin Confirm Completed'
+                                                  ? 'ຢືນຢັນສຳເລັດ'
+                                                  : 'Confirm Completed'
                                                 : lang === 'lo'
                                                   ? 'ຢືນຢັນສຳເລັດດ້ວຍຕົນເອງ'
                                                   : 'Confirm Completed'}
