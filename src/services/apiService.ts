@@ -281,6 +281,12 @@ class BackendApiError extends Error {
   }
 }
 
+const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
 async function tryBackendJson<T>(
   url: string,
   init?: RequestInit,
@@ -290,56 +296,96 @@ async function tryBackendJson<T>(
     return { kind: 'no_backend' };
   }
 
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      cache: 'no-store',
-      ...init,
-    });
-  } catch (err) {
-    if (backendVerifiedLive) {
-      console.error(`[API] Network error calling ${url}:`, err);
-      throw new BackendApiError(
-        'Cannot reach the server right now. Please check your internet connection and try again.',
-        { isConnectionError: true },
-      );
-    }
-    // Probe /api/health once before deciding whether this is a static host (e.g. GitHub Pages)
+  const method = (init?.method || 'GET').toUpperCase();
+  const isReadOnlyGet = method === 'GET' || method === 'HEAD';
+  const retryDelays = isReadOnlyGet ? [600, 1200, 2000] : [900];
+  let attempt = 0;
+
+  let res!: Response;
+  while (true) {
     try {
-      const health = await fetch('/api/health', { cache: 'no-store' });
-      const healthCt = (health.headers.get('content-type') || '').toLowerCase();
-      if (health.ok && healthCt.includes('application/json')) {
-        backendVerifiedLive = true;
-        console.error(`[API] Transient request failure on ${url}:`, err);
+      res = await fetch(url, {
+        cache: 'no-store',
+        ...init,
+      });
+    } catch (err) {
+      if (isReadOnlyGet && attempt < retryDelays.length) {
+        await waitMs(retryDelays[attempt]);
+        attempt += 1;
+        continue;
+      }
+      if (backendVerifiedLive) {
+        console.warn(`[API] Network error calling ${url}:`, err);
+        if (isReadOnlyGet) {
+          return { kind: 'no_backend' };
+        }
         throw new BackendApiError(
-          'Unable to connect to the server. Please check your internet connection and try again.',
+          'Cannot reach the server right now. Please check your internet connection and try again.',
           { isConnectionError: true },
         );
       }
-    } catch (healthErr) {
-      if (healthErr instanceof BackendApiError) throw healthErr;
-    }
-    staticModeDetected = true;
-    return { kind: 'no_backend' };
-  }
-
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  if (!contentType.includes('application/json')) {
-    // Only treat clean 404/405 HTML responses on an unverified host as a static host (GitHub Pages).
-    // Never latch static mode on 5xx proxy/restart errors!
-    if (!backendVerifiedLive && (res.status === 404 || res.status === 405)) {
+      // Probe /api/health once before deciding whether this is a static host (e.g. GitHub Pages)
+      try {
+        const health = await fetch('/api/health', { cache: 'no-store' });
+        const healthCt = (health.headers.get('content-type') || '').toLowerCase();
+        if (health.ok && healthCt.includes('application/json')) {
+          backendVerifiedLive = true;
+          console.warn(`[API] Transient request failure on ${url}:`, err);
+          if (isReadOnlyGet) {
+            return { kind: 'no_backend' };
+          }
+          throw new BackendApiError(
+            'Unable to connect to the server. Please check your internet connection and try again.',
+            { isConnectionError: true },
+          );
+        }
+      } catch (healthErr) {
+        if (healthErr instanceof BackendApiError) throw healthErr;
+      }
       staticModeDetected = true;
       return { kind: 'no_backend' };
     }
-    console.error(
-      `[API] Non-JSON response (${res.status} ${res.statusText}) from ${url}`,
-    );
-    throw new BackendApiError(
-      res.status >= 500
-        ? 'Server is temporarily restarting. Please try again in a moment.'
-        : fallbackError,
-      { status: res.status, isConnectionError: res.status >= 500 },
-    );
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      // Retry transient 502/503/504 reverse-proxy / server-restart responses before failing
+      if (
+        TRANSIENT_GATEWAY_STATUSES.has(res.status) &&
+        attempt < retryDelays.length
+      ) {
+        await waitMs(retryDelays[attempt]);
+        attempt += 1;
+        continue;
+      }
+
+      // Only treat clean 404/405 HTML responses on an unverified host as a static host (GitHub Pages).
+      // Never latch static mode on 5xx proxy/restart errors!
+      if (!backendVerifiedLive && (res.status === 404 || res.status === 405)) {
+        staticModeDetected = true;
+        return { kind: 'no_backend' };
+      }
+
+      if (TRANSIENT_GATEWAY_STATUSES.has(res.status) && isReadOnlyGet) {
+        // Gracefully fall back to cached/cloud data without latching staticModeDetected
+        // so the next sync immediately reconnects when Express finishes restarting.
+        console.warn(
+          `[API] Temporary gateway response (${res.status}) from ${url}; using cached/cloud fallback until server reconnects.`,
+        );
+        return { kind: 'no_backend' };
+      }
+
+      console.error(
+        `[API] Non-JSON response (${res.status} ${res.statusText}) from ${url}`,
+      );
+      throw new BackendApiError(
+        res.status >= 500
+          ? 'Server is temporarily restarting. Please try again in a moment.'
+          : fallbackError,
+        { status: res.status, isConnectionError: res.status >= 500 },
+      );
+    }
+
+    break;
   }
 
   backendVerifiedLive = true;

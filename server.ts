@@ -6887,6 +6887,30 @@ async function createServer() {
     }
   });
 
+  // Guarantee /api/* routes always respond with JSON (never HTML fallback or default HTML error pages)
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction,
+    ) => {
+      if (req.path.startsWith('/api/')) {
+        console.error(`[API] Unhandled error on ${req.method} ${req.path}:`, err);
+        if (!res.headersSent) {
+          res.status(500).json({
+            error: 'Unexpected server error. Please try again in a moment.',
+          });
+        }
+        return;
+      }
+      next(err);
+    },
+  );
+
   const httpServer = http.createServer(app);
 
   // Vite middleware in development, static dist in production
