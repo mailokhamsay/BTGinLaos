@@ -181,13 +181,10 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
         : ''
       : shift?.date || defaultDate || '2027-01-11';
     const basePrep = Boolean(shift ? shift.isPrepWindow : defaultIsPrepWindow);
-    const baseMax =
-      baseCategory === 'registration'
-        ? Math.max(1, shift?.maxVolunteers ?? 1)
-        : Math.max(
-            MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-            shift?.maxVolunteers ?? MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-          );
+    const baseMax = Math.max(
+      MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+      Math.floor(Number(shift?.maxVolunteers ?? MIN_STANDARD_VOLUNTEERS_PER_SHIFT) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT),
+    );
     return {
       date: baseDate,
       timeRange:
@@ -473,13 +470,10 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
       minVolunteers: Number.isFinite(Number(minVolunteers))
         ? Math.max(0, Number(minVolunteers))
         : 2,
-      maxVolunteers:
-        category === 'registration'
-          ? Math.max(1, Number(maxVolunteers) || 1)
-          : Math.max(
-              MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-              Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-            ),
+      maxVolunteers: Math.max(
+        MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+        Math.floor(Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT),
+      ),
       status,
       notes,
       notesLo,
@@ -1061,33 +1055,38 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
               <div>
                 <label className="block text-xs font-semibold text-[#111111] mb-1">
                   {lang === 'lo'
-                    ? category === 'registration'
-                      ? 'ຈຳນວນຮັບມາດຕະຖານ (ຂັ້ນຕ່ຳ 1)'
-                      : 'ຈຳນວນຮັບມາດຕະຖານ (ຂັ້ນຕ່ຳ 5)'
-                    : category === 'registration'
-                      ? 'Standard Volunteers (Min 1)'
-                      : 'Standard Volunteers (Min 5)'}
+                    ? 'ຈຳນວນຮັບມາດຕະຖານ (ຂັ້ນຕ່ຳ 1)'
+                    : 'Standard Volunteers (Min 1)'}
                 </label>
                 <input
                   type="number"
-                  min={
-                    category === 'registration'
-                      ? 1
-                      : MIN_STANDARD_VOLUNTEERS_PER_SHIFT
-                  }
-                  max={30}
-                  value={maxVolunteers}
-                  onChange={(e) => setMaxVolunteers(Number(e.target.value))}
+                  required
+                  min={1}
+                  max={50}
+                  value={maxVolunteers || ''}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === '') {
+                      setMaxVolunteers(0);
+                      return;
+                    }
+                    const parsed = Math.floor(Number(raw));
+                    setMaxVolunteers(Number.isFinite(parsed) ? Math.max(0, parsed) : 0);
+                  }}
+                  onBlur={() => {
+                    if (!maxVolunteers || maxVolunteers < 1) {
+                      setMaxVolunteers(1);
+                    }
+                  }}
                   className="w-full min-h-[40px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm font-mono-tabular text-[#111111] focus:border-[#FB5A0A] focus:outline-none"
                 />
                 <p className="mt-1 text-[10px] text-neutral-600">
-                  {lang === 'lo'
-                    ? category === 'registration'
-                      ? 'ຄົນທີ່ເກີນຈຳນວນຕ້ອງລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ'
-                      : 'ຄົນທີ 6+ ຕ້ອງລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ; ຜູ້ນຳ ແລະ ທີມຫຼັກບໍ່ຈຳກັດ'
-                    : category === 'registration'
-                      ? 'Extra volunteers above limit require Admin approval'
-                      : '6+ needs Admin approval; Leads & Core Team unlimited'}
+                  {(() => {
+                    const nextOverflow = Math.max(1, maxVolunteers || 1) + 1;
+                    return lang === 'lo'
+                      ? `ຄົນທີ ${nextOverflow}+ ຕ້ອງລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ; ຜູ້ນຳ ແລະ ທີມຫຼັກບໍ່ຈຳກັດ`
+                      : `${nextOverflow}+ needs Admin approval; Leads & Core Team unlimited`;
+                  })()}
                 </p>
               </div>
             </div>

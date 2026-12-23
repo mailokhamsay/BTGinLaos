@@ -494,16 +494,17 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
       const formattedDate = formatDateWithYear(shift.date, lang);
       const isTask = isOnlineTask(shift);
       const taskTitle = getShiftActivitiesText(shift, lang);
+      const shiftCap = getShiftCapacityState(shift);
       if (pendingAdminApproval) {
         setFeedback({
           type: 'ok',
           text: isTask
             ? lang === 'lo'
               ? `ສົ່ງຄຳຂໍເຂົ້າຮ່ວມໜ້າວຽກ "${taskTitle}" ແລ້ວ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳ (${leadList}) ແລ້ວ (ກຳລັງລໍຖ້າອະນຸມັດ).`
-              : `Request submitted for online task "${taskTitle}" — notification sent to Admin & Task Lead (${leadList}). Pending Admin approval (5/5 regular slots filled).`
+              : `Request submitted for online task "${taskTitle}" — notification sent to Admin & Task Lead (${leadList}). Pending Admin approval (${shiftCap.standardLimit}/${shiftCap.standardLimit} regular slots filled).`
             : lang === 'lo'
               ? `ສົ່ງຄຳຂໍເຂົ້າຮ່ວມຮອບ ${formattedDate} (${shift.timeRange}) ແລ້ວ — ແຈ້ງເຕືອນໄປຫາຜູ້ດູແລລະບົບ ແລະ ຜູ້ນຳຮອບອາສາ (${leadList}) ແລ້ວ (ກຳລັງລໍຖ້າອະນຸມັດ).`
-              : `Request submitted for ${formattedDate} (${shift.timeRange}) — notification sent to Admin & Shift Lead (${leadList}). Pending Admin approval (5/5 regular slots filled).`,
+              : `Request submitted for ${formattedDate} (${shift.timeRange}) — notification sent to Admin & Shift Lead (${leadList}). Pending Admin approval (${shiftCap.standardLimit}/${shiftCap.standardLimit} regular slots filled).`,
           shift,
           action: 'joined',
           pendingAdminApproval: true,
@@ -841,9 +842,12 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
   const renderCapacityLabel = (shift: ShiftSlot) => {
     const cap = getShiftCapacityState(shift);
     if (cap.tagKey === 'approvalRequired') {
+      const nextSpot = cap.standardLimit + 1;
       return (
         <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#FB5A0A]">
-          {copy.schedule.approvalRequiredTag}
+          {lang === 'lo'
+            ? `${cap.standardLimit}/${cap.standardLimit} · ຄົນທີ ${nextSpot}+ ຕ້ອງໄດ້ຮັບອະນຸມັດ`
+            : `${cap.standardLimit}/${cap.standardLimit} · ${nextSpot}+ Admin Approval`}
         </span>
       );
     }
@@ -2135,13 +2139,13 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               <div>
                 <h2 className="text-sm font-bold text-[#111111]">
                   {lang === 'lo'
-                    ? `ລາຍການລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ: ອາສາຄົນທີ 6+ (${pendingApprovals.length})`
-                    : `Admin Approval Queue: 6th+ Volunteers (${pendingApprovals.length})`}
+                    ? `ລາຍການລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ: ອາສາເກີນຈຳນວນ (${pendingApprovals.length})`
+                    : `Admin Approval Queue: Overflow Volunteers (${pendingApprovals.length})`}
                 </h2>
                 <p className="text-xs text-neutral-700">
                   {lang === 'lo'
-                    ? 'ອາສາສະໝັກເຫຼົ່ານີ້ໄດ້ຂໍເຂົ້າຮ່ວມຮອບທີ່ມີອາສາທົ່ວໄປຄົບ 5/5 ຄົນແລ້ວ.'
-                    : 'These volunteers requested a spot on a shift that already has 5/5 regular volunteers.'}
+                    ? 'ອາສາສະໝັກເຫຼົ່ານີ້ໄດ້ຂໍເຂົ້າຮ່ວມຮອບ ຫຼື ໜ້າວຽກທີ່ມີອາສາທົ່ວໄປຄົບຈຳນວນແລ້ວ.'
+                    : 'These volunteers requested a spot on a shift or task that has already reached its regular volunteer cap.'}
                 </p>
               </div>
             </div>

@@ -3297,13 +3297,10 @@ async function createServer() {
         : validCategory === 'online'
           ? 1
           : 2,
-      maxVolunteers:
-        validCategory === 'registration'
-          ? Math.max(1, Number(maxVolunteers) || 1)
-          : Math.max(
-              MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-              Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-            ),
+      maxVolunteers: Math.max(
+        MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+        Math.floor(Number(maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT),
+      ),
       participants: leaderParticipants,
       activityIdeas: [],
       status:
@@ -3415,17 +3412,14 @@ async function createServer() {
             ? body.minVolunteers
             : existing.minVolunteers,
         maxVolunteers:
-          typeof body.maxVolunteers === 'number' && body.maxVolunteers >= 1
-            ? (body.category || existing.category) === 'registration'
-              ? body.maxVolunteers
-              : Math.max(MIN_STANDARD_VOLUNTEERS_PER_SHIFT, body.maxVolunteers)
-            : (body.category || existing.category) === 'registration' &&
-                existing.maxVolunteers >= 1
-              ? existing.maxVolunteers
-              : Math.max(
-                  MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-                  existing.maxVolunteers,
-                ),
+          typeof body.maxVolunteers === 'number' &&
+          Number.isFinite(body.maxVolunteers) &&
+          body.maxVolunteers >= 1
+            ? Math.floor(body.maxVolunteers)
+            : Math.max(
+                MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+                Math.floor(existing.maxVolunteers || MIN_STANDARD_VOLUNTEERS_PER_SHIFT),
+              ),
         status:
           body.status === 'Pending' ||
           body.status === 'Complete' ||
@@ -6849,7 +6843,7 @@ async function createServer() {
       .map((s) => {
         const cap = getShiftCapacityState(s);
         const remaining = Math.max(0, cap.standardLimit - cap.regularCount);
-        return `- ${s.date} (${s.timeRange}, ${s.category}): ${s.activities.join(', ')} | Leads: ${s.leaders.join(', ') || 'TBD'} | Spots: ${cap.regularCount}/${cap.standardLimit} (${cap.needsAdminApproval ? '5/5 filled; 6+ requires Admin approval' : `${remaining} open`})`;
+        return `- ${s.date} (${s.timeRange}, ${s.category}): ${s.activities.join(', ')} | Leads: ${s.leaders.join(', ') || 'TBD'} | Spots: ${cap.regularCount}/${cap.standardLimit} (${cap.needsAdminApproval ? `${cap.standardLimit}/${cap.standardLimit} filled; ${cap.standardLimit + 1}+ requires Admin approval` : `${remaining} open`})`;
       })
       .join('\n');
 

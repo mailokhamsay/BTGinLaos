@@ -3310,13 +3310,10 @@ export const staticBackend = {
         : validCategory === 'online'
           ? 1
           : 2,
-      maxVolunteers:
-        validCategory === 'registration'
-          ? Math.max(1, Number(payload.maxVolunteers) || 1)
-          : Math.max(
-              MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-              Number(payload.maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-            ),
+      maxVolunteers: Math.max(
+        MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+        Math.floor(Number(payload.maxVolunteers) || MIN_STANDARD_VOLUNTEERS_PER_SHIFT),
+      ),
       participants: leaderParticipants,
       activityIdeas: [],
       status:
@@ -3431,14 +3428,14 @@ export const staticBackend = {
           ? payload.minVolunteers
           : existing.minVolunteers,
       maxVolunteers:
-        typeof payload.maxVolunteers === 'number' && payload.maxVolunteers >= 1
-          ? (payload.category || existing.category) === 'registration'
-            ? payload.maxVolunteers
-            : Math.max(MIN_STANDARD_VOLUNTEERS_PER_SHIFT, payload.maxVolunteers)
-          : (payload.category || existing.category) === 'registration' &&
-              existing.maxVolunteers >= 1
-            ? existing.maxVolunteers
-            : Math.max(MIN_STANDARD_VOLUNTEERS_PER_SHIFT, existing.maxVolunteers),
+        typeof payload.maxVolunteers === 'number' &&
+        Number.isFinite(payload.maxVolunteers) &&
+        payload.maxVolunteers >= 1
+          ? Math.floor(payload.maxVolunteers)
+          : Math.max(
+              MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
+              Math.floor(existing.maxVolunteers || MIN_STANDARD_VOLUNTEERS_PER_SHIFT),
+            ),
       status:
         payload.status === 'Pending' ||
         payload.status === 'Complete' ||

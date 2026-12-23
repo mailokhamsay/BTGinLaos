@@ -25,7 +25,7 @@ export const LOCK_HOURS = 72;
 export const LOCK_MS = LOCK_HOURS * 60 * 60 * 1000;
 export const WEEK_LOCK_HOURS = 168; // 7 days before shift start
 export const WEEK_LOCK_MS = WEEK_LOCK_HOURS * 60 * 60 * 1000;
-export const MIN_STANDARD_VOLUNTEERS_PER_SHIFT = 5;
+export const MIN_STANDARD_VOLUNTEERS_PER_SHIFT = 1;
 export const MIN_LEADERS_PER_SHIFT = 2;
 export const ONLINE_TASK_FLEXIBLE_DATE = 'Flexible';
 export const ONLINE_TASK_DEFAULT_SCHEDULE = 'Flexible / Ongoing';
@@ -2362,12 +2362,11 @@ export function getShiftCapacityState(shift: ShiftSlot): {
   tagKey: 'full' | 'approvalRequired' | 'neededLead' | 'needed';
 } {
   const standardLimit =
-    shift.category === 'registration' && shift.maxVolunteers > 0
-      ? shift.maxVolunteers
-      : Math.max(
-          MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-          shift.maxVolunteers || MIN_STANDARD_VOLUNTEERS_PER_SHIFT,
-        );
+    typeof shift.maxVolunteers === 'number' &&
+    Number.isFinite(shift.maxVolunteers) &&
+    shift.maxVolunteers >= MIN_STANDARD_VOLUNTEERS_PER_SHIFT
+      ? Math.floor(shift.maxVolunteers)
+      : MIN_STANDARD_VOLUNTEERS_PER_SHIFT;
   const activeParticipants = shift.participants.filter(
     (p) => getParticipantApprovalStatus(p) === 'approved',
   );
