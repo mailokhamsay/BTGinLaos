@@ -2362,18 +2362,30 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                               ).key
                             : null;
                         const isFirstInGroup = prevGroupKey !== groupMeta.key;
-                        const subRowBorderClass =
-                          idx === 0
-                            ? ''
-                            : isFirstInGroup
-                              ? 'border-t border-neutral-200/90'
-                              : 'border-t border-neutral-100';
+                        const nextGroupKey =
+                          idx < sortedParticipants.length - 1
+                            ? getParticipantRoleGroupMeta(
+                                sortedParticipants[idx + 1],
+                                lang,
+                              ).key
+                            : null;
+                        const isLastParticipant =
+                          idx === sortedParticipants.length - 1;
+                        const isLastInGroup =
+                          !isLastParticipant && nextGroupKey !== groupMeta.key;
+                        const subRowBorderClass = isLastParticipant
+                          ? ''
+                          : isLastInGroup
+                            ? 'border-b border-slate-200/90'
+                            : 'border-b border-slate-100';
                         const cellVerticalPad =
-                          idx === 0
-                            ? 'pt-3 pb-2'
-                            : idx === sortedParticipants.length - 1
-                              ? 'pt-2 pb-3'
-                              : 'py-2';
+                          sortedParticipants.length === 1
+                            ? 'py-3.5'
+                            : idx === 0
+                              ? 'pt-3.5 pb-3'
+                              : isLastParticipant
+                                ? 'pt-3 pb-3.5'
+                                : 'py-3';
 
                         return (
                           <tr key={p.id} className="align-top">
@@ -2383,7 +2395,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                             <td
                               className={`px-3 ${cellVerticalPad} ${subRowBorderClass} whitespace-nowrap align-top`}
                             >
-                              <span className="inline-flex items-center rounded border border-neutral-200 bg-[#FCFCFA] px-1.5 py-0.5 font-mono-tabular text-[11px] font-semibold text-[#111111]">
+                              <span className="inline-flex items-center rounded border border-neutral-200 bg-[#FCFCFA] px-1.5 py-0.5 font-mono-tabular text-[11px] font-semibold text-slate-800">
                                 {getSpokenLangLabel(p.languages, lang)}
                               </span>
                             </td>
@@ -2398,8 +2410,8 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                       : groupMeta.key === 'volunteer_lead'
                                         ? 'text-[#C2410C]'
                                         : groupMeta.key === 'admin_core'
-                                          ? 'text-[#111111]'
-                                          : 'text-neutral-800'
+                                          ? 'text-slate-900'
+                                          : 'text-slate-700'
                                   }`}
                                 >
                                   {groupMeta.label}
@@ -2407,95 +2419,101 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                               ) : null}
                             </td>
                             <td
-                              className={`px-3 ${cellVerticalPad} ${subRowBorderClass} min-w-[210px] align-top`}
+                              className={`px-3 ${cellVerticalPad} ${subRowBorderClass} min-w-[230px] align-top`}
                             >
-                              <div className="text-xs leading-snug">
-                                {currentUser && onOpenPeerProfile ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onOpenPeerProfile(
-                                        {
-                                          userId: p.volunteerId,
-                                          fullName: p.name,
-                                          nickname: p.nickname,
-                                          phone: p.phone,
-                                          role: p.role,
-                                          languages: p.languages,
-                                          participationMode: p.participationMode,
-                                          shiftId: shift.id,
-                                        },
-                                        { maskLeaderContacts },
-                                      )
-                                    }
-                                    title={
-                                      lang === 'lo'
-                                        ? 'ກົດເພື່ອເບິ່ງໂປຣໄຟລ໌'
-                                        : 'Click to view profile'
-                                    }
-                                    className="font-semibold text-[#111111] hover:text-[#FB5A0A] hover:underline focus-visible:outline-none focus-visible:underline text-left cursor-pointer"
-                                  >
-                                    {getDisplayName(p)}
-                                  </button>
-                                ) : (
-                                  <span className="font-semibold text-[#111111]">
-                                    {getDisplayName(p)}
-                                  </span>
-                                )}{' '}
-                                <span className="text-neutral-600">
+                              <div className="leading-snug">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {currentUser && onOpenPeerProfile ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onOpenPeerProfile(
+                                          {
+                                            userId: p.volunteerId,
+                                            fullName: p.name,
+                                            nickname: p.nickname,
+                                            phone: p.phone,
+                                            role: p.role,
+                                            languages: p.languages,
+                                            participationMode:
+                                              p.participationMode,
+                                            shiftId: shift.id,
+                                          },
+                                          { maskLeaderContacts },
+                                        )
+                                      }
+                                      title={
+                                        lang === 'lo'
+                                          ? 'ກົດເພື່ອເບິ່ງໂປຣໄຟລ໌'
+                                          : 'Click to view profile'
+                                      }
+                                      className="text-sm font-bold text-slate-900 hover:text-[#FB5A0A] hover:underline decoration-[#FB5A0A]/70 underline-offset-2 focus-visible:outline-none focus-visible:text-[#FB5A0A] focus-visible:underline transition-colors text-left cursor-pointer"
+                                    >
+                                      {getDisplayName(p)}
+                                    </button>
+                                  ) : (
+                                    <span className="text-sm font-bold text-slate-900">
+                                      {getDisplayName(p)}
+                                    </span>
+                                  )}
+                                  {isPending && (
+                                    <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950">
+                                      {lang === 'lo'
+                                        ? 'ລໍຖ້າອະນຸມັດ'
+                                        : 'Pending Admin Approval'}
+                                    </span>
+                                  )}
+                                  {p.cancelRequest?.status ===
+                                    'pending_approval' && (
+                                    <span className="inline-flex items-center rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-900">
+                                      {lang === 'lo'
+                                        ? 'ລໍຖ້າອະນຸມັດຍົກເລີກ'
+                                        : 'Cancel Pending Approval'}
+                                    </span>
+                                  )}
+                                  {p.status === 'Complete' && (
+                                    <span className="inline-flex items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-900">
+                                      {lang === 'lo'
+                                        ? 'ສຳເລັດ (ຢືນຢັນແລ້ວ)'
+                                        : 'Completed ✓'}
+                                    </span>
+                                  )}
+                                  {p.status !== 'Complete' &&
+                                    p.completionConfirm?.status ===
+                                      'volunteer_confirmed' && (
+                                      <span className="inline-flex items-center rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-900">
+                                        {lang === 'lo'
+                                          ? 'ອາສາຢືນຢັນສຳເລັດ · ລໍຖ້າຜູ້ນຳກວດ'
+                                          : 'Volunteer Confirmed · Verify'}
+                                      </span>
+                                    )}
+                                  {p.status === 'Not show up' && (
+                                    <span className="inline-flex items-center rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-900">
+                                      {lang === 'lo' ? 'ບໍ່ໄດ້ມາ' : 'Not Show Up'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 text-xs text-slate-500">
                                   ({getRoleLabel(p.role, lang)} ·{' '}
                                   <span
                                     className={
                                       mode === 'online'
-                                        ? 'font-semibold text-[#FB5A0A]'
+                                        ? 'font-medium text-[#FB5A0A]'
                                         : mode === 'core_team'
-                                          ? 'font-semibold text-[#111111]'
+                                          ? 'font-medium text-slate-700'
                                           : ''
                                     }
                                   >
                                     {modeLabel}
                                   </span>
                                   )
-                                </span>
-                                {isPending && (
-                                  <span className="ml-1.5 inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950">
-                                    {lang === 'lo'
-                                      ? 'ລໍຖ້າອະນຸມັດ'
-                                      : 'Pending Admin Approval'}
-                                  </span>
-                                )}
-                                {p.cancelRequest?.status === 'pending_approval' && (
-                                  <span className="ml-1.5 inline-flex items-center rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-900">
-                                    {lang === 'lo'
-                                      ? 'ລໍຖ້າອະນຸມັດຍົກເລີກ'
-                                      : 'Cancel Pending Approval'}
-                                  </span>
-                                )}
-                                {p.status === 'Complete' && (
-                                  <span className="ml-1.5 inline-flex items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-900">
-                                    {lang === 'lo' ? 'ສຳເລັດ (ຢືນຢັນແລ້ວ)' : 'Completed ✓'}
-                                  </span>
-                                )}
-                                {p.status !== 'Complete' &&
-                                  p.completionConfirm?.status ===
-                                    'volunteer_confirmed' && (
-                                    <span className="ml-1.5 inline-flex items-center rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-900">
-                                      {lang === 'lo'
-                                        ? 'ອາສາຢືນຢັນສຳເລັດ · ລໍຖ້າຜູ້ນຳກວດ'
-                                        : 'Volunteer Confirmed · Verify'}
-                                    </span>
-                                  )}
-                                {p.status === 'Not show up' && (
-                                  <span className="ml-1.5 inline-flex items-center rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-900">
-                                    {lang === 'lo' ? 'ບໍ່ໄດ້ມາ' : 'Not Show Up'}
-                                  </span>
-                                )}
-                                <div className="font-mono-tabular text-[11px] text-neutral-600 break-all">
+                                </div>
+                                <div className="mt-0.5 font-mono-tabular text-xs text-slate-500 break-all">
                                   {contact.phone}
                                   {contact.email ? ` · ${contact.email}` : ''}
                                 </div>
                                 {p.cancelRequest?.status === 'pending_approval' && (
-                                  <div className="mt-1 rounded bg-[#FCFCFA] border border-[#FB5A0A]/30 px-2 py-1 text-[10px] text-[#111111]">
+                                  <div className="mt-1.5 rounded bg-[#FCFCFA] border border-[#FB5A0A]/30 px-2 py-1 text-[10px] text-[#111111]">
                                     {lang === 'lo' ? 'ເຫດຜົນ:' : 'Reason:'}{' '}
                                     {p.cancelRequest.reason} ·{' '}
                                     {lang === 'lo' ? 'ຜູ້ແທນ:' : 'Cover:'}{' '}
@@ -2505,7 +2523,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                 {p.cancelRequest?.status === 'pending_approval' &&
                                   canVerifyThisShift &&
                                   onDecideCancelRequest && (
-                                    <div className="mt-1 flex items-center gap-1.5">
+                                    <div className="mt-1.5 flex items-center gap-1.5">
                                       <button
                                         type="button"
                                         disabled={busyShiftId === shift.id}
@@ -2543,7 +2561,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                   p.cancelRequest?.status !== 'pending_approval' &&
                                   canVerifyThisShift &&
                                   onVerifyCompletion && (
-                                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                                       <button
                                         type="button"
                                         disabled={busyShiftId === shift.id}
@@ -2603,7 +2621,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                     </div>
                                   )}
                                 {isPending && isAdmin && onDecideApproval && (
-                                  <div className="mt-1 flex items-center gap-1.5">
+                                  <div className="mt-1.5 flex items-center gap-1.5">
                                     <button
                                       type="button"
                                       disabled={busyShiftId === shift.id}
@@ -2880,27 +2898,34 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                 {group.items.length}
                               </span>
                             </div>
-                            <div className="divide-y divide-neutral-200/70">
-                              {group.items.map((p) => {
+                            <div className="bg-white">
+                              {group.items.map((p, itemIdx) => {
                                 const mode = getParticipantMode(p, shift);
                                 const isPending =
                                   getParticipantApprovalStatus(p) ===
                                   'pending_admin';
                                 const modeLabel = getModeLabel(mode, lang);
+                                const contact = getParticipantContactDisplay(
+                                  shift,
+                                  p,
+                                );
+                                const isLastInMobileGroup =
+                                  itemIdx === group.items.length - 1;
                                 return (
                                   <div
                                     key={p.id}
-                                    className="px-3 py-2 space-y-1.5 text-xs"
+                                    className={`px-3.5 py-3 space-y-2 ${
+                                      isLastInMobileGroup
+                                        ? ''
+                                        : 'border-b border-slate-100'
+                                    }`}
                                   >
-                                    <div className="flex items-start justify-between gap-2">
-                                      <div className="min-w-0">
+                                    <div className="flex items-start gap-2.5">
+                                      <span className="mt-0.5 inline-flex items-center rounded border border-neutral-300 bg-[#FCFCFA] px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-slate-800 shrink-0">
+                                        {getSpokenLangLabel(p.languages, lang)}
+                                      </span>
+                                      <div className="min-w-0 flex-1">
                                         <div className="flex flex-wrap items-center gap-1.5">
-                                          <span className="inline-flex items-center rounded border border-neutral-300 bg-white px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-[#111111] shrink-0">
-                                            {getSpokenLangLabel(
-                                              p.languages,
-                                              lang,
-                                            )}
-                                          </span>
                                           {currentUser && onOpenPeerProfile ? (
                                             <button
                                               type="button"
@@ -2925,12 +2950,12 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                                   ? 'ກົດເພື່ອເບິ່ງໂປຣໄຟລ໌'
                                                   : 'Click to view profile'
                                               }
-                                              className="font-semibold text-[#111111] hover:text-[#FB5A0A] hover:underline focus-visible:outline-none focus-visible:underline text-left cursor-pointer"
+                                              className="text-sm sm:text-base font-bold text-slate-900 hover:text-[#FB5A0A] hover:underline decoration-[#FB5A0A]/70 underline-offset-2 focus-visible:outline-none focus-visible:text-[#FB5A0A] focus-visible:underline transition-colors text-left cursor-pointer leading-snug"
                                             >
                                               {getDisplayName(p)}
                                             </button>
                                           ) : (
-                                            <span className="font-semibold text-[#111111]">
+                                            <span className="text-sm sm:text-base font-bold text-slate-900 leading-snug">
                                               {getDisplayName(p)}
                                             </span>
                                           )}
@@ -2973,30 +2998,28 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                                             </span>
                                           )}
                                         </div>
-                                        <p className="mt-0.5 text-[11px] text-neutral-600">
-                                          {getRoleLabel(p.role, lang)} ·{' '}
-                                          {modeLabel}
+                                        <p className="mt-0.5 text-xs text-slate-500">
+                                          ({getRoleLabel(p.role, lang)} ·{' '}
+                                          <span
+                                            className={
+                                              mode === 'online'
+                                                ? 'font-medium text-[#FB5A0A]'
+                                                : mode === 'core_team'
+                                                  ? 'font-medium text-slate-700'
+                                                  : ''
+                                            }
+                                          >
+                                            {modeLabel}
+                                          </span>
+                                          )
                                         </p>
+                                        <div className="mt-0.5 font-mono-tabular text-xs text-slate-500 break-all">
+                                          {contact.phone}
+                                          {contact.email
+                                            ? ` · ${contact.email}`
+                                            : ''}
+                                        </div>
                                       </div>
-                                      {(() => {
-                                        const contact =
-                                          getParticipantContactDisplay(
-                                            shift,
-                                            p,
-                                          );
-                                        return (
-                                          <div className="text-right shrink-0 pt-0.5 max-w-[55%]">
-                                            <div className="font-mono-tabular text-[11px] text-neutral-700">
-                                              {contact.phone}
-                                            </div>
-                                            {contact.email && (
-                                              <div className="text-[10px] text-neutral-500 break-all">
-                                                {contact.email}
-                                              </div>
-                                            )}
-                                          </div>
-                                        );
-                                      })()}
                                     </div>
 
                                     {p.cancelRequest?.status ===
