@@ -114,6 +114,140 @@ export function getParticipantApprovalStatus(
   return participant?.approvalStatus || 'approved';
 }
 
+/**
+ * Strict priority order for shift Role & Volunteer Info columns:
+ * 0: Admin / BTG Core Team
+ * 1: Volunteer Lead
+ * 2: Confirmed / active regular Volunteer
+ * 3: Pending Admin Approval (overflow 6th+ volunteer waiting for approval)
+ */
+export function getParticipantSortPriority(
+  participant: Pick<
+    ShiftParticipant,
+    'role' | 'participationMode' | 'approvalStatus'
+  >,
+): number {
+  if (getParticipantApprovalStatus(participant) === 'pending_admin') {
+    return 3;
+  }
+  const normalizedRole = String(participant.role || '')
+    .trim()
+    .toLowerCase();
+  if (
+    participant.role === 'Admin' ||
+    participant.participationMode === 'core_team' ||
+    normalizedRole === 'admin' ||
+    normalizedRole.includes('btg core') ||
+    normalizedRole.includes('core team') ||
+    normalizedRole.includes('btg team')
+  ) {
+    return 0;
+  }
+  if (
+    participant.role === 'Volunteer Lead' ||
+    normalizedRole === 'volunteer lead' ||
+    normalizedRole === 'volunteer leader'
+  ) {
+    return 1;
+  }
+  return 2;
+}
+
+function getParticipantJoinTimeMs(participant: ShiftParticipant): number {
+  if (!participant.joinedAt) return Number.POSITIVE_INFINITY;
+  const parsed = Date.parse(participant.joinedAt);
+  return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+}
+
+export function sortShiftParticipants(
+  participants: ShiftParticipant[],
+): ShiftParticipant[] {
+  if (!Array.isArray(participants) || participants.length <= 1) {
+    return Array.isArray(participants) ? [...participants] : [];
+  }
+  return participants
+    .map((participant, index) => ({ participant, index }))
+    .sort((a, b) => {
+      const priorityDiff =
+        getParticipantSortPriority(a.participant) -
+        getParticipantSortPriority(b.participant);
+      if (priorityDiff !== 0) return priorityDiff;
+
+      // Within Tier 0, put Admin before non-Admin BTG Core Team
+      if (getParticipantSortPriority(a.participant) === 0) {
+        const aIsAdmin = a.participant.role === 'Admin' ? 0 : 1;
+        const bIsAdmin = b.participant.role === 'Admin' ? 0 : 1;
+        if (aIsAdmin !== bIsAdmin) return aIsAdmin - bIsAdmin;
+      }
+
+      // Tie-breaker 1: earliest join timestamp first
+      const timeA = getParticipantJoinTimeMs(a.participant);
+      const timeB = getParticipantJoinTimeMs(b.participant);
+      if (timeA !== timeB) return timeA - timeB;
+
+      // Tie-breaker 2: alphabetical by display name
+      const nameDiff = getDisplayName(a.participant).localeCompare(
+        getDisplayName(b.participant),
+        undefined,
+        { sensitivity: 'base' },
+      );
+      if (nameDiff !== 0) return nameDiff;
+
+      // Tie-breaker 3: original array index for stability
+      return a.index - b.index;
+    })
+    .map((entry) => entry.participant);
+}
+
+export function getSortedDistinctParticipantRoleLabels(
+  participants: ShiftParticipant[],
+  lang: UILanguage,
+): string[] {
+  if (!Array.isArray(participants) || participants.length === 0) return [];
+
+  const entries = new Map<
+    string,
+    { priority: number; subPriority: number; label: string }
+  >();
+
+  for (const p of sortShiftParticipants(participants)) {
+    const priority = getParticipantSortPriority(p);
+    let label: string;
+    let subPriority = 0;
+
+    if (priority === 3) {
+      label =
+        lang === 'lo' ? 'ລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ' : 'Pending Admin Approval';
+    } else if (priority === 0) {
+      if (p.role === 'Admin') {
+        label = getRoleLabel('Admin', lang);
+        subPriority = 0;
+      } else {
+        label = getModeLabel('core_team', lang);
+        subPriority = 1;
+      }
+    } else if (priority === 1) {
+      label = getRoleLabel('Volunteer Lead', lang);
+    } else {
+      label = getRoleLabel(p.role || 'Volunteer', lang);
+      subPriority = p.role === 'Volunteer' ? 0 : 1;
+    }
+
+    const key = `${priority}:${label.toLowerCase()}`;
+    if (!entries.has(key)) {
+      entries.set(key, { priority, subPriority, label });
+    }
+  }
+
+  return Array.from(entries.values())
+    .sort((a, b) => {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      if (a.subPriority !== b.subPriority) return a.subPriority - b.subPriority;
+      return a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
+    })
+    .map((entry) => entry.label);
+}
+
 export function getShiftStartTimestamp(
   shift: Pick<ShiftSlot, 'date' | 'startTime'>,
 ): number {
@@ -2164,7 +2298,8 @@ export function exportVolunteerScheduleCsv(
         notesText,
       ]);
     } else {
-      for (const p of shift.participants) {
+      for (const p of sortShiftParticipants(shift.participants)) {
+        const isPending = getParticipantApprovalStatus(p) === 'pending_admin';
         rows.push([
           formattedDate,
           yr,
@@ -2176,7 +2311,11 @@ export function exportVolunteerScheduleCsv(
           leadersText,
           getDisplayName(p),
           getSpokenLangLabel(p.languages, lang),
-          getRoleLabel(p.role, lang),
+          isPending
+            ? lang === 'lo'
+              ? 'ລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ'
+              : 'Pending Admin Approval'
+            : getRoleLabel(p.role, lang),
           getModeLabel(getParticipantMode(p, shift), lang),
           statusStr,
           capacityStr,

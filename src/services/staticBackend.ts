@@ -4954,6 +4954,7 @@ export const staticBackend = {
     user: VolunteerUser;
     users: VolunteerUser[];
     directory: StaticSupportDirectoryState;
+    shifts: ShiftSlot[];
   } {
     const store = loadStore();
     const admin = requireAdminUser(store, tokenOverride);
@@ -5020,8 +5021,72 @@ export const staticBackend = {
       throw new StaticApiError('The Main Admin account role cannot be modified.');
     }
 
+    const previousRole = existing.preferredRole;
     existing.preferredRole = nextRole;
     upsertUserIntoDirectoryLeaders(store, existing);
+
+    const matchPhoneKey = phoneLookupKey(existing.phone || '');
+    const matchEmailLower = (existing.email || '').trim().toLowerCase();
+    const matchNameLower = existing.fullName.trim().toLowerCase();
+    const matchNickLower = (existing.nickname || '').trim().toLowerCase();
+    const isNowExempt = nextRole === 'Volunteer Lead' || nextRole === 'Admin';
+
+    store.schedule = store.schedule.map((shift) => {
+      let modified = false;
+      let userInShift = false;
+      const nextParticipants = shift.participants.map((p) => {
+        const matches =
+          (p.volunteerId && p.volunteerId === existing.id) ||
+          (matchPhoneKey.length >= 7 &&
+            phoneLookupKey(p.phone || '') === matchPhoneKey) ||
+          (matchEmailLower &&
+            (p.email || '').trim().toLowerCase() === matchEmailLower);
+        if (!matches) return p;
+        userInShift = true;
+        const nextApproval =
+          isNowExempt && p.approvalStatus === 'pending_admin'
+            ? 'approved'
+            : p.approvalStatus;
+        if (p.role !== nextRole || p.approvalStatus !== nextApproval) {
+          modified = true;
+          return { ...p, role: nextRole, approvalStatus: nextApproval };
+        }
+        return p;
+      });
+      let nextLeaders = shift.leaders;
+      if (userInShift && nextRole === 'Volunteer Lead') {
+        const exists = (shift.leaders || []).some((l) => {
+          const lower = l.trim().toLowerCase();
+          return (
+            lower === matchNameLower ||
+            (matchNickLower && lower === matchNickLower)
+          );
+        });
+        if (!exists && existing.fullName.trim()) {
+          nextLeaders = [...(shift.leaders || []), existing.fullName.trim()];
+          modified = true;
+        }
+      } else if (
+        previousRole === 'Volunteer Lead' &&
+        nextRole !== 'Volunteer Lead'
+      ) {
+        const filtered = (shift.leaders || []).filter((l) => {
+          const lower = l.trim().toLowerCase();
+          return (
+            lower !== matchNameLower &&
+            (!matchNickLower || lower !== matchNickLower)
+          );
+        });
+        if (filtered.length !== (shift.leaders || []).length) {
+          nextLeaders = filtered;
+          modified = true;
+        }
+      }
+      return modified
+        ? { ...shift, leaders: nextLeaders, participants: nextParticipants }
+        : shift;
+    });
+
     saveStore(store);
 
     const isGoogleMainAdminSession = Boolean(meta?.isGoogleMainAdminSession);
@@ -5044,14 +5109,17 @@ export const staticBackend = {
           ),
         ),
       directory: store.directory,
+      shifts: store.schedule,
     };
   },
 
-  syncUserRoleInLocalCache(updatedUser: VolunteerUser): void {
+  syncUserRoleInLocalCache(updatedUser: VolunteerUser): ShiftSlot[] | undefined {
     try {
       const store = loadStore();
       const pKey = phoneLookupKey(updatedUser.phone || '');
       const emailLower = (updatedUser.email || '').trim().toLowerCase();
+      const nameLower = (updatedUser.fullName || '').trim().toLowerCase();
+      const nickLower = (updatedUser.nickname || '').trim().toLowerCase();
       const existing =
         store.users.find((u) => u.id === updatedUser.id) ||
         (pKey.length >= 7
@@ -5062,6 +5130,7 @@ export const staticBackend = {
               (u) => (u.email || '').trim().toLowerCase() === emailLower,
             )
           : undefined);
+      const previousRole = existing?.preferredRole;
       if (existing) {
         existing.preferredRole = updatedUser.preferredRole;
         existing.fullName = updatedUser.fullName || existing.fullName;
@@ -5087,9 +5156,67 @@ export const staticBackend = {
         store.users.push(hydrated);
         upsertUserIntoDirectoryLeaders(store, hydrated);
       }
+
+      const nextRole = updatedUser.preferredRole;
+      const isNowExempt = nextRole === 'Volunteer Lead' || nextRole === 'Admin';
+      store.schedule = store.schedule.map((shift) => {
+        let modified = false;
+        let userInShift = false;
+        const nextParticipants = shift.participants.map((p) => {
+          const matches =
+            (p.volunteerId && p.volunteerId === updatedUser.id) ||
+            (pKey.length >= 7 && phoneLookupKey(p.phone || '') === pKey) ||
+            (emailLower &&
+              (p.email || '').trim().toLowerCase() === emailLower);
+          if (!matches) return p;
+          userInShift = true;
+          const nextApproval =
+            isNowExempt && p.approvalStatus === 'pending_admin'
+              ? 'approved'
+              : p.approvalStatus;
+          if (p.role !== nextRole || p.approvalStatus !== nextApproval) {
+            modified = true;
+            return { ...p, role: nextRole, approvalStatus: nextApproval };
+          }
+          return p;
+        });
+        let nextLeaders = shift.leaders;
+        if (userInShift && nextRole === 'Volunteer Lead') {
+          const exists = (shift.leaders || []).some((l) => {
+            const lower = l.trim().toLowerCase();
+            return (
+              lower === nameLower || (nickLower && lower === nickLower)
+            );
+          });
+          if (!exists && updatedUser.fullName.trim()) {
+            nextLeaders = [...(shift.leaders || []), updatedUser.fullName.trim()];
+            modified = true;
+          }
+        } else if (
+          previousRole === 'Volunteer Lead' &&
+          nextRole !== 'Volunteer Lead'
+        ) {
+          const filtered = (shift.leaders || []).filter((l) => {
+            const lower = l.trim().toLowerCase();
+            return (
+              lower !== nameLower && (!nickLower || lower !== nickLower)
+            );
+          });
+          if (filtered.length !== (shift.leaders || []).length) {
+            nextLeaders = filtered;
+            modified = true;
+          }
+        }
+        return modified
+          ? { ...shift, leaders: nextLeaders, participants: nextParticipants }
+          : shift;
+      });
+
       saveStore(store);
+      return store.schedule;
     } catch {
       // Ignore storage errors
+      return undefined;
     }
   },
 

@@ -11,6 +11,10 @@ import {
   MAIN_ADMIN_EMAIL,
 } from '../firebase.ts';
 import { DriveFileItem, ShiftSlot } from '../types/volunteer.ts';
+import {
+  getSortedDistinctParticipantRoleLabels,
+  sortShiftParticipants,
+} from '../utils/shiftHelpers.ts';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
@@ -178,25 +182,38 @@ export async function syncScheduleToGoogleSheet(
     'Capacity',
   ];
 
-  const dataRows = shifts.map((s) => [
-    s.id,
-    s.date,
-    s.timeRange,
-    s.activities.join(', '),
-    Array.from(new Set(s.participants.map((p) => p.languages))).join(' / ') || 'LA',
-    s.leaders.length ? `Leads: ${s.leaders.join(', ')}` : 'Volunteer',
-    s.participants
-      .map((p) => {
-        const modeLabel =
-          p.participationMode === 'online' || s.category === 'online'
-            ? 'Online'
-            : 'On-Site';
-        return `${p.name} (${p.role} · ${modeLabel} · ${p.status}) - ${p.phone}`;
-      })
-      .join(' | '),
-    s.status,
-    `${s.participants.length}/${s.maxVolunteers} (Min ${s.minVolunteers})`,
-  ]);
+  const dataRows = shifts.map((s) => {
+    const sortedParticipants = sortShiftParticipants(s.participants);
+    const sortedRoles = getSortedDistinctParticipantRoleLabels(
+      sortedParticipants,
+      'en',
+    );
+    return [
+      s.id,
+      s.date,
+      s.timeRange,
+      s.activities.join(', '),
+      Array.from(new Set(sortedParticipants.map((p) => p.languages))).join(
+        ' / ',
+      ) || 'LA',
+      sortedRoles.length > 0
+        ? sortedRoles.join(', ')
+        : s.leaders.length
+          ? `Leads: ${s.leaders.join(', ')}`
+          : 'Volunteer',
+      sortedParticipants
+        .map((p) => {
+          const modeLabel =
+            p.participationMode === 'online' || s.category === 'online'
+              ? 'Online'
+              : 'On-Site';
+          return `${p.name} (${p.role} · ${modeLabel} · ${p.status}) - ${p.phone}`;
+        })
+        .join(' | '),
+      s.status,
+      `${s.participants.length}/${s.maxVolunteers} (Min ${s.minVolunteers})`,
+    ];
+  });
 
   const values = [headerRow, ...dataRows];
   const range = `${tabUsed}!A1:I${values.length}`;

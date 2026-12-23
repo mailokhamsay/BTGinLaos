@@ -2778,11 +2778,13 @@ export const apiService = {
     user: VolunteerUser;
     users: VolunteerUser[];
     directory?: SupportDirectoryState;
+    shifts?: ShiftSlot[];
   }> {
     const res = await tryBackendJson<{
       user: VolunteerUser;
       users: VolunteerUser[];
       directory?: SupportDirectoryState;
+      shifts?: ShiftSlot[];
     }>(
       `/api/admin/registered-users/${encodeURIComponent(targetUser.id)}/role`,
       {
@@ -2820,7 +2822,7 @@ export const apiService = {
       preferredRole,
     };
 
-    staticBackend.syncUserRoleInLocalCache(updatedUser);
+    const cachedShifts = staticBackend.syncUserRoleInLocalCache(updatedUser);
 
     if (isFirebaseReady()) {
       await adminUpdateCloudUserRole(updatedUser, preferredRole).catch((err) => {
@@ -2876,11 +2878,13 @@ export const apiService = {
 
     emitLocalRealtimeSync('users');
     emitLocalRealtimeSync('directory');
+    emitLocalRealtimeSync('schedule');
 
     return {
       user: updatedUser,
       users: finalUsers,
       directory: result.directory,
+      shifts: result.shifts || cachedShifts,
     };
   },
 

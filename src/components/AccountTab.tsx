@@ -1891,6 +1891,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       if (res.directory) {
         onDirectoryUpdated?.(res.directory);
       }
+      if (res.shifts) {
+        onRestoreShiftsState?.(res.shifts);
+      }
       const userLabel = getDisplayName(target);
       const roleLabel = getRoleLabel(nextRole, lang);
       const leaderSyncNote =

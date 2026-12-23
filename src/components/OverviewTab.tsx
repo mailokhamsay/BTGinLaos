@@ -46,6 +46,7 @@ import {
   isLeadOrAdminRole,
   isShiftWithin72Hours,
   resolveLeaderDisplayName,
+  sortShiftParticipants,
 } from '../utils/shiftHelpers.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 
@@ -765,7 +766,10 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                           {shift.participants.length > 0 && (
                             <span className="text-neutral-600">
                               {' '}
-                              · {shift.participants.map((p) => getDisplayName(p)).join(', ')}
+                              ·{' '}
+                              {sortShiftParticipants(shift.participants)
+                                .map((p) => getDisplayName(p))
+                                .join(', ')}
                             </span>
                           )}
                         </div>
@@ -1513,7 +1517,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         {lang === 'lo' ? 'ອາສາສະໝັກ: ' : 'Volunteers: '}
                       </span>
                       {shift.participants.length > 0
-                        ? shift.participants.map((p) => getDisplayName(p)).join(', ')
+                        ? sortShiftParticipants(shift.participants)
+                            .map((p) => getDisplayName(p))
+                            .join(', ')
                         : '0'}
                     </span>
                     <div className="flex items-center gap-2 shrink-0">

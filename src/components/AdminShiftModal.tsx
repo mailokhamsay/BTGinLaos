@@ -42,6 +42,7 @@ import {
   normalizeCertificateNameKey,
   normalizePhoneKey,
   screenDuplicateParticipantsClient,
+  sortShiftParticipants,
 } from '../utils/shiftHelpers.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 
@@ -1022,7 +1023,7 @@ export const AdminShiftModal: React.FC<AdminShiftModalProps> = ({
                           : 'No volunteers assigned to this shift yet.'}
                       </p>
                     ) : (
-                      shift.participants.map((p) => {
+                      sortShiftParticipants(shift.participants).map((p) => {
                         const isPending =
                           getParticipantApprovalStatus(p) === 'pending_admin';
                         const resolvedMode: ParticipationMode =

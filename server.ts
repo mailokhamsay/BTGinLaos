@@ -5115,9 +5115,86 @@ async function createServer() {
         return;
       }
 
+      const previousRole = target.preferredRole;
       target.preferredRole = nextRole;
       rebuildDirectoryLeadersFromUsers();
-      saveStoreToDisk('users');
+
+      // Propagate role change to existing shift participants & leaders so Shift Schedule re-sorts live
+      const targetIdVal = target.id;
+      const targetPhoneNormalized = phoneLookupKey(target.phone || '');
+      const targetEmailNormalized = (target.email || '').trim().toLowerCase();
+      const targetNameNormalized = target.fullName.trim().toLowerCase();
+      const targetNickNormalized = (target.nickname || '').trim().toLowerCase();
+      const isNowExempt = nextRole === 'Volunteer Lead' || nextRole === 'Admin';
+      let scheduleChanged = false;
+
+      scheduleStore = scheduleStore.map((shift) => {
+        let shiftModified = false;
+        let userParticipates = false;
+        const nextParticipants = shift.participants.map((p) => {
+          const matchesUser =
+            (p.volunteerId && p.volunteerId === targetIdVal) ||
+            (targetPhoneNormalized.length >= 7 &&
+              phoneLookupKey(p.phone || '') === targetPhoneNormalized) ||
+            (targetEmailNormalized &&
+              (p.email || '').trim().toLowerCase() === targetEmailNormalized);
+          if (!matchesUser) return p;
+          userParticipates = true;
+          const nextApprovalStatus =
+            isNowExempt && p.approvalStatus === 'pending_admin'
+              ? 'approved'
+              : p.approvalStatus;
+          if (p.role !== nextRole || p.approvalStatus !== nextApprovalStatus) {
+            shiftModified = true;
+            return {
+              ...p,
+              role: nextRole,
+              approvalStatus: nextApprovalStatus,
+            };
+          }
+          return p;
+        });
+
+        let nextLeaders = shift.leaders;
+        if (userParticipates && nextRole === 'Volunteer Lead') {
+          const alreadyListed = (shift.leaders || []).some((l) => {
+            const lower = l.trim().toLowerCase();
+            return (
+              lower === targetNameNormalized ||
+              (targetNickNormalized && lower === targetNickNormalized)
+            );
+          });
+          if (!alreadyListed && target.fullName.trim()) {
+            nextLeaders = [...(shift.leaders || []), target.fullName.trim()];
+            shiftModified = true;
+          }
+        } else if (
+          previousRole === 'Volunteer Lead' &&
+          nextRole !== 'Volunteer Lead'
+        ) {
+          const filteredLeaders = (shift.leaders || []).filter((l) => {
+            const lower = l.trim().toLowerCase();
+            return (
+              lower !== targetNameNormalized &&
+              (!targetNickNormalized || lower !== targetNickNormalized)
+            );
+          });
+          if (filteredLeaders.length !== (shift.leaders || []).length) {
+            nextLeaders = filteredLeaders;
+            shiftModified = true;
+          }
+        }
+
+        if (!shiftModified) return shift;
+        scheduleChanged = true;
+        return {
+          ...shift,
+          leaders: nextLeaders,
+          participants: nextParticipants,
+        };
+      });
+
+      saveStoreToDisk(scheduleChanged ? undefined : 'users');
 
       const allUsers = Array.from(usersById.values())
         .map((u) => sanitizeUser(u, req.authSession))
@@ -5131,6 +5208,7 @@ async function createServer() {
         user: sanitizeUser(target, req.authSession),
         users: allUsers,
         directory: directoryStore,
+        shifts: sanitizeScheduleForViewer(scheduleStore, req.authUser),
       });
     },
   );

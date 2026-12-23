@@ -2412,6 +2412,80 @@ export async function adminUpdateCloudUserRole(
       cachedCloudDirectory = updatedDir;
     }
 
+    // Keep Firestore /shifts participants & leaders aligned so Role & Volunteer Info re-sort live across devices
+    try {
+      const shiftsSnap = await getDocs(buildPublicShiftsQuery());
+      const emailLower = (updatedUser.email || '').trim().toLowerCase();
+      const nameLower = updatedUser.fullName.trim().toLowerCase();
+      const nickLower = (updatedUser.nickname || '').trim().toLowerCase();
+      const isNowExempt = nextRole === 'Volunteer Lead' || nextRole === 'Admin';
+      const wasLead = user.preferredRole === 'Volunteer Lead';
+
+      for (const docSnap of shiftsSnap.docs) {
+        const data = docSnap.data() as Record<string, unknown>;
+        const shift = docToShiftSlot(data, docSnap.id);
+
+        let modified = false;
+        let userInShift = false;
+        const nextParticipants = shift.participants.map((p) => {
+          const matches =
+            (p.volunteerId && p.volunteerId === updatedUser.id) ||
+            (phoneNormalized.length >= 7 &&
+              normalizePhoneKey(p.phone || '') === phoneNormalized) ||
+            (emailLower &&
+              (p.email || '').trim().toLowerCase() === emailLower);
+          if (!matches) return p;
+          userInShift = true;
+          const nextApproval =
+            isNowExempt && p.approvalStatus === 'pending_admin'
+              ? 'approved'
+              : p.approvalStatus;
+          if (p.role !== nextRole || p.approvalStatus !== nextApproval) {
+            modified = true;
+            return { ...p, role: nextRole, approvalStatus: nextApproval };
+          }
+          return p;
+        });
+
+        let nextLeaders = shift.leaders || [];
+        if (userInShift && nextRole === 'Volunteer Lead') {
+          const exists = nextLeaders.some((l) => {
+            const lower = l.trim().toLowerCase();
+            return lower === nameLower || (nickLower && lower === nickLower);
+          });
+          if (!exists && updatedUser.fullName.trim()) {
+            nextLeaders = [...nextLeaders, updatedUser.fullName.trim()];
+            modified = true;
+          }
+        } else if (wasLead && nextRole !== 'Volunteer Lead') {
+          const filteredLeaders = nextLeaders.filter((l) => {
+            const lower = l.trim().toLowerCase();
+            return lower !== nameLower && (!nickLower || lower !== nickLower);
+          });
+          if (filteredLeaders.length !== nextLeaders.length) {
+            nextLeaders = filteredLeaders;
+            modified = true;
+          }
+        }
+
+        if (modified) {
+          const updatedShift: ShiftSlot = {
+            ...shift,
+            leaders: nextLeaders,
+            participants: nextParticipants,
+          };
+          const { payload } = buildShiftDocPayload(
+            updatedShift,
+            (data.createdAt as Timestamp | undefined) ?? null,
+          );
+          await setDoc(doc(db, 'shifts', docSnap.id), payload);
+          updateCachedCloudShift(updatedShift);
+        }
+      }
+    } catch (shiftErr) {
+      console.warn('[CloudAuth] Non-fatal shift role propagation warning:', shiftErr);
+    }
+
     return true;
   } catch (error) {
     console.warn('[CloudAuth] Non-fatal admin role update error:', error);

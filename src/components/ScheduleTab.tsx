@@ -54,6 +54,7 @@ import {
   getShiftPlanTimingMeta,
   getShiftRoleLabelText,
   getShiftYear,
+  getSortedDistinctParticipantRoleLabels,
   getSpokenLangLabel,
   getStatusLabel,
   isExemptFromShiftLimit,
@@ -64,6 +65,7 @@ import {
   isViewerInSameShift,
   maskPhoneNumber,
   resolveLeaderDisplayName,
+  sortShiftParticipants,
 } from '../utils/shiftHelpers.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { CancelShiftRequestModal } from './CancelShiftRequestModal.tsx';
@@ -2100,12 +2102,17 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
               <tbody className="divide-y divide-neutral-100">
                 {filteredShifts.map((shift) => {
                   const cap = getShiftCapacityState(shift);
+                  const sortedParticipants = sortShiftParticipants(
+                    shift.participants,
+                  );
                   const distinctLangs = Array.from(
-                    new Set(shift.participants.map((p) => p.languages)),
+                    new Set(sortedParticipants.map((p) => p.languages)),
                   );
-                  const distinctRoles = Array.from(
-                    new Set(shift.participants.map((p) => p.role)),
-                  );
+                  const sortedRoleLabels =
+                    getSortedDistinctParticipantRoleLabels(
+                      sortedParticipants,
+                      lang,
+                    );
                   const localizedRoleLabel = getShiftRoleLabelText(shift, lang);
                   const localizedNotes = getShiftNotesText(shift, lang);
                   const timing = getShiftPlanTimingMeta(shift, lang, nowMs);
@@ -2216,21 +2223,19 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                       <td className="px-3 py-3 text-xs text-neutral-700 max-w-[140px]">
                         <div className="font-semibold text-[#111111] break-words">
                           {localizedRoleLabel ||
-                            (distinctRoles.length > 0
-                              ? distinctRoles
-                                  .map((r) => getRoleLabel(r, lang))
-                                  .join(', ')
+                            (sortedRoleLabels.length > 0
+                              ? sortedRoleLabels.join(', ')
                               : getRoleLabel('Volunteer', lang))}
                         </div>
-                        {localizedRoleLabel && distinctRoles.length > 0 && (
+                        {localizedRoleLabel && sortedRoleLabels.length > 0 && (
                           <div className="mt-0.5 text-[11px] text-neutral-600 break-words">
-                            {distinctRoles.map((r) => getRoleLabel(r, lang)).join(', ')}
+                            {sortedRoleLabels.join(', ')}
                           </div>
                         )}
                       </td>
                       <td className="px-3 py-3 min-w-[195px]">
                         <div className="space-y-1.5">
-                          {shift.participants.map((p) => {
+                          {sortedParticipants.map((p) => {
                             const mode = getParticipantMode(p, shift);
                             const isPending =
                               getParticipantApprovalStatus(p) === 'pending_admin';
@@ -2525,6 +2530,13 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
           <div className="grid gap-4 xl:hidden">
             {filteredShifts.map((shift) => {
               const cap = getShiftCapacityState(shift);
+              const sortedParticipants = sortShiftParticipants(
+                shift.participants,
+              );
+              const sortedRoleLabels = getSortedDistinctParticipantRoleLabels(
+                sortedParticipants,
+                lang,
+              );
               const localizedRoleLabel = getShiftRoleLabelText(shift, lang);
               const localizedNotes = getShiftNotesText(shift, lang);
               const timing = getShiftPlanTimingMeta(shift, lang, nowMs);
@@ -2658,10 +2670,16 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                             )}
                           </span>
                         </span>
-                        {localizedRoleLabel && (
+                        {(localizedRoleLabel || sortedRoleLabels.length > 0) && (
                           <span className="font-semibold text-[#FB5A0A]">
                             {lang === 'lo' ? 'ໜ້າທີ່:' : 'Role:'}{' '}
-                            {localizedRoleLabel}
+                            {localizedRoleLabel || sortedRoleLabels.join(', ')}
+                            {localizedRoleLabel && sortedRoleLabels.length > 0 && (
+                              <span className="font-normal text-neutral-600">
+                                {' '}
+                                ({sortedRoleLabels.join(', ')})
+                              </span>
+                            )}
                           </span>
                         )}
                       </div>
@@ -2719,7 +2737,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                       </p>
                     ) : (
                       <div className="divide-y divide-neutral-200/70">
-                        {shift.participants.map((p) => {
+                        {sortedParticipants.map((p) => {
                           const mode = getParticipantMode(p, shift);
                           const isPending =
                             getParticipantApprovalStatus(p) === 'pending_admin';
@@ -3081,11 +3099,16 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 </td>
                 <td className="py-2 px-2">
                   {shift.participants.length > 0
-                    ? shift.participants
-                        .map(
-                          (p) =>
-                            `${getDisplayName(p)} (${getRoleLabel(p.role, lang)}, ${getSpokenLangLabel(p.languages, lang)})`,
-                        )
+                    ? sortShiftParticipants(shift.participants)
+                        .map((p) => {
+                          const roleText =
+                            getParticipantApprovalStatus(p) === 'pending_admin'
+                              ? lang === 'lo'
+                                ? 'ລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ'
+                                : 'Pending Admin Approval'
+                              : getRoleLabel(p.role, lang);
+                          return `${getDisplayName(p)} (${roleText}, ${getSpokenLangLabel(p.languages, lang)})`;
+                        })
                         .join('; ')
                     : '—'}
                 </td>
