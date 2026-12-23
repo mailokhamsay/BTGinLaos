@@ -43,8 +43,12 @@ function ensureInitialized(): void {
       }
     });
 
-    window.addEventListener(OVERFLOW_QUEUE_COLLAPSED_EVENT, () => {
-      const next = readOverflowQueueCollapsed();
+    window.addEventListener(OVERFLOW_QUEUE_COLLAPSED_EVENT, (event: Event) => {
+      const detail = (event as CustomEvent<{ collapsed?: boolean }>).detail;
+      const next =
+        typeof detail?.collapsed === 'boolean'
+          ? detail.collapsed
+          : readOverflowQueueCollapsed();
       if (next !== cachedCollapsed) {
         cachedCollapsed = next;
         listeners.forEach((fn) => fn());

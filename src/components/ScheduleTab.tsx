@@ -2144,22 +2144,22 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
             onClick={toggleOverflowQueue}
             className="w-full flex flex-wrap items-center justify-between gap-3 text-left cursor-pointer group rounded-xl -m-1.5 p-1.5 transition-colors hover:bg-[#FB5A0A]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FB5A0A]/50"
           >
-            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <span className="flex items-start gap-2.5 min-w-0 flex-1">
               <ShieldCheck className="h-5 w-5 text-[#FB5A0A] shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <h2 className="text-sm font-bold text-[#111111]">
+              <span className="block min-w-0">
+                <span className="block text-sm font-bold text-[#111111]">
                   {lang === 'lo'
                     ? 'ລາຍການລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ: ອາສາເກີນຈຳນວນ'
                     : 'Admin Approval Queue: Overflow Volunteers'}
-                </h2>
-                <p className="mt-0.5 text-xs text-neutral-700">
+                </span>
+                <span className="block mt-0.5 text-xs text-neutral-700 font-normal">
                   {lang === 'lo'
                     ? 'ອາສາສະໝັກເຫຼົ່ານີ້ໄດ້ຂໍເຂົ້າຮ່ວມຮອບ ຫຼື ໜ້າວຽກທີ່ມີອາສາທົ່ວໄປຄົບຈຳນວນແລ້ວ.'
                     : 'These volunteers requested a spot on a shift or task that has already reached its regular volunteer cap.'}
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                </span>
+              </span>
+            </span>
+            <span className="flex flex-wrap items-center gap-2 shrink-0">
               <span className="inline-flex items-center gap-1 rounded-full border border-[#FB5A0A]/40 bg-white px-3 py-1 text-xs font-bold text-[#FB5A0A] font-mono-tabular">
                 {pendingApprovals.length}{' '}
                 {lang === 'lo' ? 'ລໍຖ້າ' : 'Pending'}
@@ -2180,7 +2180,7 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                   }`}
                 />
               </span>
-            </div>
+            </span>
           </button>
           <div
             aria-hidden={!showOverflowQueue}
