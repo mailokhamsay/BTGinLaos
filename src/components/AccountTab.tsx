@@ -88,20 +88,19 @@ import {
   type CertificateWhatsAppTarget,
 } from './CertificateWhatsAppPromptModal.tsx';
 import { ProfileAvatar } from './ProfileAvatar.tsx';
+import { useOverflowQueueCollapse } from '../hooks/useOverflowQueueCollapse.ts';
 
 const ADMIN_SECTIONS_STORAGE_KEY = 'btg_admin_collapsible_sections_v1';
 
 interface AdminSectionVisibility {
   authorizedLeaders: boolean;
   dailyConfirmationQueue: boolean;
-  pendingApprovalsQueue: boolean;
   customCertificateForm: boolean;
 }
 
 const DEFAULT_ADMIN_SECTION_VISIBILITY: AdminSectionVisibility = {
   authorizedLeaders: false,
   dailyConfirmationQueue: false,
-  pendingApprovalsQueue: false,
   customCertificateForm: false,
 };
 
@@ -113,7 +112,6 @@ function readAdminSectionVisibility(): AdminSectionVisibility {
     return {
       authorizedLeaders: Boolean(parsed.authorizedLeaders),
       dailyConfirmationQueue: Boolean(parsed.dailyConfirmationQueue),
-      pendingApprovalsQueue: Boolean(parsed.pendingApprovalsQueue),
       customCertificateForm: Boolean(parsed.customCertificateForm),
     };
   } catch {
@@ -314,9 +312,13 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       return next;
     });
   };
+  const {
+    isExpanded: showPendingApprovalsQueue,
+    setExpanded: setPendingApprovalsQueueExpanded,
+    toggle: togglePendingApprovalsQueue,
+  } = useOverflowQueueCollapse();
   const showAuthorizedLeaders = adminSectionsOpen.authorizedLeaders;
   const showDailyConfirmationQueue = adminSectionsOpen.dailyConfirmationQueue;
-  const showPendingApprovalsQueue = adminSectionsOpen.pendingApprovalsQueue;
   const showCustomCertificateForm = adminSectionsOpen.customCertificateForm;
   const [editingGrantId, setEditingGrantId] = useState<string | null>(null);
   const [leadGrantName, setLeadGrantName] = useState('');
@@ -519,7 +521,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     } else if (focusTarget.section === 'completion-verify') {
       setAdminSectionOpen('dailyConfirmationQueue', true);
     } else if (focusTarget.section === 'pending-approvals') {
-      setAdminSectionOpen('pendingApprovalsQueue', true);
+      setPendingApprovalsQueueExpanded(true);
     }
 
     const sectionIdMap: Record<AccountFocusSection, string> = {
@@ -4051,7 +4053,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             <button
               type="button"
               aria-expanded={showPendingApprovalsQueue}
-              onClick={() => toggleAdminSection('pendingApprovalsQueue')}
+              onClick={togglePendingApprovalsQueue}
               className="w-full flex flex-wrap items-center justify-between gap-3 text-left cursor-pointer group rounded-xl -m-1.5 p-1.5 transition-colors hover:bg-amber-100/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FB5A0A]/50"
             >
               <div className="min-w-0 flex-1">
@@ -4063,6 +4065,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       : 'Admin Approval Queue: 6th+ Volunteers'}
                   </span>
                 </h2>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  {isLo
+                    ? 'ອະນຸມັດ ຫຼື ປະຕິເສດຄຳຂໍເພີ່ມອາສາເກີນຈຳນວນຕໍ່ຮອບ. ຜູ້ນຳອາສາ ແລະ ທີມຫຼັກ BtG ບໍ່ຈຳກັດ.'
+                    : 'These volunteers requested a spot on a shift or task that has already reached its regular volunteer cap.'}
+                </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-white px-3 py-1 text-xs font-bold text-amber-900 font-mono-tabular">
@@ -4096,12 +4103,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               }`}
             >
               <div className="overflow-hidden">
-                <div className="pt-3 space-y-3">
-                  <p className="text-xs text-slate-600">
-                    {isLo
-                      ? 'ອະນຸມັດ ຫຼື ປະຕິເສດຄຳຂໍເພີ່ມອາສາເກີນ 5 ຄົນຕໍ່ຮອບ. ຜູ້ນຳອາສາ ແລະ ທີມຫຼັກ BtG ບໍ່ຈຳກັດ.'
-                      : 'Approve or decline extra volunteer requests beyond 5 regular volunteers per shift. Volunteer Leaders & BTG Core Team are unlimited.'}
-                  </p>
+                <div className="pt-3">
                   <div className="divide-y divide-amber-200/70 rounded-xl border border-amber-200 bg-white">
               {pendingShiftApprovals.map(({ shift, participant }) => {
                 const participantKey = normalizeCertificateNameKey(

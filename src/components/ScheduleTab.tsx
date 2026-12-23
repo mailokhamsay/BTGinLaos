@@ -6,6 +6,7 @@ import {
   Building2,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Download,
   Edit3,
@@ -36,6 +37,7 @@ import {
   VolunteerUser,
 } from '../types/volunteer.ts';
 import { UI_COPY } from '../data/translations.ts';
+import { useOverflowQueueCollapse } from '../hooks/useOverflowQueueCollapse.ts';
 import {
   buildEmergencyLeadWhatsAppLink,
   buildShiftLeadAndAdminWhatsAppLinks,
@@ -350,6 +352,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
     }
     return items;
   }, [shifts]);
+
+  const { isExpanded: showOverflowQueue, toggle: toggleOverflowQueue } =
+    useOverflowQueueCollapse();
 
   const pendingCancelRequests = useMemo(() => {
     const items: Array<{ shift: ShiftSlot; participant: ShiftParticipant }> = [];
@@ -2132,25 +2137,62 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
 
       {/* Admin 6th+ Approval Queue */}
       {isAdmin && pendingApprovals.length > 0 && (
-        <div className="rounded-2xl border-2 border-[#FB5A0A]/50 bg-[#FB5A0A]/5 p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-[#FB5A0A]" />
-              <div>
+        <div className="rounded-2xl border-2 border-[#FB5A0A]/50 bg-[#FB5A0A]/5 p-5">
+          <button
+            type="button"
+            aria-expanded={showOverflowQueue}
+            onClick={toggleOverflowQueue}
+            className="w-full flex flex-wrap items-center justify-between gap-3 text-left cursor-pointer group rounded-xl -m-1.5 p-1.5 transition-colors hover:bg-[#FB5A0A]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FB5A0A]/50"
+          >
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <ShieldCheck className="h-5 w-5 text-[#FB5A0A] shrink-0 mt-0.5" />
+              <div className="min-w-0">
                 <h2 className="text-sm font-bold text-[#111111]">
                   {lang === 'lo'
-                    ? `ລາຍການລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ: ອາສາເກີນຈຳນວນ (${pendingApprovals.length})`
-                    : `Admin Approval Queue: Overflow Volunteers (${pendingApprovals.length})`}
+                    ? 'ລາຍການລໍຖ້າຜູ້ດູແລລະບົບອະນຸມັດ: ອາສາເກີນຈຳນວນ'
+                    : 'Admin Approval Queue: Overflow Volunteers'}
                 </h2>
-                <p className="text-xs text-neutral-700">
+                <p className="mt-0.5 text-xs text-neutral-700">
                   {lang === 'lo'
                     ? 'ອາສາສະໝັກເຫຼົ່ານີ້ໄດ້ຂໍເຂົ້າຮ່ວມຮອບ ຫຼື ໜ້າວຽກທີ່ມີອາສາທົ່ວໄປຄົບຈຳນວນແລ້ວ.'
                     : 'These volunteers requested a spot on a shift or task that has already reached its regular volunteer cap.'}
                 </p>
               </div>
             </div>
-          </div>
-          <div className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#FB5A0A]/40 bg-white px-3 py-1 text-xs font-bold text-[#FB5A0A] font-mono-tabular">
+                {pendingApprovals.length}{' '}
+                {lang === 'lo' ? 'ລໍຖ້າ' : 'Pending'}
+              </span>
+              <span className="min-h-[32px] inline-flex items-center gap-1.5 rounded-lg border border-[#FB5A0A]/40 bg-white px-3 py-1 text-[11px] font-semibold text-[#111111] transition-colors group-hover:bg-orange-50">
+                <span>
+                  {showOverflowQueue
+                    ? lang === 'lo'
+                      ? 'ເຊື່ອງ'
+                      : 'Hide'
+                    : lang === 'lo'
+                      ? 'ເບິ່ງ'
+                      : 'See'}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-slate-600 transition-transform duration-200 ${
+                    showOverflowQueue ? 'rotate-180' : ''
+                  }`}
+                />
+              </span>
+            </div>
+          </button>
+          <div
+            aria-hidden={!showOverflowQueue}
+            className={`grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out ${
+              showOverflowQueue
+                ? 'grid-rows-[1fr] opacity-100 visible'
+                : 'grid-rows-[0fr] opacity-0 invisible pointer-events-none'
+            }`}
+          >
+            <div className="overflow-hidden">
+              <div className="pt-3">
+                <div className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 bg-white">
             {pendingApprovals.map(({ shift, participant }) => (
               <div
                 key={`${shift.id}-${participant.id}`}
@@ -2219,6 +2261,9 @@ export const ScheduleTab: React.FC<ScheduleTabProps> = ({
                 </div>
               </div>
             ))}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}
