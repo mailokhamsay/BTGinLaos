@@ -507,6 +507,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
     if (focusTarget.section === 'certificates') {
       setCertYearFilter('all');
+      setAdminSectionOpen('customCertificateForm', true);
       if (isSpecificVolunteerName) {
         setCertSearch(cleanName);
       } else {
@@ -594,6 +595,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         );
         if (certFallback) {
           resolvedSection = 'certificates';
+          setAdminSectionOpen('customCertificateForm', true);
           if (isSpecificVolunteerName) {
             setCertYearFilter('all');
             setCertSearch(cleanName);
@@ -908,11 +910,6 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     [shifts, certificateRecords, certYearFilter, notifications],
   );
 
-  const customCertificateCount = useMemo(
-    () => allCertificates.filter((c) => c.source === 'manual').length,
-    [allCertificates],
-  );
-
   const certSummaryByNameKey = useMemo(() => {
     const map = new Map<string, VolunteerCertificateSummary>();
     for (const c of allCertificates) {
@@ -1030,6 +1027,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       c.fullName.toLowerCase().includes(q),
     );
   }, [roleScopedCertificates, certSearch]);
+
+  const pendingCertificateCount = useMemo(
+    () => roleScopedCertificates.filter((c) => !c.verified).length,
+    [roleScopedCertificates],
+  );
 
   const myCertificateSummary = useMemo<VolunteerCertificateSummary | null>(() => {
     if (!currentUser) return null;
@@ -4256,7 +4258,13 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               <input
                 type="text"
                 value={certSearch}
-                onChange={(e) => setCertSearch(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCertSearch(val);
+                  if (isAdmin && val.trim()) {
+                    setAdminSectionOpen('customCertificateForm', true);
+                  }
+                }}
                 placeholder={copy.certificates.lookupPlaceholder}
                 className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-1.5 text-xs text-[#111111]"
               />
@@ -4397,59 +4405,77 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           </form>
         )}
 
-        {isAdmin && (
-          <div className="rounded-xl border border-slate-200 bg-[#FCFCFA] p-4">
+        <div
+          className={
+            isAdmin
+              ? 'rounded-xl border border-slate-200 bg-[#FCFCFA] p-4'
+              : undefined
+          }
+        >
+          {isAdmin && (
             <button
               type="button"
               aria-expanded={showCustomCertificateForm}
               onClick={() => toggleAdminSection('customCertificateForm')}
               className="w-full flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer group rounded-lg -m-1 p-1 transition-colors hover:bg-slate-100/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FB5A0A]/50"
             >
-              <div className="flex items-center gap-2 text-xs font-bold text-[#111111] min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[#111111] min-w-0">
                 <ShieldCheck className="h-4 w-4 text-emerald-700 shrink-0" />
                 <span>{copy.certificates.addCustomCertTitle}</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 font-mono-tabular">
-                  {customCertificateCount} {isLo ? 'ໃບ' : 'Custom'}
-                </span>
-                <span className="min-h-[30px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111111] transition-colors group-hover:bg-slate-50">
-                  <span>
-                    {showCustomCertificateForm
-                      ? isLo
-                        ? 'ເຊື່ອງ'
-                        : 'Hide'
-                      : isLo
-                        ? 'ເບິ່ງ'
-                        : 'See'}
+                {pendingCertificateCount > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 font-mono-tabular">
+                    {pendingCertificateCount}{' '}
+                    {isLo ? 'ລໍຖ້າຢືນຢັນ' : 'Pending'}
                   </span>
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 text-slate-600 transition-transform duration-200 ${
-                      showCustomCertificateForm ? 'rotate-180' : ''
-                    }`}
-                  />
+                )}
+                <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 font-mono-tabular">
+                  {filteredCertificates.length}{' '}
+                  {isLo ? 'ລາຍການ' : 'Records'}
                 </span>
               </div>
+              <span className="min-h-[30px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111111] transition-colors group-hover:bg-slate-50 shrink-0">
+                <span>
+                  {showCustomCertificateForm
+                    ? isLo
+                      ? 'ເຊື່ອງ'
+                      : 'Hide'
+                    : isLo
+                      ? 'ເບິ່ງ'
+                      : 'See'}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-slate-600 transition-transform duration-200 ${
+                    showCustomCertificateForm ? 'rotate-180' : ''
+                  }`}
+                />
+              </span>
             </button>
-            <div
-              aria-hidden={!showCustomCertificateForm}
-              className={`grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out ${
-                showCustomCertificateForm
-                  ? 'grid-rows-[1fr] opacity-100 visible'
-                  : 'grid-rows-[0fr] opacity-0 invisible pointer-events-none'
-              }`}
-            >
-              <div className="overflow-hidden">
-                <form
-                  onSubmit={handleAddAndVerifyCustomCertificate}
-                  className="pt-3 space-y-3"
-                >
-                  <p className="text-[11px] font-medium text-slate-500">
-                    {isLo
-                      ? '1 ຄົນຕໍ່ 1 ໃບ · ພ້ອມບັນທຶກ PDF ແລະ ພິມຫຼັງອະນຸມັດ'
-                      : '1 certificate per person · Unlocks PDF & Print immediately'}
-                  </p>
-                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
+          )}
+          <div
+            aria-hidden={isAdmin ? !showCustomCertificateForm : undefined}
+            className={
+              isAdmin
+                ? `grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out ${
+                    showCustomCertificateForm
+                      ? 'grid-rows-[1fr] opacity-100 visible'
+                      : 'grid-rows-[0fr] opacity-0 invisible pointer-events-none'
+                  }`
+                : undefined
+            }
+          >
+            <div className={isAdmin ? 'overflow-hidden' : undefined}>
+              <div className={isAdmin ? 'pt-3 space-y-4' : undefined}>
+                {isAdmin && (
+                  <form
+                    onSubmit={handleAddAndVerifyCustomCertificate}
+                    className="space-y-3"
+                  >
+                    <p className="text-[11px] font-medium text-slate-500">
+                      {isLo
+                        ? '1 ຄົນຕໍ່ 1 ໃບ · ພ້ອມບັນທຶກ PDF ແລະ ພິມຫຼັງອະນຸມັດ'
+                        : '1 certificate per person · Unlocks PDF & Print immediately'}
+                    </p>
+                    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
               <input
                 type="text"
                 required
@@ -4567,13 +4593,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 </button>
               </div>
             )}
-                </form>
-              </div>
-            </div>
-          </div>
-        )}
+                  </form>
+                )}
 
-        <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-[#FCFCFA] font-semibold text-slate-600">
@@ -4978,6 +5001,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               )}
             </tbody>
           </table>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
       )}
