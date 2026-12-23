@@ -4,10 +4,9 @@ import {
   Award,
   Calendar,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Edit3,
-  Eye,
-  EyeOff,
   Globe,
   History,
   KeyRound,
@@ -89,6 +88,38 @@ import {
   type CertificateWhatsAppTarget,
 } from './CertificateWhatsAppPromptModal.tsx';
 import { ProfileAvatar } from './ProfileAvatar.tsx';
+
+const ADMIN_SECTIONS_STORAGE_KEY = 'btg_admin_collapsible_sections_v1';
+
+interface AdminSectionVisibility {
+  authorizedLeaders: boolean;
+  dailyConfirmationQueue: boolean;
+  pendingApprovalsQueue: boolean;
+  customCertificateForm: boolean;
+}
+
+const DEFAULT_ADMIN_SECTION_VISIBILITY: AdminSectionVisibility = {
+  authorizedLeaders: false,
+  dailyConfirmationQueue: false,
+  pendingApprovalsQueue: false,
+  customCertificateForm: false,
+};
+
+function readAdminSectionVisibility(): AdminSectionVisibility {
+  try {
+    const raw = window.localStorage.getItem(ADMIN_SECTIONS_STORAGE_KEY);
+    if (!raw) return DEFAULT_ADMIN_SECTION_VISIBILITY;
+    const parsed = JSON.parse(raw) as Partial<AdminSectionVisibility>;
+    return {
+      authorizedLeaders: Boolean(parsed.authorizedLeaders),
+      dailyConfirmationQueue: Boolean(parsed.dailyConfirmationQueue),
+      pendingApprovalsQueue: Boolean(parsed.pendingApprovalsQueue),
+      customCertificateForm: Boolean(parsed.customCertificateForm),
+    };
+  } catch {
+    return DEFAULT_ADMIN_SECTION_VISIBILITY;
+  }
+}
 
 interface AccountTabProps {
   lang: UILanguage;
@@ -249,8 +280,44 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     null,
   );
   const [leadGrants, setLeadGrants] = useState<VolunteerLeadGrant[]>([]);
-  const [showAuthorizedLeaders, setShowAuthorizedLeaders] =
-    useState<boolean>(true);
+  const [adminSectionsOpen, setAdminSectionsOpen] =
+    useState<AdminSectionVisibility>(() => readAdminSectionVisibility());
+  const toggleAdminSection = (key: keyof AdminSectionVisibility) => {
+    setAdminSectionsOpen((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem(
+          ADMIN_SECTIONS_STORAGE_KEY,
+          JSON.stringify(next),
+        );
+      } catch {
+        // Ignore storage errors in restricted browsing modes
+      }
+      return next;
+    });
+  };
+  const setAdminSectionOpen = (
+    key: keyof AdminSectionVisibility,
+    open: boolean,
+  ) => {
+    setAdminSectionsOpen((prev) => {
+      if (prev[key] === open) return prev;
+      const next = { ...prev, [key]: open };
+      try {
+        window.localStorage.setItem(
+          ADMIN_SECTIONS_STORAGE_KEY,
+          JSON.stringify(next),
+        );
+      } catch {
+        // Ignore storage errors in restricted browsing modes
+      }
+      return next;
+    });
+  };
+  const showAuthorizedLeaders = adminSectionsOpen.authorizedLeaders;
+  const showDailyConfirmationQueue = adminSectionsOpen.dailyConfirmationQueue;
+  const showPendingApprovalsQueue = adminSectionsOpen.pendingApprovalsQueue;
+  const showCustomCertificateForm = adminSectionsOpen.customCertificateForm;
   const [editingGrantId, setEditingGrantId] = useState<string | null>(null);
   const [leadGrantName, setLeadGrantName] = useState('');
   const [leadGrantPhone, setLeadGrantPhone] = useState('');
@@ -448,6 +515,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     } else if (focusTarget.section === 'my-shifts') {
       setMyYearFilter('all');
       setMyCycleFilter('all');
+    } else if (focusTarget.section === 'completion-verify') {
+      setAdminSectionOpen('dailyConfirmationQueue', true);
+    } else if (focusTarget.section === 'pending-approvals') {
+      setAdminSectionOpen('pendingApprovalsQueue', true);
     }
 
     const sectionIdMap: Record<AccountFocusSection, string> = {
@@ -835,6 +906,11 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         notifications,
       ),
     [shifts, certificateRecords, certYearFilter, notifications],
+  );
+
+  const customCertificateCount = useMemo(
+    () => allCertificates.filter((c) => c.source === 'manual').length,
+    [allCertificates],
   );
 
   const certSummaryByNameKey = useMemo(() => {
@@ -3202,51 +3278,62 @@ export const AccountTab: React.FC<AccountTabProps> = ({
 
       {/* Admin Only: Authorized Volunteer Leaders & Individual Access Codes */}
       {currentUser.preferredRole === 'Admin' && (
-        <section className="rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
+        <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6">
+          <button
+            type="button"
+            aria-expanded={showAuthorizedLeaders}
+            onClick={() => toggleAdminSection('authorizedLeaders')}
+            className="w-full flex flex-wrap items-center justify-between gap-3 text-left cursor-pointer group rounded-xl -m-1.5 p-1.5 transition-colors hover:bg-slate-50/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FB5A0A]/50"
+          >
+            <div className="min-w-0 flex-1">
               <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-[#FB5A0A]" />
-                {isLo
-                  ? 'ອະນຸມັດຜູ້ນຳອາສາ ແລະ ລະຫັດສ່ວນບຸກຄົນ (ສະເພາະຜູ້ດູແລລະບົບ)'
-                  : 'Authorized Volunteer Leaders & Individual Access Codes (Admin Only)'}
+                <ShieldCheck className="h-4 w-4 text-[#FB5A0A] shrink-0" />
+                <span>
+                  {isLo
+                    ? 'ອະນຸມັດຜູ້ນຳອາສາ ແລະ ລະຫັດສ່ວນບຸກຄົນ (ສະເພາະຜູ້ດູແລລະບົບ)'
+                    : 'Authorized Volunteer Leaders & Individual Access Codes (Admin Only)'}
+                </span>
               </h2>
-              {showAuthorizedLeaders && (
-                <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-[#FCFCFA] px-3 py-1 text-xs font-semibold text-[#111111] font-mono-tabular">
+                {leadGrants.length} {isLo ? 'ຄົນທີ່ອະນຸມັດແລ້ວ' : 'Authorized'}
+              </span>
+              <span className="min-h-[32px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-[#111111] transition-colors group-hover:bg-slate-50">
+                <span>
+                  {showAuthorizedLeaders
+                    ? isLo
+                      ? 'ເຊື່ອງ'
+                      : 'Hide'
+                    : isLo
+                      ? 'ເບິ່ງ'
+                      : 'See'}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-slate-600 transition-transform duration-200 ${
+                    showAuthorizedLeaders ? 'rotate-180' : ''
+                  }`}
+                />
+              </span>
+            </div>
+          </button>
+
+          <div
+            aria-hidden={!showAuthorizedLeaders}
+            className={`grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out ${
+              showAuthorizedLeaders
+                ? 'grid-rows-[1fr] opacity-100 visible'
+                : 'grid-rows-[0fr] opacity-0 invisible pointer-events-none'
+            }`}
+          >
+            <div className="overflow-hidden">
+              <div className="pt-4 space-y-4">
+                <p className="text-xs text-slate-600 leading-relaxed">
                   {isLo
                     ? 'ຜູ້ດູແລລະບົບຕ້ອງສ້າງຊື່ ແລະ ນາມສະກຸນ, ເບີໂທ ແລະ ລະຫັດສ່ວນບຸກຄົນໃຫ້ຜູ້ນຳອາສາແຕ່ລະຄົນທີ່ນີ້ກ່ອນ. ຂໍ້ມູນທັງ 4 ຢ່າງຕ້ອງກົງກັນເວລາລົງທະບຽນ ຫຼື ຕັ້ງລະຫັດຜ່ານໃໝ່.'
                     : 'Create each new Volunteer Leader’s Full Name, Phone Number, and individual Coordinator / Admin Access Code here first. All 4 (Full Name, Phone Number, Volunteer Lead role, and individual code) must match when they register or reset their password.'}
                 </p>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-[#FCFCFA] px-3 py-1 text-xs font-semibold text-[#111111]">
-                {leadGrants.length} {isLo ? 'ຄົນທີ່ອະນຸມັດແລ້ວ' : 'Authorized'}
-              </span>
-              <button
-                type="button"
-                aria-expanded={showAuthorizedLeaders}
-                onClick={() => setShowAuthorizedLeaders((v) => !v)}
-                className="min-h-[32px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-[#111111] hover:bg-slate-50"
-              >
-                {showAuthorizedLeaders ? (
-                  <>
-                    <EyeOff className="h-3.5 w-3.5 text-slate-600" />
-                    {isLo ? 'ເຊື່ອງ' : 'Hide'}
-                  </>
-                ) : (
-                  <>
-                    <Eye className="h-3.5 w-3.5 text-slate-600" />
-                    {isLo ? 'ເບິ່ງ' : 'See'}
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          {showAuthorizedLeaders && (
-            <>
-              <form
+                <form
                 onSubmit={handleSaveLeadGrant}
                 className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end rounded-xl border border-orange-200 bg-orange-50/40 p-4"
               >
@@ -3594,8 +3681,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
               </table>
             </div>
           )}
-            </>
-          )}
+              </div>
+            </div>
+          </div>
         </section>
       )}
 
@@ -3603,28 +3691,67 @@ export const AccountTab: React.FC<AccountTabProps> = ({
       {isLead && pendingCompletionVerifications.length > 0 && (
         <section
           id="account-completion-verify-section"
-          className={`rounded-2xl bg-sky-50/70 border-2 border-sky-300 p-6 space-y-3 scroll-mt-28 transition-all ${
+          className={`rounded-2xl bg-sky-50/70 border-2 border-sky-300 p-5 sm:p-6 scroll-mt-28 transition-all ${
             highlightedSection === 'completion-verify'
               ? 'ring-4 ring-[#FB5A0A]/40 ring-offset-2'
               : ''
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+          <button
+            type="button"
+            aria-expanded={showDailyConfirmationQueue}
+            onClick={() => toggleAdminSection('dailyConfirmationQueue')}
+            className="w-full flex flex-wrap items-center justify-between gap-3 text-left cursor-pointer group rounded-xl -m-1.5 p-1.5 transition-colors hover:bg-sky-100/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FB5A0A]/50"
+          >
+            <div className="min-w-0 flex-1">
               <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
-                <CheckCircle2 className="h-5 w-5 text-emerald-700" />
-                {isLo
-                  ? `ຄິວຢືນຢັນສຳເລັດຮອບປະຈຳວັນ (~22:00) (${pendingCompletionVerifications.length})`
-                  : `Daily Shift Confirmation & Follow-up Queue (${pendingCompletionVerifications.length})`}
+                <CheckCircle2 className="h-5 w-5 text-emerald-700 shrink-0" />
+                <span>
+                  {isLo
+                    ? 'ຄິວຢືນຢັນສຳເລັດຮອບປະຈຳວັນ (~22:00)'
+                    : 'Daily Shift Confirmation & Follow-up Queue'}
+                </span>
               </h2>
-              <p className="mt-0.5 text-xs text-slate-600">
-                {isLo
-                  ? 'ກວດສອບອາສາທີ່ກົດ "ສຳເລັດ" ຫຼື ຢືນຢັນດ້ວຍຕົນເອງສຳລັບອາສາທີ່ລືມກົດຫຼັງ 22:00. ຖ້າຮອບໃດບໍ່ມີຜູ້ນຳອາສາ, Admin ສາມາດຢືນຢັນໂດຍກົງໄດ້.'
-                  : 'Confirm volunteers who clicked Completed or follow up & confirm manually after 22:00 if they forgot. If a shift has no Volunteer Leader, Admin can confirm directly.'}
-              </p>
             </div>
-          </div>
-          <div className="divide-y divide-sky-200/70 rounded-xl border border-sky-200 bg-white">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <span className="inline-flex items-center gap-1 rounded-full border border-sky-300 bg-white px-3 py-1 text-xs font-bold text-sky-900 font-mono-tabular">
+                {pendingCompletionVerifications.length}{' '}
+                {isLo ? 'ລາຍການ' : 'Pending'}
+              </span>
+              <span className="min-h-[32px] inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-white px-3 py-1 text-[11px] font-semibold text-[#111111] transition-colors group-hover:bg-sky-50">
+                <span>
+                  {showDailyConfirmationQueue
+                    ? isLo
+                      ? 'ເຊື່ອງ'
+                      : 'Hide'
+                    : isLo
+                      ? 'ເບິ່ງ'
+                      : 'See'}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-slate-600 transition-transform duration-200 ${
+                    showDailyConfirmationQueue ? 'rotate-180' : ''
+                  }`}
+                />
+              </span>
+            </div>
+          </button>
+          <div
+            aria-hidden={!showDailyConfirmationQueue}
+            className={`grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out ${
+              showDailyConfirmationQueue
+                ? 'grid-rows-[1fr] opacity-100 visible'
+                : 'grid-rows-[0fr] opacity-0 invisible pointer-events-none'
+            }`}
+          >
+            <div className="overflow-hidden">
+              <div className="pt-3 space-y-3">
+                <p className="text-xs text-slate-600">
+                  {isLo
+                    ? 'ກວດສອບອາສາທີ່ກົດ "ສຳເລັດ" ຫຼື ຢືນຢັນດ້ວຍຕົນເອງສຳລັບອາສາທີ່ລືມກົດຫຼັງ 22:00. ຖ້າຮອບໃດບໍ່ມີຜູ້ນຳອາສາ, Admin ສາມາດຢືນຢັນໂດຍກົງໄດ້.'
+                    : 'Confirm volunteers who clicked Completed or follow up & confirm manually after 22:00 if they forgot. If a shift has no Volunteer Leader, Admin can confirm directly.'}
+                </p>
+                <div className="divide-y divide-sky-200/70 rounded-xl border border-sky-200 bg-white">
             {pendingCompletionVerifications.map(
               ({ shift, participant, reason, noAssignedLeader }) => {
                 const participantKey = normalizeCertificateNameKey(
@@ -3779,6 +3906,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 );
               },
             )}
+                </div>
+              </div>
+            </div>
           </div>
         </section>
       )}
@@ -3910,28 +4040,67 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         pendingShiftApprovals.length > 0 && (
           <section
             id="account-pending-approvals-section"
-            className={`rounded-2xl bg-amber-50/70 border-2 border-amber-300 p-6 space-y-3 scroll-mt-28 transition-all ${
+            className={`rounded-2xl bg-amber-50/70 border-2 border-amber-300 p-5 sm:p-6 scroll-mt-28 transition-all ${
               highlightedSection === 'pending-approvals'
                 ? 'ring-4 ring-[#FB5A0A]/40 ring-offset-2'
                 : ''
             }`}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
+            <button
+              type="button"
+              aria-expanded={showPendingApprovalsQueue}
+              onClick={() => toggleAdminSection('pendingApprovalsQueue')}
+              className="w-full flex flex-wrap items-center justify-between gap-3 text-left cursor-pointer group rounded-xl -m-1.5 p-1.5 transition-colors hover:bg-amber-100/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FB5A0A]/50"
+            >
+              <div className="min-w-0 flex-1">
                 <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
-                  <ShieldCheck className="h-5 w-5 text-amber-800" />
-                  {isLo
-                    ? `ລໍຖ້າອະນຸມັດ: ອາສາຄົນທີ 6 ຂຶ້ນໄປ (${pendingShiftApprovals.length})`
-                    : `Admin Approval Queue: 6th+ Volunteers (${pendingShiftApprovals.length})`}
+                  <ShieldCheck className="h-5 w-5 text-amber-800 shrink-0" />
+                  <span>
+                    {isLo
+                      ? 'ລໍຖ້າອະນຸມັດ: ອາສາຄົນທີ 6 ຂຶ້ນໄປ'
+                      : 'Admin Approval Queue: 6th+ Volunteers'}
+                  </span>
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-600">
-                  {isLo
-                    ? 'ອະນຸມັດ ຫຼື ປະຕິເສດຄຳຂໍເພີ່ມອາສາເກີນ 5 ຄົນຕໍ່ຮອບ. ຜູ້ນຳອາສາ ແລະ ທີມຫຼັກ BtG ບໍ່ຈຳກັດ.'
-                    : 'Approve or decline extra volunteer requests beyond 5 regular volunteers per shift. Volunteer Leaders & BTG Core Team are unlimited.'}
-                </p>
               </div>
-            </div>
-            <div className="divide-y divide-amber-200/70 rounded-xl border border-amber-200 bg-white">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-white px-3 py-1 text-xs font-bold text-amber-900 font-mono-tabular">
+                  {pendingShiftApprovals.length}{' '}
+                  {isLo ? 'ລໍຖ້າ' : 'Pending'}
+                </span>
+                <span className="min-h-[32px] inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1 text-[11px] font-semibold text-[#111111] transition-colors group-hover:bg-amber-50">
+                  <span>
+                    {showPendingApprovalsQueue
+                      ? isLo
+                        ? 'ເຊື່ອງ'
+                        : 'Hide'
+                      : isLo
+                        ? 'ເບິ່ງ'
+                        : 'See'}
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 text-slate-600 transition-transform duration-200 ${
+                      showPendingApprovalsQueue ? 'rotate-180' : ''
+                    }`}
+                  />
+                </span>
+              </div>
+            </button>
+            <div
+              aria-hidden={!showPendingApprovalsQueue}
+              className={`grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out ${
+                showPendingApprovalsQueue
+                  ? 'grid-rows-[1fr] opacity-100 visible'
+                  : 'grid-rows-[0fr] opacity-0 invisible pointer-events-none'
+              }`}
+            >
+              <div className="overflow-hidden">
+                <div className="pt-3 space-y-3">
+                  <p className="text-xs text-slate-600">
+                    {isLo
+                      ? 'ອະນຸມັດ ຫຼື ປະຕິເສດຄຳຂໍເພີ່ມອາສາເກີນ 5 ຄົນຕໍ່ຮອບ. ຜູ້ນຳອາສາ ແລະ ທີມຫຼັກ BtG ບໍ່ຈຳກັດ.'
+                      : 'Approve or decline extra volunteer requests beyond 5 regular volunteers per shift. Volunteer Leaders & BTG Core Team are unlimited.'}
+                  </p>
+                  <div className="divide-y divide-amber-200/70 rounded-xl border border-amber-200 bg-white">
               {pendingShiftApprovals.map(({ shift, participant }) => {
                 const participantKey = normalizeCertificateNameKey(
                   participant.name,
@@ -4004,6 +4173,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 </div>
                 );
               })}
+                  </div>
+                </div>
+              </div>
             </div>
           </section>
         )}
@@ -4226,22 +4398,58 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         )}
 
         {isAdmin && (
-          <form
-            onSubmit={handleAddAndVerifyCustomCertificate}
-            className="rounded-xl border border-slate-200 bg-[#FCFCFA] p-4 space-y-3"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#111111]">
-                <ShieldCheck className="h-4 w-4 text-emerald-700" />
+          <div className="rounded-xl border border-slate-200 bg-[#FCFCFA] p-4">
+            <button
+              type="button"
+              aria-expanded={showCustomCertificateForm}
+              onClick={() => toggleAdminSection('customCertificateForm')}
+              className="w-full flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer group rounded-lg -m-1 p-1 transition-colors hover:bg-slate-100/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FB5A0A]/50"
+            >
+              <div className="flex items-center gap-2 text-xs font-bold text-[#111111] min-w-0">
+                <ShieldCheck className="h-4 w-4 text-emerald-700 shrink-0" />
                 <span>{copy.certificates.addCustomCertTitle}</span>
               </div>
-              <span className="text-[11px] font-medium text-slate-500">
-                {isLo
-                  ? '1 ຄົນຕໍ່ 1 ໃບ · ພ້ອມບັນທຶກ PDF ແລະ ພິມຫຼັງອະນຸມັດ'
-                  : '1 certificate per person · Unlocks PDF & Print immediately'}
-              </span>
-            </div>
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 font-mono-tabular">
+                  {customCertificateCount} {isLo ? 'ໃບ' : 'Custom'}
+                </span>
+                <span className="min-h-[30px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111111] transition-colors group-hover:bg-slate-50">
+                  <span>
+                    {showCustomCertificateForm
+                      ? isLo
+                        ? 'ເຊື່ອງ'
+                        : 'Hide'
+                      : isLo
+                        ? 'ເບິ່ງ'
+                        : 'See'}
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 text-slate-600 transition-transform duration-200 ${
+                      showCustomCertificateForm ? 'rotate-180' : ''
+                    }`}
+                  />
+                </span>
+              </div>
+            </button>
+            <div
+              aria-hidden={!showCustomCertificateForm}
+              className={`grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out ${
+                showCustomCertificateForm
+                  ? 'grid-rows-[1fr] opacity-100 visible'
+                  : 'grid-rows-[0fr] opacity-0 invisible pointer-events-none'
+              }`}
+            >
+              <div className="overflow-hidden">
+                <form
+                  onSubmit={handleAddAndVerifyCustomCertificate}
+                  className="pt-3 space-y-3"
+                >
+                  <p className="text-[11px] font-medium text-slate-500">
+                    {isLo
+                      ? '1 ຄົນຕໍ່ 1 ໃບ · ພ້ອມບັນທຶກ PDF ແລະ ພິມຫຼັງອະນຸມັດ'
+                      : '1 certificate per person · Unlocks PDF & Print immediately'}
+                  </p>
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
               <input
                 type="text"
                 required
@@ -4359,7 +4567,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 </button>
               </div>
             )}
-          </form>
+                </form>
+              </div>
+            </div>
+          </div>
         )}
 
         <div className="overflow-x-auto rounded-xl border border-slate-200">
