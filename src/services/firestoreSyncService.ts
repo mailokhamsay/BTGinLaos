@@ -2413,8 +2413,9 @@ export async function adminUpdateCloudUserRole(
     }
 
     // Keep Firestore /shifts participants & leaders aligned so Role & Volunteer Info re-sort live across devices
-    try {
-      const shiftsSnap = await getDocs(buildPublicShiftsQuery());
+    if (await isVerifiedCloudAdmin()) {
+      try {
+        const shiftsSnap = await getDocs(buildPublicShiftsQuery());
       const emailLower = (updatedUser.email || '').trim().toLowerCase();
       const nameLower = updatedUser.fullName.trim().toLowerCase();
       const nickLower = (updatedUser.nickname || '').trim().toLowerCase();
@@ -2482,8 +2483,9 @@ export async function adminUpdateCloudUserRole(
           updateCachedCloudShift(updatedShift);
         }
       }
-    } catch (shiftErr) {
-      console.warn('[CloudAuth] Non-fatal shift role propagation warning:', shiftErr);
+      } catch (shiftErr) {
+        console.warn('[CloudAuth] Non-fatal shift role propagation warning:', shiftErr);
+      }
     }
 
     return true;

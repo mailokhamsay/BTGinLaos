@@ -2523,10 +2523,10 @@ async function createServer() {
     res.setHeader('Cache-Control', 'no-store');
     if (!req.authUser) {
       clearSessionCookie(req, res);
-      res.status(401).json({ error: 'Authentication required' });
+      res.json({ user: null, authenticated: false });
       return;
     }
-    res.json({ user: sanitizeUser(req.authUser, req.authSession) });
+    res.json({ user: sanitizeUser(req.authUser, req.authSession), authenticated: true });
   });
 
   // Read-only Public / Peer Profile lookup (authenticated users only; enforces strict phone & email masking)

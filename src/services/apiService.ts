@@ -476,10 +476,14 @@ export const apiService = {
       );
       if (res.kind === 'ok') {
         const me = res.data.user ?? null;
-        setActiveCloudActorPhone(me?.phone || null);
-        if (me) {
-          staticBackend.syncUserRoleInLocalCache(me);
+        if (!me) {
+          setMemorySessionToken(null);
+          setActiveCloudActorPhone(null);
+          staticBackend.logoutSession();
+          return null;
         }
+        setActiveCloudActorPhone(me.phone || null);
+        staticBackend.syncUserRoleInLocalCache(me);
         return me;
       }
       const localMe = staticBackend.getCurrentSession(memorySessionToken);
